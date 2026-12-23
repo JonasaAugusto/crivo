@@ -76,7 +76,7 @@ class ResultadoConversa:
     semente: int
     turnos: tuple[Turno, ...]
     encerramento: Encerramento
-    estado_final: dict[str, Any]
+    estado_final: dict[str, Any] | None  # None = o agente não informa
     erro: str | None = None
     # None = não verificado; () = verificado e válido.
     simulador_invalido: tuple[SinalSimulador, ...] | None = None
@@ -94,8 +94,8 @@ class Veredito:
 class SessaoAgente(Protocol):
     def responder(self, mensagem: str, historico: tuple[Turno, ...]) -> RespostaAgente: ...
 
-    def encerrar(self) -> dict[str, Any]:
-        """Encerra a sessão e devolve o estado final."""
+    def encerrar(self) -> dict[str, Any] | None:
+        """Encerra a sessão e devolve o estado final, ou None se o agente não o informa."""
         ...
 
 

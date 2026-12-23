@@ -13,6 +13,8 @@ from crivo.contratos import Resultado, ResultadoConversa, Veredito
 from crivo.texto import normalizar
 
 # Suba o número quando a regra mudar: vereditos de versões diferentes não são comparáveis.
+# `nao_avaliavel` não exigiu outra versão: antes dele, os casos que o produzem eram impossíveis,
+# e nenhum veredito antigo mudaria.
 VERSOES = {
     "estado_final": "estado_final@1",
     "ferramenta": "ferramenta@1",
@@ -52,6 +54,8 @@ def _buscar(estado: Any, caminho: str) -> Any:
 
 
 def _avaliar_estado(criterio: CriterioEstadoFinal, resultado: ResultadoConversa) -> _Parecer:
+    if resultado.estado_final is None:
+        return "nao_avaliavel", "o agente não informa o estado final"
     esperado = _json(criterio.igual)
     valor = _buscar(resultado.estado_final, criterio.caminho)
     caminho = _cortar(criterio.caminho, 50)

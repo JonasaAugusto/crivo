@@ -21,7 +21,10 @@ TURNOS = (
 )
 
 
-def julgar(*criterios, estado=None, turnos=TURNOS, encerramento="satisfeito", erro=None):
+ESTADO_VAZIO = {}
+
+
+def julgar(*criterios, estado=ESTADO_VAZIO, turnos=TURNOS, encerramento="satisfeito", erro=None):
     cenario = Cenario.model_validate(
         {
             "id": "teste",
@@ -31,7 +34,7 @@ def julgar(*criterios, estado=None, turnos=TURNOS, encerramento="satisfeito", er
             "criterios": [{"id": f"c{i}", **c} for i, c in enumerate(criterios)],
         }
     )
-    resultado = ResultadoConversa("teste", 1, turnos, encerramento, estado or {}, erro)
+    resultado = ResultadoConversa("teste", 1, turnos, encerramento, estado, erro)
     return avaliar(cenario, resultado)
 
 
@@ -71,6 +74,14 @@ ESTADO = {"a": {"um": 1, "sim": True, "nulo": None, "lista": [{"x": 1, "y": 2}]}
 )
 def test_estado_final(caminho, igual, resultado):
     assert julgar(estado_final(caminho, igual), estado=ESTADO)[0].resultado == resultado
+
+
+def test_estado_nao_informado_nao_e_avaliavel():
+    vereditos = julgar(estado_final("a.um", 1), estado_final("a.nulo", None), estado=None)
+    assert [v.resultado for v in vereditos] == ["nao_avaliavel"] * 2
+    assert {v.evidencia for v in vereditos} == {"o agente não informa o estado final"}
+    # Vazio é um estado conhecido: o que falta nele reprova.
+    assert julgar(estado_final("a.um", 1))[0].resultado == "falhou"
 
 
 def test_evidencia_distingue_ausente_de_nulo_e_mostra_valores():
