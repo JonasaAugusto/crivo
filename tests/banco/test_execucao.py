@@ -2,6 +2,7 @@
 
 import re
 import shutil
+import threading
 import uuid
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from crivo.adaptadores import carregar_agente
 from crivo.banco.conexao import criar_motor
 from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, Tarefa
 from crivo.cenarios import Cenario, carregar_conjunto
-from crivo.execucao import ErroExecucao, executar
+from crivo.execucao import ConfigExecucao, ErroExecucao, LadoConfig, continuar, criar
 
 CENARIOS = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 AGENTE = "crivo.demo.lanchonete:responder"
@@ -124,15 +125,28 @@ def test_falha_ao_gravar_preserva_as_anteriores(crivo, banco_proprio, sessao_pro
     processo = crivo("rodar", CENARIOS, url=banco_proprio)
     assert processo.returncode == 2
     assert "ficou como interrompida" in processo.stderr
-    assert "gravadas: 2 de 5" in processo.stderr
+    assert "Erro no Crivo: IntegrityError." in processo.stderr
     assert "Traceback" not in processo.stderr
 
     execucao = sessao_propria.scalars(select(Execucao)).one()
     assert (execucao.estado, execucao.terminada_em) == ("interrompida", None)
     assert execucao.motivo == "Erro no Crivo: IntegrityError."
     assert str(execucao.id) in processo.stderr
-    assert len(ler_conversas(sessao_propria, execucao.id)) == 2
-    assert ler_tarefas(sessao_propria, execucao.id) == [
+    # As outras threads podem ter sido cortadas antes de gravar as duas primeiras.
+    gravadas = ler_conversas(sessao_propria, execucao.id)
+    assert f"gravadas: {len(gravadas)} de 5" in processo.stderr
+    tarefas = [estado for estado, _ in ler_tarefas(sessao_propria, execucao.id)]
+    assert tarefas.count("concluida") == len(gravadas) <= 2
+    assert tarefas[2:] == ["pendente"] * 3
+
+
+def test_falha_ao_gravar_com_uma_thread_preserva_as_anteriores(sessao_propria):
+    sessao_propria.execute(text("ALTER TABLE conversa ADD CHECK (ordem < 2)"))
+    sessao_propria.commit()
+    resumo = rodar_direto(sessao_propria.get_bind(), carregar_conjunto(CENARIOS))
+    assert (resumo.estado, resumo.motivo) == ("interrompida", "Erro no Crivo: IntegrityError.")
+    assert (resumo.concluidas, resumo.total) == (2, 5)
+    assert ler_tarefas(sessao_propria, resumo.execucao_id) == [
         ("concluida", 1),
         ("concluida", 1),
         ("pendente", 1),
@@ -141,33 +155,65 @@ def test_falha_ao_gravar_preserva_as_anteriores(crivo, banco_proprio, sessao_pro
     ]
 
 
-def rodar_direto(motor, cenarios, agente=None, **extra):
-    opcoes = {"referencia": AGENTE, "rotulo": None, "semente": 1} | extra
-    return executar(motor, cenarios, agente or carregar_agente(AGENTE), **opcoes)
+def rodar_direto(motor, cenarios, agente=None, *, semente=1, ao_concluir=None):
+    """Uma thread só, para a ordem ser previsível."""
+    agente = agente or AgenteEspiao()
+    config = ConfigExecucao({"A": LadoConfig(AGENTE)}, semente=semente)
+    execucao_id = criar(motor, cenarios, config, fabrica=lambda *_: agente)
+    return continuar(
+        motor, execucao_id, concorrencia=1, ao_concluir=ao_concluir, fabrica=lambda *_: agente
+    )
 
 
 class AgenteEspiao:
-    """Repassa ao agente real, anota os ids recebidos e pode lançar um erro ao abrir."""
+    """Repassa ao agente real, anota os ids recebidos e pode travar em uma abertura."""
 
-    def __init__(self, erro=None, na_abertura=0):
+    def __init__(self, trava_na_abertura=0):
         self.original = carregar_agente(AGENTE)
-        self.erro, self.na_abertura = erro, na_abertura
+        self.trava_na_abertura = trava_na_abertura
         self.ids = []
+        self.travado, self.morto = threading.Event(), threading.Event()
+
+    def iniciar(self):
+        pass
+
+    def matar(self):
+        self.morto.set()
+
+    def fechar(self):
+        pass
 
     def abrir(self, conversa_id, semente):
         self.ids.append(conversa_id)
-        if len(self.ids) == self.na_abertura:
-            raise self.erro
+        if len(self.ids) == self.trava_na_abertura:
+            self.travado.set()
+            assert self.morto.wait(20)
+            raise RuntimeError("cortado")
         return self.original.abrir(conversa_id, semente)
 
 
-def test_ctrl_c_no_meio_da_conversa_devolve_a_tarefa_e_propaga(sessao_propria):
-    agente = AgenteEspiao(KeyboardInterrupt(), na_abertura=2)
-    with pytest.raises(KeyboardInterrupt):
-        rodar_direto(sessao_propria.get_bind(), carregar_conjunto(CENARIOS), agente)
+@pytest.mark.parametrize(
+    ("erro", "motivo"),
+    [
+        (KeyboardInterrupt(), "Interrompida pelo usuário."),
+        (RuntimeError("tela"), "Erro no Crivo: RuntimeError."),
+    ],
+)
+def test_erro_na_thread_principal_corta_devolve_e_propaga(sessao_propria, erro, motivo):
+    agente = AgenteEspiao(trava_na_abertura=2)
+
+    def quebrar(conversa):
+        assert agente.travado.wait(20)
+        raise erro
+
+    with pytest.raises(type(erro)) as lancado:
+        rodar_direto(
+            sessao_propria.get_bind(), carregar_conjunto(CENARIOS), agente, ao_concluir=quebrar
+        )
+    assert lancado.value is erro
     execucao = sessao_propria.scalars(select(Execucao)).one()
     assert (execucao.estado, execucao.terminada_em) == ("interrompida", None)
-    assert execucao.motivo == "Interrompida pelo usuário."
+    assert execucao.motivo == motivo
     assert len(ler_conversas(sessao_propria, execucao.id)) == 1
     assert ler_tarefas(sessao_propria, execucao.id) == [
         ("concluida", 1),
@@ -176,18 +222,6 @@ def test_ctrl_c_no_meio_da_conversa_devolve_a_tarefa_e_propaga(sessao_propria):
         ("pendente", 0),
         ("pendente", 0),
     ]
-
-
-def test_erro_depois_de_gravar_nao_repete_a_conversa(sessao_propria):
-    def quebrar(conversa):
-        raise RuntimeError("tela")
-
-    with pytest.raises(RuntimeError, match="tela"):
-        rodar_direto(sessao_propria.get_bind(), carregar_conjunto(CENARIOS), ao_concluir=quebrar)
-    execucao = sessao_propria.scalars(select(Execucao)).one()
-    assert (execucao.estado, execucao.motivo) == ("interrompida", "Erro no Crivo: RuntimeError.")
-    tarefas = ler_tarefas(sessao_propria, execucao.id)
-    assert tarefas == [("concluida", 1)] + [("pendente", 0)] * 4
 
 
 def test_agente_recebe_execucao_tarefa_e_tentativa(sessao_propria):

@@ -1,18 +1,26 @@
-"""Executa os cenários em sequência, avalia e grava cada conversa."""
+"""Cria execuções e conduz as conversas delas em paralelo, até terminar ou poder ser retomada."""
 
+import queue
+import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
-from sqlalchemy import Engine
+from pydantic import ValidationError
+from sqlalchemy import Engine, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.avaliadores import avaliar
+from crivo.banco.conexao import criar_motor
 from crivo.banco.fila import (
     ExecucaoEmUso,
+    TarefaPerdida,
+    TarefaRetirada,
     concluir_tarefa,
     criar_tarefas,
     planejar_tarefas,
@@ -20,19 +28,33 @@ from crivo.banco.fila import (
     retirar_tarefa,
     trava_execucao,
 )
-from crivo.banco.modelos import Lado
+from crivo.banco.modelos import (
+    CenarioVersao,
+    Conversa,
+    EstadoExecucao,
+    Execucao,
+    Lado,
+    Tarefa,
+)
+from crivo.banco.modelos import Veredito as VereditoGravado
+from crivo.banco.orcamento import absorver_orfas
 from crivo.banco.repositorio import DadosLado, criar_execucao, mudar_estado, registrar_versao
 from crivo.cenarios import Cenario
-from crivo.contratos import AgenteTestado, ResultadoConversa, Veredito
+from crivo.contratos import AgenteTestado, PararConversa, ResultadoConversa, Veredito
 from crivo.conversa import conversar
 from crivo.isolamento import AgenteIsolado
-from crivo.precos import TabelaPrecos, conferir_declaracao
+from crivo.medidor import MedidorBanco
+from crivo.precos import PERFIL_ROTEIRO, PerfilChamada, TabelaPrecos, conferir_declaracao
 from crivo.usuario_simulado import UsuarioRoteirizado
 
 # A coluna é BIGINT com sinal.
 SEMENTE_MINIMA, SEMENTE_MAXIMA = -(2**63), 2**63 - 1
 REPETICOES_MAXIMAS = 50
 TEMPO_TURNO_MAXIMO = 600
+CONCORRENCIA_MAXIMA = 16
+MOTIVO_USUARIO = "Interrompida pelo usuário."
+# No Windows, uma espera sem prazo na thread principal não atende ao Ctrl+C.
+_ESPERA = 0.2
 
 
 class ErroExecucao(Exception):
@@ -83,14 +105,21 @@ class ConversaConcluida:
     versao: int
     resultado: ResultadoConversa
     vereditos: list[Veredito]
+    lado: Lado
+    repeticao: int
 
 
 @dataclass(frozen=True)
 class ResumoExecucao:
+    """Números da execução inteira, e não só desta chamada."""
+
     execucao_id: uuid.UUID
-    conversas: int
+    estado: EstadoExecucao
+    motivo: str | None
+    total: int
+    concluidas: int
     criterios_passaram: int
-    criterios_falharam: int
+    criterios_falharam: int  # inclui os não avaliáveis
 
 
 def _conferir_faixa(nome: str, valor: int, minimo: int, maximo: int) -> None:
@@ -106,11 +135,6 @@ def _conferir_cenarios(cenarios: list[Cenario]) -> None:
         raise ErroExecucao(
             f"O modo simulado exige o campo roteiro. Falta em: {', '.join(sem_roteiro)}."
         )
-
-
-def _conferir(cenarios: list[Cenario], semente: int) -> None:
-    _conferir_faixa("A semente", semente, SEMENTE_MINIMA, SEMENTE_MAXIMA)
-    _conferir_cenarios(cenarios)
 
 
 def criar(
@@ -176,96 +200,340 @@ def criar(
     return execucao_id
 
 
-def _interromper(motor: Engine, execucao_id: uuid.UUID, erro: BaseException) -> bool:
-    """Devolve à fila o que ficou pela metade. Só pode ser usada com a trava da execução."""
-    if isinstance(erro, KeyboardInterrupt):
-        motivo = "Interrompida pelo usuário."
-    else:
-        # Só o tipo: a mensagem pode trazer o SQL com o conteúdo da conversa.
-        motivo = f"Erro no Crivo: {type(erro).__name__}."
-    try:
-        with Session(motor) as sessao, sessao.begin():
-            recuperar_tarefas(sessao, execucao_id)
-            mudar_estado(sessao, execucao_id, "interrompida", motivo)
-    except (SQLAlchemyError, ValueError):
-        return False
-    return True
+@dataclass(frozen=True)
+class _Preparo:
+    """O que as threads precisam saber, lido do banco e nunca dos arquivos."""
+
+    agentes: dict[Lado, str]
+    perfis: dict[Lado, PerfilChamada]
+    tabela: TabelaPrecos | None
+    tempo_turno: int
+    cenarios: Mapping[int, tuple[Cenario, int]]  # id da versão -> cenário e número
+    pendentes: int
 
 
-def executar(
-    motor: Engine,
-    cenarios: list[Cenario],
-    agente: AgenteTestado,
-    *,
-    referencia: str,
-    rotulo: str | None,
-    semente: int,
-    ao_concluir: Callable[[ConversaConcluida], None] | None = None,
-) -> ResumoExecucao:
-    """Roda cada cenário uma vez, em ordem de id, tirando as conversas da fila.
+def _ler_cenarios(sessao: Session, execucao_id: uuid.UUID) -> dict[int, tuple[Cenario, int]]:
+    usadas = select(Tarefa.cenario_versao_id).where(
+        Tarefa.execucao_id == execucao_id, Tarefa.estado != "concluida"
+    )
+    cenarios = {}
+    for versao in sessao.scalars(select(CenarioVersao).where(CenarioVersao.id.in_(usadas))):
+        try:
+            cenario = Cenario.model_validate(versao.conteudo)
+        except ValidationError:
+            raise ErroExecucao(
+                f"O cenário {versao.cenario_id}, versão {versao.numero}, foi gravado em um formato "
+                "que esta versão do Crivo não lê. Crie uma nova execução."
+            ) from None
+        cenarios[versao.id] = cenario, versao.numero
+    return cenarios
 
-    Cada conversa tem sua própria transação, aberta só depois da avaliação: uma falha não desfaz
-    as anteriores, e nenhuma transação fica aberta enquanto o agente responde.
-    """
-    _conferir(cenarios, semente)
-    cenarios = sorted(cenarios, key=lambda c: c.id)
-    try:
-        with Session(motor) as sessao, sessao.begin():
-            versoes = [(c, registrar_versao(sessao, c)) for c in cenarios]
-            por_versao = {v.id: (c, v.numero) for c, v in versoes}
-            execucao_id = criar_execucao(
-                sessao, lados={"A": DadosLado(referencia)}, rotulo=rotulo, semente=semente
-            ).id
-            planejadas = planejar_tarefas(
-                [(c.id, v.id) for c, v in versoes], semente=semente, lados=("A",), repeticoes=1
-            )
-            criar_tarefas(sessao, execucao_id, planejadas)
-    except SQLAlchemyError as erro:
+
+def _preparar(
+    sessao: Session,
+    execucao_id: uuid.UUID,
+    teto: Decimal | None,
+    max_entrada: int | None,
+    max_saida: int | None,
+) -> _Preparo:
+    """Recupera o que um processo morto deixou e marca a execução como rodando. Exige a trava."""
+    # Antes de ler o gasto: a reserva órfã passa a contar nele.
+    recuperar_tarefas(sessao, execucao_id)
+    absorver_orfas(sessao, execucao_id)
+    execucao = sessao.get(Execucao, execucao_id, with_for_update=True)
+    if execucao is None:
+        raise ErroExecucao(f"A execução {execucao_id} não existe.")
+    if execucao.estado == "concluida":
+        raise ErroExecucao(f"A execução {execucao_id} já está concluída. Não há o que retomar.")
+    if execucao.estado == "falhou":
         raise ErroExecucao(
-            f"Falha ao criar a execução no banco ({type(erro).__name__}). Nada foi gravado."
-        ) from erro
+            f"A execução {execucao_id} falhou em uma versão antiga do Crivo e não pode ser "
+            "retomada. Crie uma nova execução."
+        )
 
-    passaram = falharam = gravadas = 0
-    marcada = False
-    try:
-        with trava_execucao(motor, execucao_id):
+    com_modelo = [lado for lado in execucao.lados if lado.modelo is not None]
+    # Sem nenhum modelo, a conferência abaixo recebe os máximos e os recusa com a explicação.
+    for lado in com_modelo or execucao.lados:
+        lado.max_entrada = lado.max_entrada if max_entrada is None else max_entrada
+        lado.max_saida = lado.max_saida if max_saida is None else max_saida
+    tabela = None if execucao.precos is None else TabelaPrecos.de_json(execucao.precos)
+    perfis = {
+        lado.lado: conferir_declaracao(
+            modelo=lado.modelo,
+            max_entrada=lado.max_entrada,
+            max_saida=lado.max_saida,
+            tabela=tabela,
+            teto=execucao.teto if teto is None else teto,
+        )
+        for lado in execucao.lados
+    }
+    if teto is not None:
+        if teto <= execucao.gasto:
+            raise ErroExecucao(
+                f"O teto precisa ser maior que o gasto atual, de {execucao.gasto:f} "
+                f"{execucao.moeda}."
+            )
+        execucao.teto = teto
+    sessao.flush()  # mudar_estado relê a linha
+    mudar_estado(sessao, execucao_id, "rodando")
+    return _Preparo(
+        agentes={lado.lado: lado.agente for lado in execucao.lados},
+        perfis=perfis,
+        tabela=tabela,
+        tempo_turno=execucao.tempo_turno_s,
+        cenarios=_ler_cenarios(sessao, execucao_id),
+        pendentes=sessao.scalar(
+            select(func.count())
+            .select_from(Tarefa)
+            .where(Tarefa.execucao_id == execucao_id, Tarefa.estado != "concluida")
+        ),
+    )
+
+
+def _explicar(erro: BaseException) -> str:
+    """Motivo gravado e exibido. Nunca traz SQL, conteúdo de conversa nem dados da conexão."""
+    if isinstance(erro, KeyboardInterrupt):
+        return MOTIVO_USUARIO
+    if isinstance(erro, ErroConfiguracaoAgente):
+        return f"O agente não iniciou. {erro}"
+    if isinstance(erro, PararConversa | TarefaPerdida):
+        return str(erro)
+    return f"Erro no Crivo: {type(erro).__name__}."
+
+
+class _Corrida:
+    """Uma passagem pela fila, com várias threads. Quem a usa tem a trava da execução.
+
+    As threads só conversam e gravam conversas. Avisos, paradas e o estado final são da thread
+    principal.
+    """
+
+    def __init__(
+        self,
+        motor: Engine,
+        execucao_id: uuid.UUID,
+        preparo: _Preparo,
+        *,
+        ao_concluir: Callable[[ConversaConcluida], None] | None,
+        parar: threading.Event,
+        fabrica: FabricaAgente,
+    ) -> None:
+        self._motor = motor
+        self._execucao_id = execucao_id
+        self._preparo = preparo
+        self._ao_concluir = ao_concluir
+        self._parar = parar
+        self._fabrica = fabrica
+        self._cadeado = threading.Lock()
+        self._agentes: list[AgenteGerenciado] = []
+        self._cortar = threading.Event()  # também encerra as conversas em andamento
+        self._causa: str | None = None
+        # Cada conclusão e, por último, a própria thread, quando ela termina.
+        self._avisos: queue.SimpleQueue[ConversaConcluida | threading.Thread] = queue.SimpleQueue()
+
+    def rodar(self, concorrencia: int) -> ResumoExecucao:
+        falha: BaseException | None = None
+        threads: list[threading.Thread] = []
+        try:
+            for _ in range(min(concorrencia, self._preparo.pendentes)):
+                thread = threading.Thread(target=self._trabalhar, daemon=True)
+                thread.start()
+                threads.append(thread)
+        except BaseException as erro:
+            falha = erro
+            self._interromper(_explicar(erro))
+        # A trava só pode ser solta depois que todas as threads terminarem. Por isso, nem um
+        # segundo Ctrl+C sai deste laço: ele já está cortando tudo.
+        while any(thread.is_alive() for thread in threads) or not self._avisos.empty():
             try:
-                while True:
-                    with Session(motor) as sessao, sessao.begin():
-                        tarefa = retirar_tarefa(sessao, execucao_id)
-                    if tarefa is None:
-                        break
-                    cenario, numero = por_versao[tarefa.cenario_versao_id]
-                    resultado = conversar(
-                        cenario,
-                        agente,
-                        UsuarioRoteirizado(cenario, tarefa.semente),
-                        # Com a tentativa, um agente que guarda estado não mistura duas delas.
-                        conversa_id=f"{execucao_id}:{tarefa.id}:{tarefa.tentativa}",
-                        semente=tarefa.semente,
-                    )
-                    vereditos = avaliar(cenario, resultado)
-                    with Session(motor) as sessao, sessao.begin():
-                        concluir_tarefa(sessao, tarefa, resultado, vereditos)
-                    gravadas += 1
-                    acertos = sum(v.resultado == "passou" for v in vereditos)
-                    passaram += acertos
-                    falharam += len(vereditos) - acertos
-                    if ao_concluir is not None:
-                        ao_concluir(ConversaConcluida(numero, resultado, vereditos))
-                with Session(motor) as sessao, sessao.begin():
-                    mudar_estado(sessao, execucao_id, "concluida")
+                self._acompanhar(avisar=falha is None)
             except BaseException as erro:
-                # Inclui Ctrl+C, e acontece antes de soltar a trava: depois, outro processo já
-                # poderia ter retirado tarefas desta execução.
-                marcada = _interromper(motor, execucao_id, erro)
-                raise
+                falha = falha or erro
+                self._interromper(_explicar(erro))
+        try:
+            resumo = self._finalizar()
+        except SQLAlchemyError as erro:
+            if falha is None:
+                raise ErroExecucao(
+                    f"{self._causa or 'As conversas terminaram.'} Não foi possível gravar o estado "
+                    f"final no banco ({type(erro).__name__}). A execução {self._execucao_id} pode "
+                    "ser retomada."
+                ) from None
+        if falha is not None:
+            raise falha
+        return resumo
+
+    def _acompanhar(self, *, avisar: bool) -> None:
+        """Um passo da thread principal."""
+        if self._parar.is_set():
+            self._interromper(MOTIVO_USUARIO)
+        if self._cortar.is_set():
+            # Repetido a cada passo: um agente pode nascer logo depois do corte anterior.
+            with self._cadeado:
+                agentes = list(self._agentes)
+            for agente in agentes:
+                with suppress(Exception):  # um que resista não protege os demais
+                    agente.matar()
+        try:
+            aviso = self._avisos.get(timeout=_ESPERA)
+        except queue.Empty:
+            return
+        if isinstance(aviso, threading.Thread):
+            aviso.join(_ESPERA)
+        elif avisar and self._ao_concluir is not None:
+            self._ao_concluir(aviso)
+
+    def _interromper(self, motivo: str) -> None:
+        """Corta tudo. Só a primeira causa fica, porque as outras costumam ser efeito dela."""
+        with self._cadeado:
+            if not self._cortar.is_set():
+                self._causa = motivo
+                self._cortar.set()
+
+    def _deve_sair(self) -> bool:
+        return self._cortar.is_set() or self._parar.is_set()
+
+    def _trabalhar(self) -> None:
+        # Criados nesta thread: no Linux, o processo do agente morre junto com quem o criou.
+        agentes: dict[Lado, AgenteGerenciado] = {}
+        try:
+            while not self._deve_sair() and self._fazer_proxima(agentes):
+                pass
+        except BaseException as erro:
+            self._interromper(_explicar(erro))
+        finally:
+            for agente in agentes.values():
+                try:
+                    agente.fechar()
+                except Exception as erro:
+                    self._interromper(_explicar(erro))
+            self._avisos.put(threading.current_thread())
+
+    def _fazer_proxima(self, agentes: dict[Lado, AgenteGerenciado]) -> bool:
+        """Faz uma conversa. False se não há mais o que fazer.
+
+        Ao sair sem concluir, a tarefa fica como `rodando`; `_finalizar` a devolve.
+        """
+        with Session(self._motor) as sessao, sessao.begin():
+            tarefa = retirar_tarefa(sessao, self._execucao_id)
+        if tarefa is None:
+            return False
+        cenario, numero = self._preparo.cenarios[tarefa.cenario_versao_id]
+        agente = agentes.get(tarefa.lado)
+        if agente is None:
+            agente = self._fabrica(self._preparo.agentes[tarefa.lado], self._preparo.tempo_turno)
+            agentes[tarefa.lado] = agente
+            with self._cadeado:
+                self._agentes.append(agente)
+        # Fora da conversa, onde um agente que não carrega viraria erro_agente.
+        agente.iniciar()
+        resultado = self._conversar(tarefa, cenario, agente)
+        if resultado.encerramento == "erro_agente" and self._cortar.is_set():
+            return False  # o corte pode ter causado o erro
+        vereditos = avaliar(cenario, resultado)
+        with Session(self._motor) as sessao, sessao.begin():
+            concluir_tarefa(sessao, tarefa, resultado, vereditos)
+        self._avisos.put(
+            ConversaConcluida(numero, resultado, vereditos, tarefa.lado, tarefa.repeticao)
+        )
+        return True
+
+    def _conversar(
+        self, tarefa: TarefaRetirada, cenario: Cenario, agente: AgenteGerenciado
+    ) -> ResultadoConversa:
+        perfis = {"agente": self._preparo.perfis[tarefa.lado], "simulador": PERFIL_ROTEIRO}
+        return conversar(
+            cenario,
+            agente,
+            UsuarioRoteirizado(cenario, tarefa.semente),
+            # Com a tentativa, um agente que guarda estado não mistura duas delas.
+            conversa_id=f"{self._execucao_id}:{tarefa.id}:{tarefa.tentativa}",
+            semente=tarefa.semente,
+            medidor=MedidorBanco(self._motor, tarefa, perfis, self._preparo.tabela, self._cortar),
+        )
+
+    def _finalizar(self) -> ResumoExecucao:
+        """Grava como a execução parou, com todas as threads já terminadas."""
+        try:
+            return self._gravar_final()
+        except SQLAlchemyError:
+            # O pool ainda podia ter conexões caídas; o primeiro erro as descarta.
+            return self._gravar_final()
+
+    def _gravar_final(self) -> ResumoExecucao:
+        with Session(self._motor) as sessao, sessao.begin():
+            recuperar_tarefas(sessao, self._execucao_id)
+            absorver_orfas(sessao, self._execucao_id)
+            resumo = _resumir(sessao, self._execucao_id)
+            faltam = resumo.total - resumo.concluidas
+            if resumo.estado == "rodando":  # senão, a gravação repetida já tinha dado certo
+                if not faltam:
+                    mudar_estado(sessao, self._execucao_id, "concluida")
+                else:
+                    motivo = self._causa or f"Restaram {faltam} conversas na fila."
+                    mudar_estado(sessao, self._execucao_id, "interrompida", motivo)
+                resumo = _resumir(sessao, self._execucao_id)
+        return resumo
+
+
+def _resumir(sessao: Session, execucao_id: uuid.UUID) -> ResumoExecucao:
+    estado, motivo = sessao.execute(
+        select(Execucao.estado, Execucao.motivo).where(Execucao.id == execucao_id)
+    ).one()
+    total, concluidas = sessao.execute(
+        select(func.count(), func.count().filter(Tarefa.estado == "concluida")).where(
+            Tarefa.execucao_id == execucao_id
+        )
+    ).one()
+    passou = VereditoGravado.resultado == "passou"
+    passaram, falharam = sessao.execute(
+        select(func.count().filter(passou), func.count().filter(~passou))
+        .select_from(VereditoGravado)
+        .join(Conversa, Conversa.id == VereditoGravado.conversa_id)
+        .where(Conversa.execucao_id == execucao_id)
+    ).one()
+    return ResumoExecucao(execucao_id, estado, motivo, total, concluidas, passaram, falharam)
+
+
+def continuar(
+    motor: Engine,
+    execucao_id: uuid.UUID,
+    *,
+    concorrencia: int = 4,
+    teto: Decimal | None = None,
+    max_entrada: int | None = None,
+    max_saida: int | None = None,
+    ao_concluir: Callable[[ConversaConcluida], None] | None = None,
+    parar: threading.Event | None = None,
+    fabrica: FabricaAgente = agente_isolado,
+) -> ResumoExecucao:
+    """Faz as conversas que faltam. Serve para uma execução nova e para retomar uma parada.
+
+    `teto` e os máximos substituem os gravados; os máximos valem para os lados com modelo.
+    `ao_concluir` roda na thread de quem chamou, na ordem em que as conversas terminam.
+
+    Uma parada prevista volta no resumo, em `estado` e `motivo`. Lança ErroExecucao ou ErroPrecos
+    quando a execução não pode continuar, e repassa a exceção de `ao_concluir` e o Ctrl+C depois
+    de deixar tudo pronto para retomar.
+    """
+    _conferir_faixa("A concorrência", concorrencia, 1, CONCORRENCIA_MAXIMA)
+    # Uma por thread, a da thread principal e a da trava.
+    proprio = criar_motor(
+        motor.url.render_as_string(hide_password=False), conexoes=concorrencia + 2
+    )
+    try:
+        with trava_execucao(proprio, execucao_id):
+            with Session(proprio) as sessao, sessao.begin():
+                preparo = _preparar(sessao, execucao_id, teto, max_entrada, max_saida)
+            return _Corrida(
+                proprio,
+                execucao_id,
+                preparo,
+                ao_concluir=ao_concluir,
+                parar=parar or threading.Event(),
+                fabrica=fabrica,
+            ).rodar(concorrencia)
     except ExecucaoEmUso as erro:
         raise ErroExecucao(str(erro)) from erro
-    except SQLAlchemyError as erro:
-        estado = "ficou como interrompida" if marcada else "não pôde ser marcada como interrompida"
-        raise ErroExecucao(
-            f"Falha ao gravar no banco ({type(erro).__name__}). A execução {execucao_id} {estado}; "
-            f"conversas já gravadas: {gravadas} de {len(cenarios)}."
-        ) from erro
-    return ResumoExecucao(execucao_id, gravadas, passaram, falharam)
+    finally:
+        proprio.dispose()

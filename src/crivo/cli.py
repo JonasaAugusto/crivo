@@ -10,12 +10,19 @@ import typer
 from alembic.util import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
-from crivo.adaptadores import AgenteFuncao, ErroConfiguracaoAgente, carregar_agente
+from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
-from crivo.execucao import ConversaConcluida, ErroExecucao, executar
+from crivo.execucao import (
+    ConfigExecucao,
+    ConversaConcluida,
+    ErroExecucao,
+    LadoConfig,
+    continuar,
+    criar,
+)
 
 AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
 PASTA_PADRAO = Path("cenarios/lanchonete")
@@ -57,14 +64,6 @@ def _erros_claros() -> Iterator[None]:
         return
     _escrever(f"Erro: {mensagem}", erro=True)
     raise typer.Exit(2)
-
-
-def _carregar_agente(referencia: str) -> AgenteFuncao:
-    # Como em `python -m`: permite usar um arquivo da pasta atual.
-    pasta = str(Path.cwd())
-    if pasta not in sys.path:
-        sys.path.insert(0, pasta)
-    return carregar_agente(referencia)
 
 
 def _ler_semente(valor: str) -> int:
@@ -129,21 +128,18 @@ def rodar(
     with _erros_claros():
         # Tudo o que pode ser recusado vem antes da primeira gravação.
         cenarios = carregar_conjunto(caminho)
-        funcao = _carregar_agente(agente)
         motor = criar_motor(Config.carregar().banco_url.get_secret_value())
         exigir_banco_pronto(motor)
-        resumo = executar(
-            motor,
-            cenarios,
-            funcao,
-            referencia=agente,
-            rotulo=rotulo,
-            semente=semente,
-            ao_concluir=_mostrar,
-        )
+        config = ConfigExecucao({"A": LadoConfig(agente)}, rotulo=rotulo, semente=semente)
+        resumo = continuar(motor, criar(motor, cenarios, config), ao_concluir=_mostrar)
+        if resumo.estado != "concluida":
+            raise ErroExecucao(
+                f"A execução {resumo.execucao_id} ficou como {resumo.estado}. {resumo.motivo} "
+                f"Conversas já gravadas: {resumo.concluidas} de {resumo.total}."
+            )
     _escrever()
     _escrever(
-        f"Conversas: {resumo.conversas}. Critérios que passaram: {resumo.criterios_passaram}. "
+        f"Conversas: {resumo.concluidas}. Critérios que passaram: {resumo.criterios_passaram}. "
         f"Critérios que falharam: {resumo.criterios_falharam}."
     )
     _escrever(f"Execução: {resumo.execucao_id}")
