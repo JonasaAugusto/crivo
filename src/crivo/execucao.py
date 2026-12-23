@@ -370,7 +370,7 @@ class _Corrida:
                 raise ErroExecucao(
                     f"{self._causa or 'As conversas terminaram.'} Não foi possível gravar o estado "
                     f"final no banco ({type(erro).__name__}). A execução {self._execucao_id} pode "
-                    "ser retomada."
+                    f"ser retomada com `crivo retomar {self._execucao_id}`."
                 ) from None
         except ErroExecucao:
             if falha is None:
@@ -494,7 +494,8 @@ class _Corrida:
         except ExecucaoEmUso:
             raise ErroExecucao(
                 f"A conexão que garantia a posse da execução {self._execucao_id} caiu, e outro "
-                "processo a assumiu. Este parou sem alterar o estado dela."
+                "processo a assumiu. Este parou sem alterar o estado dela. Acompanhe com "
+                f"`crivo resumo {self._execucao_id}`."
             ) from None
 
     def _gravar_final(self) -> ResumoExecucao:
