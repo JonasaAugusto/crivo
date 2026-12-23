@@ -6,6 +6,7 @@ import re
 import sys
 import time
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -225,3 +226,36 @@ def test_morte_no_meio_de_200_conversas(
 
     assert feitas().keys() == depois.keys()
     assert vezes.items() <= feitas().items()
+
+
+def test_morte_durante_a_chamada_debita_a_reserva(
+    esperar, crivo, crivo_solto, banco_proprio, pasta, tmp_path, consultar, execucao, tarefas
+):
+    # Cada conversa custa o pior caso, 3,50. O teto cobre as cinco, sem folga.
+    (tmp_path / "precos.yaml").write_text(
+        "moeda: BRL\nmodelos:\n  pago: {entrada_por_milhao: 1.5, saida_por_milhao: 2}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "travar").touch()
+    custos = ("--precos", "precos.yaml", "--modelo", "pago", "--teto", "17,50")
+    maximos = ("--max-entrada", 1_000_000, "--max-saida", 1_000_000)
+    agente = ("--agente", "agente_teste:trava", "--concorrencia", 1)
+    comando = crivo_solto("rodar", pasta, *agente, *custos, *maximos, url=banco_proprio)
+    esperar(lambda: list(tmp_path.glob("travado-*")))
+    comando.matar()
+    assert execucao() == ("rodando", 7, Decimal("3.5"))
+    (tmp_path / "travar").unlink()
+
+    # A chamada cortada pode ter sido cobrada: o lugar dela no teto não é devolvido.
+    retomar = ("retomar", id_mostrado(comando))
+    pausada = crivo(*retomar, url=banco_proprio)
+    assert pausada.returncode == 2
+    assert "pausada por teto" in pausada.stderr
+    assert execucao() == ("pausada_por_teto", Decimal("17.5"), 0)
+    assert tarefas() == {"concluida": 4, "pendente": 1}
+    orfas = consultar("SELECT debitado, custo FROM chamada WHERE estado = 'orfa'")
+    assert orfas == [(Decimal("3.5"), None)]
+
+    terminou_bem(crivo(*retomar, "--teto", 21, url=banco_proprio))
+    assert execucao() == ("concluida", 21, 0)
+    assert tarefas() == {"concluida": 5}
