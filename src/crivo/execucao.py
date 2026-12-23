@@ -8,7 +8,6 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Protocol
 
 from pydantic import ValidationError
 from sqlalchemy import Engine, func, select
@@ -16,7 +15,6 @@ from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
-from crivo.agentes_remotos import criar_agente_remoto
 from crivo.avaliadores import avaliar
 from crivo.banco.conexao import criar_motor
 from crivo.banco.fila import (
@@ -51,17 +49,20 @@ from crivo.config_remota import (
     descrever,
     para_json,
 )
-from crivo.contratos import AgenteTestado, PararConversa, ResultadoConversa, Veredito
+from crivo.contratos import PararConversa, ResultadoConversa, Veredito
 from crivo.conversa import conversar
 from crivo.dados_pessoais import mascarar_texto, proteger
-from crivo.isolamento import AgenteIsolado
 from crivo.medidor import MedidorBanco, TetoAtingido
 from crivo.participantes import (
     CLIENTE,
+    AgenteGerenciado,
+    FabricaAgente,
     MedidorProtegido,
     Simulador,
+    agente_isolado,
     com_maximos,
     conferir_acesso,
+    criar_agente,
     simulador_de_json,
     simulador_para_json,
 )
@@ -111,36 +112,6 @@ class ConfigExecucao:
     teto: Decimal | None = None
     precos: TabelaPrecos | None = None
     simulador: ConfigSimulador | None = None  # None = o cliente segue o roteiro
-
-
-class AgenteGerenciado(AgenteTestado, Protocol):
-    def iniciar(self) -> None: ...
-
-    def matar(self) -> None:
-        """Corta o que estiver em andamento. É o único método chamado de outra thread."""
-        ...
-
-    def fechar(self) -> None: ...
-
-
-# Recebe a referência e o tempo limite por turno, em segundos.
-FabricaAgente = Callable[[str, int], AgenteGerenciado]
-
-
-def agente_isolado(referencia: str, tempo_turno: int) -> AgenteGerenciado:
-    return AgenteIsolado(referencia, tempo_turno=tempo_turno)
-
-
-def _criar_agente(
-    referencia: str,
-    config: ConfigAgente | None,
-    tempo_turno: int,
-    fabrica: FabricaAgente,
-    politica: Politica,
-) -> AgenteGerenciado:
-    if config is None:
-        return fabrica(referencia, tempo_turno)
-    return criar_agente_remoto(config, politica=politica, tempo_turno=tempo_turno)
 
 
 @dataclass(frozen=True)
@@ -246,7 +217,7 @@ def criar(
         )
         simulador.conferir_ligacao()
     for lado in lados.values():
-        agente = _criar_agente(lado.agente, lado.config, config.tempo_turno, fabrica, politica)
+        agente = criar_agente(lado.agente, lado.config, config.tempo_turno, fabrica, politica)
         try:
             agente.iniciar()
         except ErroConfiguracaoAgente as erro:
@@ -563,7 +534,7 @@ class _Corrida:
         cenario, numero = self._preparo.cenarios[tarefa.cenario_versao_id]
         agente = agentes.get(tarefa.lado)
         if agente is None:
-            agente = _criar_agente(
+            agente = criar_agente(
                 *self._preparo.agentes[tarefa.lado],
                 self._preparo.tempo_turno,
                 self._fabrica,

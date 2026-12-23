@@ -1,14 +1,15 @@
-"""Monta, a partir da configuração, quem conversa: agente remoto e cliente simulado por LLM."""
+"""Monta, a partir da configuração, quem conversa: o agente e o cliente simulado por LLM."""
 
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import SecretStr
 
 from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.agentes_remotos import criar_agente_remoto
 from crivo.cenarios import Cenario
 from crivo.config import ErroConfiguracao, ler_chave
 from crivo.config_remota import (
@@ -19,8 +20,9 @@ from crivo.config_remota import (
     descrever,
     para_json,
 )
-from crivo.contratos import ComUso, FalaInvalida, Medidor, Uso
+from crivo.contratos import AgenteTestado, ComUso, FalaInvalida, Medidor, Uso
 from crivo.dados_pessoais import mascarar_texto
+from crivo.isolamento import AgenteIsolado
 from crivo.llm import ClienteLLM
 from crivo.precos import PerfilChamada, TabelaPrecos, conferir_declaracao
 from crivo.rede import ErroRede, Politica, conferir_ligacao
@@ -32,6 +34,36 @@ if TYPE_CHECKING:
 
 CLIENTE = "cliente simulado"
 _VERSOES = {"versao_prompt": VERSAO_PROMPT, "versao_verificador": VERSAO_VERIFICADOR}
+
+
+class AgenteGerenciado(AgenteTestado, Protocol):
+    def iniciar(self) -> None: ...
+
+    def matar(self) -> None:
+        """Corta o que estiver em andamento. É o único método chamado de outra thread."""
+        ...
+
+    def fechar(self) -> None: ...
+
+
+# Recebe a referência e o tempo limite por turno, em segundos.
+FabricaAgente = Callable[[str, int], AgenteGerenciado]
+
+
+def agente_isolado(referencia: str, tempo_turno: int) -> AgenteGerenciado:
+    return AgenteIsolado(referencia, tempo_turno=tempo_turno)
+
+
+def criar_agente(
+    referencia: str,
+    config: ConfigAgente | None,
+    tempo_turno: int,
+    fabrica: FabricaAgente,
+    politica: Politica,
+) -> AgenteGerenciado:
+    if config is None:
+        return fabrica(referencia, tempo_turno)
+    return criar_agente_remoto(config, politica=politica, tempo_turno=tempo_turno)
 
 
 def conferir_acesso(
