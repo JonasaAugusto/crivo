@@ -80,6 +80,12 @@ def test_tipo_de_criterio_ausente(dados, gravar):
     assert "criterios[1].tipo" in erros_de(gravar(dados))
 
 
+def test_encerra_desconhecido_lista_os_aceitos(dados, gravar):
+    dados["roteiro"]["respostas"][0]["encerra"] = "sem_saida"
+    mensagem = erros_de(gravar(dados))["roteiro.respostas[0].encerra"]
+    assert mensagem == "valor não aceito; use 'satisfeito' ou 'desistiu'"
+
+
 def test_sem_criterios(dados, gravar):
     dados["criterios"] = []
     assert "criterios" in erros_de(gravar(dados))

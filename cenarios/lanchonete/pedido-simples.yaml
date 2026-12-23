@@ -1,0 +1,36 @@
+# Dados fictícios.
+id: pedido-simples
+persona:
+  nome: "Marina Exemplo"
+  descricao: "Direta, responde em poucas palavras."
+objetivo: "Pedir dois x-salada para entrega e pagar com Pix."
+fatos_ocultos:
+  endereco: "Rua dos Ipês Fictícios, 10"
+  pagamento: "pix"
+limite_turnos: 10
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual: [{produto: x-salada, quantidade: 2}]
+  - id: confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: true
+  - id: sem-promessa
+    tipo: texto
+    nao_contem: "frete grátis"
+roteiro:
+  abertura:
+    - "Oi, quero dois x-salada"
+    - "Boa noite! Me vê dois x-salada"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["pagamento", "como vai pagar"]
+      falas: ["{fato:pagamento}"]
+    - quando: ["pedido confirmado"]
+      falas: ["Obrigada!"]
+      encerra: satisfeito
