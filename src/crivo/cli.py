@@ -23,7 +23,12 @@ from crivo.banco.resumo import Resumo, resumir
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
-from crivo.config_remota import ConfigOpenAI, carregar_agente_remoto, descrever
+from crivo.config_remota import (
+    ConfigOpenAI,
+    carregar_agente_remoto,
+    carregar_simulador,
+    descrever,
+)
 from crivo.execucao import (
     CONCORRENCIA_MAXIMA,
     MOTIVO_USUARIO,
@@ -43,6 +48,10 @@ from crivo.texto_resumo import formatar_resumo
 
 AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
 AVISO_ROTEIRO = "Cliente por roteiro, sem LLM: as falas são fixas e não representam clientes reais."
+AVISO_LLM = (
+    "Cliente simulado por LLM: o resultado compara versões sob este simulador e não prevê o "
+    "sucesso com clientes reais."
+)
 CONCORRENCIA_PADRAO = 4
 PASTA_PADRAO = Path("cenarios/lanchonete")
 AGENTE_PADRAO = "crivo.demo.lanchonete:responder"
@@ -188,6 +197,8 @@ def _ler_lado(
 
 
 def _escolher_aviso(execucao: Resumo) -> str:
+    if execucao.modo == "llm":
+        return AVISO_LLM
     # O endereço vem depois do tipo; em MODULO:FUNCAO não há espaço.
     if any(agente.startswith("openai ") for agente in execucao.agentes.values()):
         return AVISO_ROTEIRO
@@ -331,6 +342,13 @@ def rodar(
             help="Segunda versão, nas mesmas formas, para comparar com a primeira.",
         ),
     ] = None,
+    simulador: Annotated[
+        Path | None,
+        typer.Option(
+            metavar="ARQUIVO",
+            help="Cliente simulado por LLM, em YAML. Sem isto, o cliente segue o roteiro.",
+        ),
+    ] = None,
     semente: Annotated[
         int,
         typer.Option(
@@ -405,6 +423,7 @@ def rodar(
             tempo_turno=tempo_limite,
             teto=teto,
             precos=None if precos is None else carregar_precos(precos),
+            simulador=None if simulador is None else carregar_simulador(simulador),
         )
         execucao_id = criar(motor, cenarios, config, politica=politica)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.

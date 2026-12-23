@@ -1,5 +1,6 @@
 """Agentes remotos, cliente por LLM e leitura, pelo comando, contra servidores locais."""
 
+import json
 import re
 import shutil
 import threading
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from crivo.banco.conexao import criar_motor
 from crivo.banco.modelos import Conversa
-from crivo.cli import AVISO, AVISO_ROTEIRO, app
+from crivo.cli import AVISO, AVISO_LLM, AVISO_ROTEIRO, app
 from crivo.cli_ptbr import executar_app
 from crivo.demo.servidor import criar_servidor
 
@@ -130,6 +131,26 @@ def ler(conexao):
         return None
 
 
+def fala(mensagem: str, estado: str = "continua") -> dict:
+    """Resposta da API com a fala do cliente. Não informa o uso."""
+    conteudo = json.dumps({"mensagem": mensagem, "estado": estado})
+    return {"model": "livre", "choices": [{"message": {"content": conteudo}}]}
+
+
+@pytest.fixture
+def llm(servidor_http):
+    """LLM falso: `responder` recebe o pedido e devolve o corpo da resposta."""
+
+    def _llm(responder=lambda pedido: fala("Quero dois x-salada.", "desistiu")):
+        def atender(conexao):
+            if pedido := ler(conexao):
+                conexao.responder(responder(pedido))
+
+        return servidor_http(atender)
+
+    return _llm
+
+
 def test_trocar_o_arquivo_troca_o_adaptador_e_nao_os_vereditos(crivo, banco_proprio, exemplo):
     agentes = {
         "crivo.demo.lanchonete:responder": AVISO,
@@ -204,6 +225,17 @@ def test_agente_fora_da_lista_nao_recebe_conexao(recusado, yaml, servidor_http, 
     assert vigiado.conexoes == 0
 
 
+def test_simulador_fora_da_lista_nao_recebe_conexao(recusado, yaml, servidor_http, monkeypatch):
+    vigiado = servidor_http(lambda conexao: None)
+    local = yaml("local.yaml", "http", vigiado.url)
+    fora = yaml("fora.yaml", "openai", f"http://llm.exemplo.com:{vigiado.porta}/v1")
+    monkeypatch.setattr("socket.getaddrinfo", lambda *_, **__: pytest.fail("consultou o DNS"))
+    erro = recusado("--agente", local, "--simulador", fora)
+    assert f"llm.exemplo.com:{vigiado.porta} não está na lista" in erro
+    assert "CRIVO_HOSTS_PERMITIDOS" in erro
+    assert vigiado.conexoes == 0
+
+
 def test_lista_de_servidores_mal_escrita_e_explicada(recusado, monkeypatch):
     monkeypatch.setenv("CRIVO_HOSTS_PERMITIDOS", "https://bot.exemplo.com")
     assert "o item 1 de CRIVO_HOSTS_PERMITIDOS" in recusado()
@@ -232,3 +264,34 @@ def test_falta_de_chave_ou_de_preco_diz_o_que_preencher(recusado, yaml, lanchone
     erro = recusado("--agente", sem_preco)
     assert "O modelo novo não tem preço cadastrado. Inclua" in erro
     assert "precos.yaml" in erro
+    erro = recusado("--simulador", sem_preco)
+    assert "O modelo novo não tem preço cadastrado. Inclua o modelo do cliente simulado" in erro
+
+
+def test_cliente_por_llm_termina_com_a_taxa_e_o_aviso_dele(
+    crivo, banco_proprio, exemplo, yaml, llm, monkeypatch
+):
+    monkeypatch.setenv(VARIAVEL, CHAVE)
+
+    def responder(pedido):
+        if len(pedido.json["messages"]) <= 2:
+            return fala("Quero dois x-salada.")
+        return fala("Posso ajudar com mais alguma coisa?", "desistiu") | {"model": CHAVE}
+
+    servidor = llm(responder)
+    simulador = yaml("s.yaml", "openai", f"{servidor.url}/v1", chave_env=VARIAVEL)
+    agente = exemplo("lanchonete-http.yaml")
+    opcoes = ("--agente", agente, "--simulador", simulador, "--precos", "precos.yaml")
+    processo = crivo("rodar", CENARIOS, *opcoes, url=banco_proprio)
+    saida = saiu(processo)
+    assert "Conversas: 20 de 20" in saida
+    assert saida.count("encerramento: desistiu") == 20
+    assert "Simulador inválido: 20 de 20 conversas verificadas (100,0%)" in saida
+    assert "leitura do autor: ainda não feita" in saida
+    assert saida.endswith(f"\n\n{AVISO_LLM}\n")
+    assert {p.cabecalhos["authorization"] for p in servidor.pedidos} == {f"Bearer {CHAVE}"}
+    motor = criar_motor(banco_proprio)
+    gravado = tudo_que_esta_gravado(motor)
+    motor.dispose()
+    assert VARIAVEL in gravado
+    assert CHAVE not in gravado + saida + processo.stderr
