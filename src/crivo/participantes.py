@@ -1,10 +1,10 @@
 """Monta, a partir da configuração, quem conversa: agente remoto e cliente simulado por LLM."""
 
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import SecretStr
 
@@ -19,11 +19,16 @@ from crivo.config_remota import (
     descrever,
     para_json,
 )
+from crivo.contratos import ComUso, FalaInvalida, Medidor, Uso
+from crivo.dados_pessoais import mascarar_texto
 from crivo.llm import ClienteLLM
 from crivo.precos import PerfilChamada, TabelaPrecos, conferir_declaracao
 from crivo.rede import ErroRede, Politica, conferir_ligacao
 from crivo.usuario_llm import VERSAO_PROMPT, UsuarioLLM
 from crivo.verificador_simulador import VERSAO as VERSAO_VERIFICADOR
+
+if TYPE_CHECKING:
+    from crivo.banco.modelos import PapelChamada
 
 CLIENTE = "cliente simulado"
 _VERSOES = {"versao_prompt": VERSAO_PROMPT, "versao_verificador": VERSAO_VERIFICADOR}
@@ -124,3 +129,33 @@ def simulador_de_json(dados: Mapping[str, Any]) -> ConfigSimulador | None:
     campos = dict(dados)
     versoes = {nome: campos.pop(nome, None) for nome in _VERSOES}
     return de_json(campos) if versoes == _VERSOES else None
+
+
+class MedidorProtegido:
+    """Mascara o nome de modelo informado por quem respondeu, que é gravado a cada chamada.
+
+    Ele não passa por `proteger`: vai ao banco antes de a conversa terminar, e fica lá mesmo que
+    ela seja interrompida. Nome que está na tabela de preços é do usuário e não muda.
+    """
+
+    def __init__(self, medidor: Medidor, tabela: TabelaPrecos | None) -> None:
+        self._medidor = medidor
+        self._modelos = tabela.modelos if tabela else {}
+
+    def medir[T: ComUso](self, papel: "PapelChamada", turno: int, chamada: Callable[[], T]) -> T:
+        def chamar() -> T:
+            try:
+                resposta = chamada()
+            except FalaInvalida as falha:
+                falha.uso = self._proteger(falha.uso)
+                raise
+            uso = self._proteger(resposta.uso)
+            return resposta if uso is resposta.uso else replace(resposta, uso=uso)
+
+        return self._medidor.medir(papel, turno, chamar)
+
+    def _proteger(self, uso: Uso | None) -> Uso | None:
+        if uso is None or uso.modelo is None or uso.modelo in self._modelos:
+            return uso
+        modelo = mascarar_texto(uso.modelo)
+        return uso if modelo == uso.modelo else replace(uso, modelo=modelo)

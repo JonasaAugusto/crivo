@@ -58,6 +58,7 @@ from crivo.isolamento import AgenteIsolado
 from crivo.medidor import MedidorBanco, TetoAtingido
 from crivo.participantes import (
     CLIENTE,
+    MedidorProtegido,
     Simulador,
     com_maximos,
     conferir_acesso,
@@ -589,6 +590,8 @@ class _Corrida:
             "agente": self._preparo.perfis[tarefa.lado],
             "simulador": PERFIL_ROTEIRO if simulador is None else simulador.perfil,
         }
+        tabela = self._preparo.tabela
+        medidor = MedidorBanco(self._motor, tarefa, perfis, tabela, self._cortar)
         return conversar(
             cenario,
             agente,
@@ -600,7 +603,7 @@ class _Corrida:
             # Com a tentativa, um agente que guarda estado não mistura duas delas.
             conversa_id=f"{self._execucao_id}:{tarefa.id}:{tarefa.tentativa}",
             semente=tarefa.semente,
-            medidor=MedidorBanco(self._motor, tarefa, perfis, self._preparo.tabela, self._cortar),
+            medidor=MedidorProtegido(medidor, tabela),
             esperar=self._cortar.wait,
             verificar_cliente=simulador is not None,
         )

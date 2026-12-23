@@ -703,3 +703,52 @@ def test_mensagem_de_erro_com_dado_pessoal_nao_e_gravada(motor_proprio):
     for *_, erro, _, vereditos in gravadas(motor_proprio, execucao_id):
         assert erro == esperado
         assert vereditos == [("respondeu", "falhou", f"O agente falhou: {esperado}")]
+
+
+def test_conversa_interrompida_e_retomada_nao_deixa_dado_pessoal(
+    motor_proprio, cliente_llm, monkeypatch
+):
+    """As chamadas da tentativa cortada ficam gravadas, com o modelo que cada um informou."""
+    monkeypatch.setattr("crivo.conversa.ESPERAS", (0.01, 0.01))
+    modelo = f"modelo de {CPFS['modelo']}"
+    falha = ["cair"]
+
+    def falar(pedido):
+        if len(pedido.json["messages"]) == 2 and falha == ["cair"]:
+            falha.append("descartada")
+            texto = f"não é JSON: {CPFS['fala_descartada']}"
+            return chat(texto, modelo=modelo, entrada=900)
+        if len(pedido.json["messages"]) > 2 and "voltou" not in falha:
+            return chat("cortado", modelo=modelo, entrada=1)  # leu quase nada: para a execução
+        return fala_com_dados(pedido) | {"model": modelo}
+
+    def atender(pedido):
+        return resposta_com_dados() | {"uso": {"modelo": modelo, "tokens_entrada": 9}}
+
+    config = ConfigExecucao(
+        {"A": http(cliente_llm(atender).url)},
+        precos=PRECOS,
+        simulador=simular(cliente_llm(falar)),
+    )
+    execucao_id = criar(motor_proprio, [curto("c", criterios=CRITERIOS_DE_DADO)], config)
+    parada = continuar(motor_proprio, execucao_id)
+    assert (parada.estado, parada.concluidas) == ("interrompida", 0)
+    assert vazados(tudo_que_esta_gravado(motor_proprio)) == set()
+
+    falha.append("voltou")
+    assert continuar(motor_proprio, execucao_id).estado == "concluida"
+    assert vazados(tudo_que_esta_gravado(motor_proprio)) == set()
+    with Session(motor_proprio) as sessao:
+        chamadas = sessao.execute(
+            select(Chamada.tentativa, Chamada.papel, Chamada.estado, Chamada.modelo)
+            .where(Chamada.modelo.contains("[CPF]"))
+            .order_by(Chamada.id)
+        ).all()
+    assert list(map(tuple, chamadas)) == [
+        (1, "simulador", "falhou", "modelo de [CPF]"),
+        (1, "simulador", "concluida", "modelo de [CPF]"),
+        (1, "agente", "concluida", "modelo de [CPF]"),
+        (2, "simulador", "concluida", "modelo de [CPF]"),
+        (2, "agente", "concluida", "modelo de [CPF]"),
+        (2, "simulador", "concluida", "modelo de [CPF]"),
+    ]
