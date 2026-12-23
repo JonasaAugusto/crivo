@@ -5,7 +5,7 @@ O que sai daqui é gravado no banco e exibido; por isso, só o nome da variável
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
@@ -16,6 +16,8 @@ from crivo.llm import MAIOR_INTEIRO, ParametrosLLM
 from crivo.rede import DestinoRecusado, Politica
 from crivo.yaml_seguro import ErroYaml, ler_mapa
 
+FORMATO = 1  # do JSON gravado
+_GRAVADA = "configuração gravada"
 _SEGREDOS = {
     *("apikey", "authorization", "autorizacao", "bearer", "chave", "chaveapi", "key", "password"),
     *("secret", "segredo", "senha", "token"),
@@ -220,3 +222,37 @@ def carregar_agente_remoto(caminho: Path) -> ConfigAgente:
 
 def carregar_simulador(caminho: Path) -> ConfigSimulador:
     return _carregar(caminho, {"openai": _SimuladorLida})
+
+
+# No arquivo, o simulador é do tipo openai; aqui, tem nome próprio para não ser lido como agente.
+_TIPOS: dict[type[Any], str] = {
+    ConfigHttp: "http",
+    ConfigOpenAI: "openai",
+    ConfigSimulador: "simulador",
+}
+
+
+def para_json(config: ConfigAgente | ConfigSimulador) -> dict[str, Any]:
+    """Forma gravada no banco. Só tem o nome da variável da chave, nunca o valor."""
+    campos = asdict(config)
+    campos |= campos.pop("parametros", {})
+    dados = {"formato": FORMATO, "tipo": _TIPOS[type(config)], **campos}
+    # Uma configuração montada em código passa pelas mesmas recusas do arquivo.
+    de_json(dados)
+    return dados
+
+
+def de_json(dados: Mapping[str, Any]) -> ConfigAgente | ConfigSimulador:
+    campos = dict(dados)
+    if campos.pop("formato", None) != FORMATO:
+        raise ErroConfiguracaoAgente(f"{_GRAVADA}: esta versão do Crivo só lê o formato {FORMATO}.")
+    if campos.get("tipo") == "simulador":
+        return _montar(campos | {"tipo": "openai"}, {"openai": _SimuladorLida}, _GRAVADA)
+    return _montar(campos, {"http": _HttpLida, "openai": _OpenAILida}, _GRAVADA)
+
+
+def descrever(config: ConfigAgente | ConfigSimulador) -> str:
+    """Uma linha para telas e para o banco."""
+    if isinstance(config, ConfigHttp):
+        return f"http {config.url}"
+    return f"openai {config.url} {config.parametros.modelo}"

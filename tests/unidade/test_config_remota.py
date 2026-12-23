@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from crivo.adaptadores import ErroConfiguracaoAgente
@@ -7,6 +9,9 @@ from crivo.config_remota import (
     ConfigSimulador,
     carregar_agente_remoto,
     carregar_simulador,
+    de_json,
+    descrever,
+    para_json,
 )
 from crivo.llm import ParametrosLLM
 
@@ -176,3 +181,58 @@ def test_simulador(ler):
 )
 def test_simulador_invalido(recusar, texto, motivo):
     recusar(texto, motivo, carregar=carregar_simulador)
+
+
+PARAMETROS = ParametrosLLM("qwen3.5:9b", 3000, 300, raciocinio="none")
+CONFIGS = [
+    ConfigHttp("http://127.0.0.1:8010/responder"),
+    ConfigHttp("https://bot.exemplo.com/x", "CRIVO_CHAVE_BOT"),
+    ConfigOpenAI("http://127.0.0.1:1/v1", PARAMETROS, "Seja breve.", "CRIVO_CHAVE_BOT"),
+    ConfigOpenAI("http://127.0.0.1:1/v1", ParametrosLLM("m", 10, 10, temperatura=0)),
+    ConfigSimulador("http://127.0.0.1:1/v1", PARAMETROS, 30, "CRIVO_CHAVE_BOT"),
+]
+
+
+@pytest.mark.parametrize("config", CONFIGS)
+def test_json_vai_e_volta_sem_o_valor_da_chave(config, monkeypatch):
+    monkeypatch.setenv("CRIVO_CHAVE_BOT", SEGREDO)
+    texto = json.dumps(para_json(config))
+    assert de_json(json.loads(texto)) == config
+    assert SEGREDO not in texto + descrever(config)
+    assert ("CRIVO_CHAVE_BOT" in texto) == (config.chave_env is not None)
+
+
+def test_forma_do_json():
+    assert para_json(CONFIGS[0]) == {
+        "formato": 1,
+        "tipo": "http",
+        "url": "http://127.0.0.1:8010/responder",
+        "chave_env": None,
+    }
+    assert para_json(CONFIGS[4])["tipo"] == "simulador"
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        ConfigHttp(f"http://x:{SEGREDO}@127.0.0.1/"),
+        ConfigHttp(f"http://127.0.0.1/?chave={SEGREDO}"),
+        ConfigHttp("http://127.0.0.1/", SEGREDO),
+        ConfigSimulador("http://127.0.0.1/", PARAMETROS, chave_env=SEGREDO),
+    ],
+)
+def test_segredo_em_config_montada_em_codigo_nao_vira_json(config):
+    with pytest.raises(ErroConfiguracaoAgente, match="configuração gravada") as erro:
+        para_json(config)
+    assert SEGREDO not in str(erro.value)
+
+
+@pytest.mark.parametrize("mudanca", [{"formato": 2}, {"tipo": "grpc"}, {"token": "x"}])
+def test_json_gravado_invalido_e_recusado(mudanca):
+    with pytest.raises(ErroConfiguracaoAgente, match="configuração gravada"):
+        de_json(para_json(CONFIGS[0]) | mudanca)
+
+
+def test_descricao():
+    assert descrever(CONFIGS[0]) == "http http://127.0.0.1:8010/responder"
+    assert descrever(CONFIGS[2]) == "openai http://127.0.0.1:1/v1 qwen3.5:9b"
