@@ -14,6 +14,7 @@ from crivo.contratos import (
     Turno,
     Uso,
 )
+from crivo.dados_pessoais import cortar
 from crivo.json_seguro import marcar_nao_finitos
 
 LIMITE_ERRO = 500
@@ -31,12 +32,12 @@ class ErroDoAgente(Exception):
 def descrever_erro(erro: BaseException) -> str:
     """Tipo e mensagem, sem traceback."""
     if isinstance(erro, ErroDoAgente):
-        return str(erro)[:LIMITE_ERRO]
+        return cortar(str(erro), LIMITE_ERRO)
     try:
         mensagem = str(erro)
     except Exception:
         mensagem = "(mensagem indisponível)"
-    return f"{type(erro).__name__}: {mensagem}"[:LIMITE_ERRO]
+    return cortar(f"{type(erro).__name__}: {mensagem}", LIMITE_ERRO)
 
 
 class _TipoSemJson(TypeError):

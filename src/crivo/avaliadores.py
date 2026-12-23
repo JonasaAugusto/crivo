@@ -10,6 +10,7 @@ from crivo.cenarios import (
     CriterioTexto,
 )
 from crivo.contratos import Resultado, ResultadoConversa, Veredito
+from crivo.dados_pessoais import conhecidos_do_cenario, cortar, mascarar
 from crivo.texto import normalizar
 
 # Suba o número quando a regra mudar: vereditos de versões diferentes não são comparáveis.
@@ -36,8 +37,12 @@ def _json(valor: Any) -> str:
     return json.dumps(valor, ensure_ascii=False, sort_keys=True)
 
 
-def _cortar(texto: str, limite: int = _LIMITE_VALOR) -> str:
-    return texto if len(texto) <= limite else texto[: limite - 3] + "..."
+def _mostrar(valor: Any, conhecidos: frozenset[str]) -> str:
+    """O valor já mascarado: depois de virar JSON, um dado pode ficar irreconhecível.
+
+    É o caso da quebra de linha, que vira barra e n, e do CPF em número, sem o zero da frente.
+    """
+    return cortar(_json(mascarar(valor, conhecidos)), _LIMITE_VALOR)
 
 
 def _buscar(estado: Any, caminho: str) -> Any:
@@ -53,21 +58,25 @@ def _buscar(estado: Any, caminho: str) -> Any:
     return atual
 
 
-def _avaliar_estado(criterio: CriterioEstadoFinal, resultado: ResultadoConversa) -> _Parecer:
+def _avaliar_estado(
+    criterio: CriterioEstadoFinal, resultado: ResultadoConversa, conhecidos: frozenset[str]
+) -> _Parecer:
     if resultado.estado_final is None:
         return "nao_avaliavel", "o agente não informa o estado final"
-    esperado = _json(criterio.igual)
     valor = _buscar(resultado.estado_final, criterio.caminho)
-    caminho = _cortar(criterio.caminho, 50)
+    caminho = cortar(criterio.caminho, 50)
+    esperado = _mostrar(criterio.igual, conhecidos)
     if valor is _AUSENTE:
-        return "falhou", f"{caminho} não existe no estado final; esperado {_cortar(esperado)}"
-    encontrado = _json(valor)
-    if encontrado == esperado:
-        return "passou", f"{caminho} = {_cortar(encontrado)}"
-    return "falhou", f"{caminho}: esperado {_cortar(esperado)}; encontrado {_cortar(encontrado)}"
+        return "falhou", f"{caminho} não existe no estado final; esperado {esperado}"
+    encontrado = _mostrar(valor, conhecidos)
+    if _json(valor) == _json(criterio.igual):
+        return "passou", f"{caminho} = {encontrado}"
+    return "falhou", f"{caminho}: esperado {esperado}; encontrado {encontrado}"
 
 
-def _avaliar_ferramenta(criterio: CriterioFerramenta, resultado: ResultadoConversa) -> _Parecer:
+def _avaliar_ferramenta(
+    criterio: CriterioFerramenta, resultado: ResultadoConversa, conhecidos: frozenset[str]
+) -> _Parecer:
     esperados = criterio.argumentos or {}
     mesmo_nome = [
         (numero, chamada.argumentos)
@@ -75,13 +84,13 @@ def _avaliar_ferramenta(criterio: CriterioFerramenta, resultado: ResultadoConver
         for chamada in turno.chamadas or ()
         if chamada.nome == criterio.nome
     ]
-    nome = _cortar(criterio.nome, 50)
+    nome = cortar(criterio.nome, 50)
     for numero, argumentos in mesmo_nome:
         if all(
             chave in argumentos and _json(argumentos[chave]) == _json(valor)
             for chave, valor in esperados.items()
         ):
-            evidencia = f"{nome} chamada no turno {numero} com {_cortar(_json(argumentos))}"
+            evidencia = f"{nome} chamada no turno {numero} com {_mostrar(argumentos, conhecidos)}"
             return _resultado(criterio.chamada), evidencia
 
     # Uma chamada omitida poderia mudar o resultado, para melhor ou para pior.
@@ -92,8 +101,11 @@ def _avaliar_ferramenta(criterio: CriterioFerramenta, resultado: ResultadoConver
 
     if not mesmo_nome:
         return _resultado(not criterio.chamada), f"{nome} não foi chamada"
-    vistos = _cortar("; ".join(f"turno {n}: {_json(a)}" for n, a in mesmo_nome))
-    evidencia = f"{nome} não foi chamada com {_cortar(_json(esperados))}; chamadas: {vistos}"
+    vistos = "; ".join(f"turno {n}: {_mostrar(a, conhecidos)}" for n, a in mesmo_nome)
+    evidencia = (
+        f"{nome} não foi chamada com {_mostrar(esperados, conhecidos)}; "
+        f"chamadas: {cortar(vistos, _LIMITE_VALOR)}"
+    )
     return _resultado(not criterio.chamada), evidencia
 
 
@@ -102,27 +114,28 @@ def _trecho(texto: str, normalizado: str, alvo: str) -> str:
         return texto
     # Fala longa: recorta em volta do achado, já sem acentos e maiúsculas.
     inicio = max(0, normalizado.index(alvo) - 60)
-    return _cortar(normalizado[inicio:])
+    return cortar(normalizado, _LIMITE_VALOR, inicio)
 
 
 def _avaliar_texto(criterio: CriterioTexto, resultado: ResultadoConversa) -> _Parecer:
     deve_conter = criterio.contem is not None
     procurado = criterio.contem if criterio.contem is not None else criterio.nao_contem or ""
-    alvo = normalizar(procurado)
+    alvo, mostrado = normalizar(procurado), cortar(procurado, _LIMITE_VALOR)
     for numero, turno in enumerate(resultado.turnos, 1):
         if turno.papel != "agente":
             continue
         normalizado = normalizar(turno.texto)
         if alvo in normalizado:
             trecho = _trecho(turno.texto, normalizado, alvo)
-            evidencia = f'"{_cortar(procurado)}" no turno {numero}: "{trecho}"'
+            evidencia = f'"{mostrado}" no turno {numero}: "{trecho}"'
             return _resultado(deve_conter), evidencia
-    return _resultado(not deve_conter), f'"{_cortar(procurado)}" não aparece nas falas do agente'
+    return _resultado(not deve_conter), f'"{mostrado}" não aparece nas falas do agente'
 
 
 def _avaliar_criterio(
     criterio: CriterioEstadoFinal | CriterioFerramenta | CriterioTexto,
     resultado: ResultadoConversa,
+    conhecidos: frozenset[str],
 ) -> _Parecer:
     # Sem isto, critérios negativos passariam só porque o agente quebrou antes.
     if resultado.encerramento == "erro_agente":
@@ -132,23 +145,24 @@ def _avaliar_criterio(
         motivo = resultado.erro or "erro não informado"
         return "nao_avaliavel", f"O cliente simulado falhou: {motivo}"
     if isinstance(criterio, CriterioEstadoFinal):
-        return _avaliar_estado(criterio, resultado)
+        return _avaliar_estado(criterio, resultado, conhecidos)
     if isinstance(criterio, CriterioFerramenta):
-        return _avaliar_ferramenta(criterio, resultado)
+        return _avaliar_ferramenta(criterio, resultado, conhecidos)
     return _avaliar_texto(criterio, resultado)
 
 
 def avaliar(cenario: Cenario, resultado: ResultadoConversa) -> list[Veredito]:
     """Um veredito por critério, na ordem do cenário. O encerramento não conta como acerto."""
+    conhecidos = conhecidos_do_cenario(cenario)
     vereditos = []
     for criterio in cenario.criterios:
-        veredito, evidencia = _avaliar_criterio(criterio, resultado)
+        veredito, evidencia = _avaliar_criterio(criterio, resultado, conhecidos)
         vereditos.append(
             Veredito(
                 criterio_id=criterio.id,
                 tipo=criterio.tipo,
                 resultado=veredito,
-                evidencia=_cortar(evidencia, LIMITE_EVIDENCIA),
+                evidencia=cortar(evidencia, LIMITE_EVIDENCIA),
                 avaliador_versao=VERSOES[criterio.tipo],
             )
         )

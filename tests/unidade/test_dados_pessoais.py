@@ -6,6 +6,8 @@ import time
 
 import pytest
 
+from crivo.adaptadores import LIMITE_ERRO, AgenteFuncao, ErroDoAgente, descrever_erro
+from crivo.avaliadores import LIMITE_EVIDENCIA, avaliar
 from crivo.cenarios import Cenario
 from crivo.contratos import (
     ChamadaFerramenta,
@@ -14,7 +16,9 @@ from crivo.contratos import (
     Turno,
     Veredito,
 )
+from crivo.conversa import conversar
 from crivo.dados_pessoais import conhecidos_do_cenario, mascarar, mascarar_texto, proteger
+from crivo.usuario_simulado import UsuarioRoteirizado
 
 
 def _digito(valores, maior_peso):
@@ -640,6 +644,89 @@ def test_dado_cortado_no_trecho_ou_na_evidencia():
         'total = "4900..."',
     ]
     assert proteger(criar_cenario(), protegido, vereditos) == (protegido, vereditos)
+
+
+# Nenhum tem as letras do texto em volta: qualquer pedaço que sobre é visto.
+CORTAVEIS = {
+    "CPF": [formatar("###.###.###-##", cpf()), cpf()],
+    "E-MAIL": ["quem.sumiu@exemplo.com.br"],
+    "TELEFONE": ["(11) 90000-0001"],
+}
+CORTAVEIS_EM_LISTA = [(tipo, dado) for tipo, dados in CORTAVEIS.items() for dado in dados]
+
+
+def sem_pedaco(texto, tipo, dado, em_volta="z"):
+    """Além da marca inteira, só pode sobrar o texto em volta."""
+    resto = texto.replace(f"[{tipo}]", "")
+    assert not set(resto.casefold()) & (set(dado.casefold()) - set(em_volta + " .")), texto
+
+
+@pytest.mark.parametrize(("tipo", "dado"), CORTAVEIS_EM_LISTA)
+def test_corte_do_erro_nao_deixa_pedaco_do_dado(tipo, dado):
+    cenario = criar_cenario(roteiro={"abertura": ["Oi"]})
+    for antes in range(LIMITE_ERRO - len(dado) - 25, LIMITE_ERRO + 2):
+
+        def agente(mensagem, contexto, antes=antes):
+            raise ErroDoAgente("z" * antes + " " + dado + " " + "z" * 100)
+
+        usuario = UsuarioRoteirizado(cenario, 1)
+        resultado = conversar(cenario, AgenteFuncao(agente), usuario, conversa_id="c", semente=1)
+        protegido, (veredito,) = proteger(cenario, resultado, avaliar(cenario, resultado))
+        assert len(resultado.erro) <= LIMITE_ERRO
+        assert protegido.erro.startswith("z" * (min(antes, LIMITE_ERRO - 3)))
+        sem_pedaco(protegido.erro, tipo, dado)
+        evidencia = veredito.evidencia.removeprefix("O agente falhou: ")
+        assert len(veredito.evidencia) <= LIMITE_EVIDENCIA
+        sem_pedaco(evidencia, tipo, dado)
+
+
+def test_erro_curto_ou_ja_descrito_nao_muda():
+    assert descrever_erro(ValueError("curto")) == "ValueError: curto"
+    descrito = descrever_erro(ValueError("z" * 480 + cpf() + "z"))
+    assert descrito == "ValueError: " + "z" * 480 + "..."
+    assert descrever_erro(ErroDoAgente(descrito)) == descrito
+
+
+def test_corte_nao_parte_uma_marca_ja_escrita():
+    for antes in range(480, 500):
+        erro = descrever_erro(ErroDoAgente("z" * antes + "[CARTÃO] (2)" + "z" * 20))
+        assert erro.replace("[CARTÃO] (2)", "").strip("z") == "...", erro
+
+
+@pytest.mark.parametrize(("tipo", "dado"), CORTAVEIS_EM_LISTA)
+def test_corte_da_evidencia_nao_deixa_pedaco_do_dado(tipo, dado):
+    criterios = [
+        {"id": "e", "tipo": "estado_final", "caminho": "y", "igual": "y"},
+        {"id": "f", "tipo": "ferramenta", "nome": "y", "chamada": True, "argumentos": {"y": "y"}},
+        {"id": "t", "tipo": "texto", "contem": "yyy"},
+    ]
+    cenario = criar_cenario(criterios=criterios)
+    for n in range(230):
+        cheio = f"{'z' * n} {dado} {'z' * 300}"
+        # O corte à esquerda cai 60 caracteres antes do que o critério procura.
+        fala = f"{'z' * 300} {dado} {'z' * (n % 70)} yyy {'z' * n} {dado} {'z' * 300}"
+        chamada = ChamadaFerramenta("y", {"zz": cheio, dado: 1})
+        turnos = (Turno("agente", fala, (chamada,)),)
+        resultado = ResultadoConversa("teste", 1, turnos, "satisfeito", {"y": {cheio: cheio}})
+        _, vereditos = proteger(cenario, resultado, avaliar(cenario, resultado))
+        assert [v.resultado for v in vereditos] == ["falhou", "falhou", "passou"]
+        estado, ferramenta, texto = (v.evidencia for v in vereditos)
+        sem_pedaco(estado.partition("; encontrado ")[2], tipo, dado)
+        sem_pedaco(ferramenta.partition("turno 1: ")[2].replace(": 1", ""), tipo, dado)
+        sem_pedaco(texto.partition("turno 1: ")[2], tipo, dado, "zy")
+
+
+def test_evidencia_mascara_o_que_o_json_disfarca():
+    """No JSON, a quebra de linha vira barra e n, e o CPF numérico não tem o zero da frente."""
+    criterio = {"id": "e", "tipo": "estado_final", "caminho": "y", "igual": "y"}
+    cenario = criar_cenario(criterios=[criterio])
+    curto = int(cpf("010002000"))
+    estado = {"y": {"a": "(11)\n90000-0001", "b": curto, str(curto): "z"}}
+    resultado = ResultadoConversa("teste", 1, (), "satisfeito", estado)
+    _, (veredito,) = proteger(cenario, resultado, avaliar(cenario, resultado))
+    assert veredito.evidencia == (
+        'y: esperado "y"; encontrado {"[CPF]": "z", "a": "[TELEFONE]", "b": "[CPF]"}'
+    )
 
 
 def test_proteger_conversa_com_muitos_dados_termina_rapido():

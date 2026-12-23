@@ -19,11 +19,14 @@ vazar e marcar demais, a escolha foi marcar.
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from crivo.cenarios import Cenario
 from crivo.contratos import ChamadaFerramenta, ResultadoConversa, Turno, Veredito
 from crivo.texto import normalizar
+
+if TYPE_CHECKING:
+    # Este módulo também roda no processo do agente, que não precisa carregar o Pydantic.
+    from crivo.cenarios import Cenario
 
 # Texto colado traz espaços e hífens de vários tipos. A troca é de um caractere por um, para que
 # as posições continuem valendo no texto original. A quebra de linha é mantida.
@@ -108,6 +111,9 @@ _FINAIS_COMUNS = frozenset("com br net org edu gov io app dev info invalid".spli
 _CORTE = re.compile(r'(?P<fim>\.\.\.|\Z)|\A|: "')
 _MENOR_PEDACO = 4
 _MAIOR_PEDACO = 100
+
+# Quanto se lê além de um corte, dos dois lados, para reconhecer o dado que ele partiria.
+_MARGEM = 1000
 
 _Trecho = tuple[int, int]
 _Detector = Callable[[str], Iterator[_Trecho]]
@@ -225,6 +231,11 @@ _DETECTORES: tuple[tuple[str, _Detector], ...] = (
     ("TELEFONE", _todos(_TELEFONE)),
 )
 
+_MARCA = re.compile(
+    rf"\[(?:{'|'.join(dict.fromkeys(tipo for tipo, _ in _DETECTORES))})\](?: \(\d{{1,9}}\))?",
+    re.IGNORECASE,
+)
+
 
 def _achar(texto: str) -> list[tuple[int, int, str]]:
     """Trechos com dado pessoal, em ordem e sem sobreposição."""
@@ -246,6 +257,33 @@ def _achar(texto: str) -> list[tuple[int, int, str]]:
         # novo não muda nada.
         if len(achados) == antes:
             return sorted(achados)
+
+
+def _indivisiveis(texto: str, inicio: int, fim: int) -> list[_Trecho]:
+    """Dados e marcas em volta de `inicio` e `fim`, nas posições do texto inteiro."""
+    base = max(0, inicio - _MARGEM)
+    perto = texto[base : fim + _MARGEM]
+    achados = [(a, b) for a, b, _ in _achar(perto)] + [m.span() for m in _MARCA.finditer(perto)]
+    return sorted((base + a, base + b) for a, b in achados)
+
+
+def cortar(texto: str, limite: int, inicio: int = 0) -> str:
+    """Corta em até `limite` caracteres sem deixar metade de um dado ou de uma marca.
+
+    Metade de um dado não é reconhecida por quem mascara depois. O que o fim partiria sai
+    inteiro; o que o início partiria entra inteiro. O texto não é mascarado aqui.
+    """
+    if inicio == 0 and len(texto) <= limite:
+        return texto
+    trechos = _indivisiveis(texto, inicio, inicio + limite)
+    inicio = next((a for a, b in trechos if a < inicio < b), inicio)
+    if len(texto) - inicio <= limite:
+        return texto[inicio:]
+    fim = inicio + limite - 3
+    for a, b in reversed(trechos):
+        if a < fim < b:
+            fim = a
+    return texto[inicio : max(inicio, fim)] + "..."
 
 
 def _forma_unica(tipo: str, dado: str) -> str:
@@ -272,7 +310,7 @@ def _textos(valor: Any) -> Iterator[str]:
         yield str(valor)
 
 
-def conhecidos_do_cenario(cenario: Cenario) -> frozenset[str]:
+def conhecidos_do_cenario(cenario: "Cenario") -> frozenset[str]:
     """Dados que o autor escreveu no cenário, e que por isso são fictícios.
 
     O conteúdo só serve para ser entregue às funções que mascaram.
@@ -386,7 +424,7 @@ def _proteger_turno(turno: Turno, conhecidos: frozenset[str]) -> Turno:
 
 
 def proteger(
-    cenario: Cenario, resultado: ResultadoConversa, vereditos: list[Veredito]
+    cenario: "Cenario", resultado: ResultadoConversa, vereditos: list[Veredito]
 ) -> tuple[ResultadoConversa, list[Veredito]]:
     """Mascara tudo o que vai ser gravado ou mostrado. Chame depois de avaliar."""
     conhecidos = conhecidos_do_cenario(cenario)
