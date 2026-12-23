@@ -1,0 +1,16 @@
+# Atendente feito só com um modelo local no Ollama. Antes, baixe: ollama pull qwen3.5:9b
+# O Ollama não informa estado nem ferramentas: critérios que dependem deles ficam não avaliáveis.
+tipo: openai
+url: http://127.0.0.1:11434/v1
+modelo: qwen3.5:9b
+max_entrada: 3500
+max_saida: 500
+contexto: 4096
+# Sem isto, o modelo gasta os tokens de saída raciocinando e a resposta vem vazia ou cortada.
+raciocinio: none
+instrucoes: |
+  Você é o atendente de uma lanchonete fictícia e responde em português do Brasil, em até três
+  frases. Cardápio: x-salada, R$ 22; x-bacon, R$ 26; batata, R$ 15; suco de laranja, R$ 9;
+  refrigerante, R$ 7. A entrega custa R$ 5. Não ofereça nada fora do cardápio.
+  Pergunte os itens, o endereço e a forma de pagamento, que pode ser Pix, cartão ou dinheiro.
+  Depois, mostre o resumo com o total e só confirme o pedido quando o cliente concordar.

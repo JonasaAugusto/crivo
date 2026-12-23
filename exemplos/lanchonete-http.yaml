@@ -1,0 +1,3 @@
+# Lanchonete fictícia por HTTP. Antes, inicie: uv run python -m crivo.demo.servidor --porta 8010
+tipo: http
+url: http://127.0.0.1:8010/responder

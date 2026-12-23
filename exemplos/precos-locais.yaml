@@ -1,0 +1,9 @@
+# Modelos que rodam na própria máquina e, por isso, não têm custo por token.
+moeda: USD
+modelos:
+  lanchonete-ficticia:
+    entrada_por_milhao: 0
+    saida_por_milhao: 0
+  qwen3.5:9b:
+    entrada_por_milhao: 0
+    saida_por_milhao: 0

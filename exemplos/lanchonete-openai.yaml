@@ -1,0 +1,8 @@
+# A mesma lanchonete por API compatível com OpenAI, no mesmo servidor de lanchonete-http.yaml.
+# Não há LLM por trás: os máximos de tokens só limitam o tamanho da conversa.
+tipo: openai
+url: http://127.0.0.1:8010/v1
+modelo: lanchonete-ficticia
+max_entrada: 30000
+max_saida: 1000
+contexto: 32768

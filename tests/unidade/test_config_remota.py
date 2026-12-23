@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -14,7 +16,9 @@ from crivo.config_remota import (
     para_json,
 )
 from crivo.llm import ParametrosLLM
+from crivo.precos import carregar_precos
 
+EXEMPLOS = Path(__file__).parents[2] / "exemplos"
 SEGREDO = "sk-ficticio-123456"
 HTTP = "tipo: http\nurl: http://127.0.0.1:8010/responder\n"
 
@@ -236,3 +240,28 @@ def test_json_gravado_invalido_e_recusado(mudanca):
 def test_descricao():
     assert descrever(CONFIGS[0]) == "http http://127.0.0.1:8010/responder"
     assert descrever(CONFIGS[2]) == "openai http://127.0.0.1:1/v1 qwen3.5:9b"
+
+
+def test_exemplos_carregam_e_so_usam_a_propria_maquina():
+    precos = carregar_precos(EXEMPLOS / "precos-locais.yaml")
+    assert all(preco.gratuito for preco in precos.modelos.values())
+    configs = {
+        arquivo.stem: (
+            carregar_simulador(arquivo)
+            if arquivo.stem.startswith("simulador")
+            else carregar_agente_remoto(arquivo)
+        )
+        for arquivo in EXEMPLOS.glob("*.yaml")
+        if arquivo.stem != "precos-locais"
+    }
+    assert {"lanchonete-http", "lanchonete-openai", "agente-ollama", "simulador-ollama"} <= (
+        configs.keys()
+    )
+    for config in configs.values():
+        assert urlsplit(config.url).hostname == "127.0.0.1"
+        assert config.chave_env is None
+        if not isinstance(config, ConfigHttp):
+            assert config.parametros.modelo in precos.modelos
+    for nome in ("agente-ollama", "simulador-ollama"):
+        parametros = configs[nome].parametros
+        assert (parametros.contexto, parametros.raciocinio) == (4096, "none")
