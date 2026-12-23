@@ -129,13 +129,13 @@ def test_servidor_que_nao_e_o_ollama(chamar, servidor_http, corpo):
 
 
 def test_comando_usa_uma_conversa_por_vez():
-    comum = ferramenta.montar_comando("crivo", Path("c"), Path("s.yaml"), Path("p.yaml"), "r")
+    comum = ferramenta.montar_comando("crivo", Path("c"), Path("s.yaml"), Path("p.yaml"), "r", 7)
     assert comum == [
         *("crivo", "rodar", "c", "--simulador", "s.yaml", "--precos", "p.yaml"),
-        *("--concorrencia", "1", "--rotulo", "r"),
+        *("--concorrencia", "1", "--rotulo", "r", "--semente", "7"),
     ]
     com_agente = ferramenta.montar_comando(
-        "crivo", Path("c"), Path("s.yaml"), Path("p.yaml"), "r", Path("a.yaml")
+        "crivo", Path("c"), Path("s.yaml"), Path("p.yaml"), "r", 7, Path("a.yaml")
     )
     assert com_agente == [*comum, "--agente", "a.yaml", "--tempo-limite", "120"]
 

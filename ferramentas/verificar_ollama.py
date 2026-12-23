@@ -1,6 +1,7 @@
 """Conversa de verdade com um LLM local, pelo Ollama. É opcional e fica fora da suíte.
 
-Uso: uv run --no-sync python ferramentas/verificar_ollama.py [--agente-ollama] [--rotulo TEXTO]
+Uso: uv run --no-sync python ferramentas/verificar_ollama.py [--agente-ollama]
+     [--semente N] [--rotulo TEXTO]
 
 Usa o banco `crivo_ollama`, que é criado se faltar, no mesmo PostgreSQL do projeto. Nada é
 apagado, nenhum modelo é baixado e nenhum pedido sai da máquina.
@@ -137,10 +138,12 @@ def montar_comando(
     simulador: Path,
     precos: Path,
     rotulo: str,
+    semente: int,
     agente: Path | None = None,
 ) -> list[str]:
     comando = [executavel, "rodar", str(cenarios), "--simulador", str(simulador)]
     comando += ["--precos", str(precos), "--concorrencia", "1", "--rotulo", rotulo]
+    comando += ["--semente", str(semente)]
     if agente is not None:
         comando += ["--agente", str(agente), "--tempo-limite", str(TEMPO_TURNO_AGENTE)]
     return comando
@@ -264,6 +267,7 @@ def _verificar(opcoes: argparse.Namespace) -> int:
                     opcoes.simulador.resolve(),
                     opcoes.precos.resolve(),
                     opcoes.rotulo,
+                    opcoes.semente,
                     opcoes.agente.resolve() if opcoes.agente_ollama else None,
                 ),
                 url,
@@ -299,6 +303,7 @@ def principal(argumentos: list[str] | None = None) -> int:
     leitor.add_argument("--agente", type=Path, default=exemplos / "agente-ollama.yaml")
     leitor.add_argument("--precos", type=Path, default=exemplos / "precos-locais.yaml")
     leitor.add_argument("--rotulo", default="ollama")
+    leitor.add_argument("--semente", type=int, default=42, help="outra semente dá outras conversas")
     opcoes = leitor.parse_args(argumentos)
     try:
         return _verificar(opcoes)
