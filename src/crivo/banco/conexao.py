@@ -1,0 +1,67 @@
+"""Conexão com o PostgreSQL e aplicação das migrações."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from alembic import command
+from alembic.config import Config as ConfigAlembic
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import Connection, Engine, create_engine, make_url
+from sqlalchemy.exc import ArgumentError, OperationalError
+
+
+class ErroBanco(Exception):
+    pass
+
+
+def criar_motor(url: str) -> Engine:
+    # As mensagens não encadeiam o erro original para nunca exibir a URL, que contém a senha.
+    try:
+        endereco = make_url(url)
+    except (ArgumentError, ValueError):
+        raise ErroBanco("CRIVO_BANCO_URL inválida. Veja o formato em .env.example.") from None
+    if endereco.drivername not in ("postgresql", "postgresql+psycopg"):
+        raise ErroBanco("CRIVO_BANCO_URL precisa começar com postgresql+psycopg://.")
+    return create_engine(
+        endereco.set(drivername="postgresql+psycopg"), connect_args={"connect_timeout": 5}
+    )
+
+
+def config_alembic(conexao: Connection | None = None) -> ConfigAlembic:
+    config = ConfigAlembic()
+    config.set_main_option("script_location", "crivo.banco:migracoes")
+    # Pelo objeto, e não pela URL em texto: o Alembic interpretaria um % na senha.
+    config.attributes["conexao"] = conexao
+    return config
+
+
+@contextmanager
+def _conectar(motor: Engine) -> Iterator[Connection]:
+    """Abre uma transação; só a falha de conexão vira ErroBanco."""
+    try:
+        conexao = motor.connect()
+    except OperationalError:
+        url = motor.url
+        raise ErroBanco(
+            f"Não foi possível conectar ao banco {url.database} em {url.host}:{url.port or 5432}. "
+            "Execute `docker compose up -d --wait` e confira CRIVO_BANCO_URL."
+        ) from None
+    with conexao, conexao.begin():
+        yield conexao
+
+
+def migrar(motor: Engine) -> None:
+    with _conectar(motor) as conexao:
+        command.upgrade(config_alembic(conexao), "head")
+
+
+def exigir_banco_pronto(motor: Engine) -> None:
+    esperada = set(ScriptDirectory.from_config(config_alembic()).get_heads())
+    with _conectar(motor) as conexao:
+        atual = set(MigrationContext.configure(conexao).get_current_heads())
+    if atual != esperada:
+        raise ErroBanco(
+            f"O banco {motor.url.database} não está na versão esperada. "
+            "Execute `uv run crivo banco migrar`."
+        )

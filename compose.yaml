@@ -1,0 +1,24 @@
+name: crivo
+
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      # Credencial só do banco local de desenvolvimento.
+      POSTGRES_USER: crivo
+      POSTGRES_PASSWORD: crivo
+      POSTGRES_DB: crivo
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      # A partir da versão 18, a imagem guarda os dados em uma subpasta por versão.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # Por TCP: durante a criação do banco, a imagem só atende pelo socket local.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U crivo -d crivo"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
