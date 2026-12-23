@@ -24,6 +24,7 @@ from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
 from crivo.execucao import (
     CONCORRENCIA_MAXIMA,
+    MOTIVO_USUARIO,
     REPETICOES_MAXIMAS,
     TEMPO_TURNO_MAXIMO,
     ConfigExecucao,
@@ -34,6 +35,7 @@ from crivo.execucao import (
     criar,
 )
 from crivo.precos import MAXIMO_TOKENS, ErroPrecos, carregar_precos
+from crivo.sinais import parada_ordenada
 from crivo.texto_resumo import formatar_resumo
 
 AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
@@ -175,7 +177,7 @@ def _conduzir(
     comando = f"crivo retomar {execucao.execucao_id}"
     if concorrencia != CONCORRENCIA_PADRAO:  # não fica gravada na execução
         comando += f" --concorrencia {concorrencia}"
-    with _erros_claros(continuar_com=comando):
+    with _erros_claros(continuar_com=comando), parada_ordenada() as parar:
         final = continuar(
             motor,
             execucao.execucao_id,
@@ -184,11 +186,19 @@ def _conduzir(
             max_entrada=max_entrada,
             max_saida=max_saida,
             ao_concluir=lambda conversa: _mostrar(conversa, execucao),
+            parar=parar,
         )
     _escrever()
     _escrever(formatar_resumo(_ler_resumo(motor, execucao.execucao_id)))
     _escrever()
     _escrever(AVISO)
+    if final.estado == "interrompida" and final.motivo == MOTIVO_USUARIO:
+        _escrever(
+            f"Interrompido. Conversas concluídas: {final.concluidas} de {final.total}.\n"
+            f"Para continuar:\n  {comando}",
+            erro=True,
+        )
+        raise typer.Exit(130)
     if final.estado != "concluida":
         if final.estado == "pausada_por_teto":
             proximo = f"Para continuar, troque VALOR por um teto maior:\n  {comando} --teto VALOR"
