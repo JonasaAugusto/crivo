@@ -1,0 +1,246 @@
+"""Motor com agentes remotos e cliente por LLM: servidores locais e PostgreSQL de verdade."""
+
+import threading
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, inspect, select, text
+from sqlalchemy.orm import Session
+
+from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.banco.conexao import criar_motor
+from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, ExecucaoLado
+from crivo.cenarios import Cenario, carregar_conjunto
+from crivo.config_remota import ConfigHttp, ConfigOpenAI, descrever, para_json
+from crivo.demo.servidor import criar_servidor
+from crivo.execucao import ConfigExecucao, LadoConfig, continuar, criar
+from crivo.llm import ParametrosLLM
+from crivo.precos import ErroPrecos, Preco, TabelaPrecos
+from crivo.rede import Politica
+
+D = Decimal
+LANCHONETE = "crivo.demo.lanchonete:responder"
+CENARIOS = carregar_conjunto(Path(__file__).parents[2] / "cenarios" / "lanchonete")
+GRATIS, PAGO = Preco(D(0), D(0)), Preco(D("1.5"), D(2))
+PRECOS = TabelaPrecos("BRL", {"lanchonete-ficticia": GRATIS, "livre": GRATIS, "pago": PAGO})
+LANCHONETE_API = ParametrosLLM("lanchonete-ficticia", 30_000, 1000, 32_768)
+CHAVE, VARIAVEL = "sk-ficticia-0123456789", "CRIVO_CHAVE_TESTE"
+
+
+@pytest.fixture
+def motor_proprio(banco_proprio):
+    motor = criar_motor(banco_proprio)
+    yield motor
+    motor.dispose()
+
+
+@pytest.fixture
+def lanchonete():
+    """Endereço da lanchonete servida por HTTP e pela API da OpenAI."""
+    servidor = criar_servidor(0)
+    thread = threading.Thread(target=servidor.serve_forever, args=(0.05,))
+    thread.start()
+    yield f"http://127.0.0.1:{servidor.server_port}"
+    servidor.shutdown()
+    thread.join()
+    servidor.server_close()
+
+
+def remoto(config, **campos) -> LadoConfig:
+    return LadoConfig(descrever(config), config=config, **campos)
+
+
+def http(base: str, **campos) -> LadoConfig:
+    return remoto(ConfigHttp(f"{base}/responder", **campos))
+
+
+def openai(base: str, parametros=LANCHONETE_API, **campos) -> LadoConfig:
+    return remoto(ConfigOpenAI(f"{base}/v1", parametros, **campos))
+
+
+def ler(conexao):
+    """O pedido, ou None quando o motor só conferiu se há quem escute."""
+    try:
+        return conexao.ler_pedido()
+    except ValueError:
+        return None
+
+
+def contar(motor, tabela) -> int:
+    with Session(motor) as sessao:
+        return sessao.scalar(select(func.count()).select_from(tabela))
+
+
+def gravadas(motor, execucao_id, lado="A") -> list[tuple]:
+    """Tudo o que o agente e o cliente fizeram, na ordem da fila."""
+    with Session(motor) as sessao:
+        consulta = select(Conversa).where(Conversa.execucao_id == execucao_id)
+        return [
+            (
+                c.cenario_versao_id,
+                c.semente,
+                c.encerramento,
+                c.estado_final,
+                c.erro,
+                [(x.papel, x.texto, x.chamadas) for x in c.turnos],
+                [(x.criterio_id, x.resultado, x.evidencia) for x in c.vereditos],
+            )
+            for c in sessao.scalars(consulta.order_by(Conversa.ordem))
+            if c.tarefa.lado == lado
+        ]
+
+
+def estado(motor, execucao_id) -> tuple:
+    with Session(motor) as sessao:
+        execucao = sessao.get(Execucao, execucao_id)
+        return execucao.estado, execucao.motivo, execucao.gasto, execucao.reservado
+
+
+def tudo_que_esta_gravado(motor) -> str:
+    """Todas as colunas de todas as tabelas."""
+    with motor.connect() as conexao:
+        return "\n".join(
+            linha
+            for tabela in inspect(motor).get_table_names()
+            for linha in conexao.scalars(text(f'SELECT t::text FROM "{tabela}" t'))  # noqa: S608
+        )
+
+
+def porta_fechada() -> str:
+    servidor = criar_servidor(0)
+    servidor.server_close()
+    return f"http://127.0.0.1:{servidor.server_port}"
+
+
+def test_mesmos_vereditos_por_funcao_http_e_openai(motor_proprio, lanchonete):
+    # Só o lado muda entre as três execuções.
+    lados = [LadoConfig(LANCHONETE), http(lanchonete), openai(lanchonete)]
+    resultados = []
+    for lado in lados:
+        config = ConfigExecucao({"A": lado}, semente=5, precos=PRECOS)
+        execucao_id = criar(motor_proprio, CENARIOS, config)
+        resumo = continuar(motor_proprio, execucao_id, concorrencia=4)
+        assert (resumo.estado, resumo.concluidas, resumo.criterios_falharam) == ("concluida", 20, 0)
+        resultados.append(gravadas(motor_proprio, execucao_id))
+    assert resultados[0] == resultados[1] == resultados[2]
+
+
+def test_banco_recebe_a_configuracao_do_agente_sem_a_chave(motor_proprio, lanchonete, monkeypatch):
+    monkeypatch.setenv(VARIAVEL, CHAVE)
+    lado_a = http(lanchonete, chave_env=VARIAVEL)
+    lado_b = openai(lanchonete, instrucoes="Seja breve.", chave_env=VARIAVEL)
+    lado_b = remoto(lado_b.config, max_saida=700)
+    config = ConfigExecucao({"A": lado_a, "B": lado_b}, precos=PRECOS)
+    execucao_id = criar(motor_proprio, CENARIOS[:2], config)
+    with Session(motor_proprio) as sessao:
+        a, b = sessao.scalars(select(ExecucaoLado).order_by(ExecucaoLado.lado))
+        assert (a.agente, a.modelo, a.max_entrada) == (f"http {lanchonete}/responder", None, None)
+        assert a.config == para_json(lado_a.config)
+        assert (b.modelo, b.max_entrada, b.max_saida) == ("lanchonete-ficticia", 30_000, 700)
+        assert b.config == para_json(lado_b.config) | {"max_saida": 700}
+        execucao = sessao.get(Execucao, execucao_id)
+        assert (execucao.modo, execucao.simulador) == ("simulado", None)
+    assert continuar(motor_proprio, execucao_id).estado == "concluida"
+    gravado = tudo_que_esta_gravado(motor_proprio)
+    assert gravado.count(VARIAVEL) == 2
+    assert CHAVE not in gravado
+
+
+SEM_PRECO = ParametrosLLM("caro", 3000, 300)
+COM_PRECO = ParametrosLLM("pago", 3000, 300)
+
+
+@pytest.mark.parametrize(
+    ("lado", "extras", "erro", "trechos"),
+    [
+        (http("https://api.exemplo.com"), {}, ErroConfiguracaoAgente, ["não está na lista"]),
+        (openai("https://api.exemplo.com"), {}, ErroConfiguracaoAgente, ["não está na lista"]),
+        (http("PORTA_FECHADA"), {}, ErroConfiguracaoAgente, ["127.0.0.1", "está ligado"]),
+        (http("ABERTA", chave_env=VARIAVEL), {}, ErroConfiguracaoAgente, [f"{VARIAVEL} não está"]),
+        (openai("ABERTA", SEM_PRECO), {}, ErroPrecos, ["caro não tem preço"]),
+        (openai("ABERTA"), {"precos": None}, ErroPrecos, ["lanchonete-ficticia não tem preço"]),
+        (openai("ABERTA", COM_PRECO), {}, ErroPrecos, ["pago", "o teto de custo"]),
+        (http("ABERTA"), {"teto": D(1)}, ErroPrecos, ["exige declarar o modelo"]),
+    ],
+)
+def test_agente_recusado_nao_grava_nada(
+    motor_proprio, lanchonete, monkeypatch, lado, extras, erro, trechos
+):
+    monkeypatch.delenv(VARIAVEL, raising=False)
+    for marca, base in (("ABERTA", lanchonete), ("PORTA_FECHADA", porta_fechada())):
+        if lado.config.url.startswith(marca):
+            url = lado.config.url.replace(marca, base)
+            lado = remoto(type(lado.config)(**vars(lado.config) | {"url": url}))
+    config = ConfigExecucao({"A": lado}, **{"precos": PRECOS} | extras)
+    with pytest.raises(erro) as recusa:
+        criar(motor_proprio, CENARIOS, config)
+    for trecho in ["agente", *trechos]:
+        assert trecho in str(recusa.value)
+    assert contar(motor_proprio, Execucao) == contar(motor_proprio, CenarioVersao) == 0
+
+
+def test_url_fora_da_lista_e_recusada_antes_de_qualquer_conexao(motor_proprio, servidor_http):
+    vigiado = servidor_http(lambda conexao: None)
+    lados = {"A": http(vigiado.url), "B": http("https://api.exemplo.com")}
+    with pytest.raises(ErroConfiguracaoAgente, match="api.exemplo.com:443 não está na lista"):
+        criar(motor_proprio, CENARIOS, ConfigExecucao(lados))
+    assert vigiado.conexoes == 0
+
+
+def test_retomada_confere_de_novo_o_servidor_e_a_chave(motor_proprio, lanchonete, monkeypatch):
+    monkeypatch.setenv(VARIAVEL, CHAVE)
+    execucao_id = criar(
+        motor_proprio,
+        CENARIOS[:2],
+        ConfigExecucao({"A": http(lanchonete, chave_env=VARIAVEL)}),
+    )
+    antes = tudo_que_esta_gravado(motor_proprio)
+    monkeypatch.delenv(VARIAVEL)
+    with pytest.raises(ErroConfiguracaoAgente, match=f"{VARIAVEL} não está definida"):
+        continuar(motor_proprio, execucao_id)
+    # A configuração gravada passa a apontar para um servidor que esta máquina não permite.
+    monkeypatch.setenv(VARIAVEL, CHAVE)
+    trocar = text(
+        "UPDATE execucao_lado SET config = config || jsonb_build_object('url', CAST(:url AS text))"
+    )
+    with motor_proprio.begin() as conexao:
+        conexao.execute(trocar, {"url": "https://api.exemplo.com/v1"})
+    with pytest.raises(ErroConfiguracaoAgente, match="não está na lista"):
+        continuar(motor_proprio, execucao_id, politica=Politica(frozenset({("outro.com", 443)})))
+    with motor_proprio.begin() as conexao:
+        conexao.execute(trocar, {"url": f"{lanchonete}/responder"})
+    assert tudo_que_esta_gravado(motor_proprio) == antes
+    assert continuar(motor_proprio, execucao_id).estado == "concluida"
+
+
+def test_maximo_trocado_na_retomada_chega_ao_agente(motor_proprio, servidor_http):
+    def atender(conexao):
+        if ler(conexao):
+            conexao.responder({"choices": [{"message": {"content": "ok"}}]})
+
+    servidor = servidor_http(atender)
+    lado = openai(servidor.url, ParametrosLLM("livre", 3000, 300))
+    execucao_id = criar(motor_proprio, [curto("c1")], ConfigExecucao({"A": lado}, precos=PRECOS))
+    with pytest.raises(ErroConfiguracaoAgente, match="contexto"):
+        continuar(motor_proprio, execucao_id, max_saida=4000)
+    assert continuar(motor_proprio, execucao_id, max_saida=77).estado == "concluida"
+    assert [p.json["max_completion_tokens"] for p in servidor.pedidos] == [77]
+
+
+def curto(id_: str, **campos) -> Cenario:
+    """O cliente fala uma vez e se dá por satisfeito com a primeira resposta."""
+    return Cenario.model_validate(
+        {
+            "id": id_,
+            "persona": {"nome": "Pessoa Fictícia", "descricao": "Direta."},
+            "objetivo": "Receber uma resposta.",
+            "limite_turnos": 3,
+            "criterios": [{"id": "respondeu", "tipo": "texto", "contem": "ok"}],
+            "roteiro": {
+                "abertura": ["oi"],
+                "respostas": [{"quando": ["ok"], "falas": ["valeu"], "encerra": "satisfeito"}],
+            },
+        }
+        | campos
+    )

@@ -6,7 +6,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Protocol
 
@@ -16,6 +16,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.agentes_remotos import criar_agente_remoto
 from crivo.avaliadores import avaliar
 from crivo.banco.conexao import criar_motor
 from crivo.banco.fila import (
@@ -42,11 +43,14 @@ from crivo.banco.modelos import Veredito as VereditoGravado
 from crivo.banco.orcamento import absorver_orfas
 from crivo.banco.repositorio import DadosLado, criar_execucao, mudar_estado, registrar_versao
 from crivo.cenarios import Cenario
+from crivo.config_remota import ConfigAgente, ConfigOpenAI, de_json, descrever, para_json
 from crivo.contratos import AgenteTestado, PararConversa, ResultadoConversa, Veredito
 from crivo.conversa import conversar
 from crivo.isolamento import AgenteIsolado
 from crivo.medidor import MedidorBanco, TetoAtingido
+from crivo.participantes import com_maximos, conferir_acesso
 from crivo.precos import PERFIL_ROTEIRO, PerfilChamada, TabelaPrecos, conferir_declaracao
+from crivo.rede import Politica
 from crivo.usuario_simulado import UsuarioRoteirizado
 
 # A coluna é BIGINT com sinal.
@@ -66,12 +70,17 @@ class ErroExecucao(Exception):
 
 @dataclass(frozen=True)
 class LadoConfig:
-    """Uma versão do agente e o que foi declarado sobre as chamadas dela."""
+    """Uma versão do agente e o que foi declarado sobre as chamadas dela.
+
+    Com `config`, o agente é remoto, e `agente` é só a descrição dele. Na API da OpenAI, o modelo
+    e os máximos que faltarem aqui saem da configuração.
+    """
 
     agente: str
     modelo: str | None = None
     max_entrada: int | None = None
     max_saida: int | None = None
+    config: ConfigAgente | None = None  # None = função Python
 
 
 @dataclass(frozen=True)
@@ -101,6 +110,18 @@ FabricaAgente = Callable[[str, int], AgenteGerenciado]
 
 def agente_isolado(referencia: str, tempo_turno: int) -> AgenteGerenciado:
     return AgenteIsolado(referencia, tempo_turno=tempo_turno)
+
+
+def _criar_agente(
+    referencia: str,
+    config: ConfigAgente | None,
+    tempo_turno: int,
+    fabrica: FabricaAgente,
+    politica: Politica,
+) -> AgenteGerenciado:
+    if config is None:
+        return fabrica(referencia, tempo_turno)
+    return criar_agente_remoto(config, politica=politica, tempo_turno=tempo_turno)
 
 
 @dataclass(frozen=True)
@@ -140,17 +161,43 @@ def _conferir_cenarios(cenarios: list[Cenario]) -> None:
         )
 
 
+def _completar_lado(lado: LadoConfig) -> LadoConfig:
+    if lado.config is None:
+        return lado
+    config = com_maximos(lado.config, lado.max_entrada, lado.max_saida)
+    lado = replace(lado, agente=descrever(config), config=config)
+    if not isinstance(config, ConfigOpenAI):
+        return lado
+    parametros = config.parametros
+    if lado.modelo not in (None, parametros.modelo):
+        raise ErroExecucao("O modelo declarado para o agente é diferente do da configuração dele.")
+    return replace(
+        lado,
+        modelo=parametros.modelo,
+        max_entrada=parametros.max_entrada,
+        max_saida=parametros.max_saida,
+    )
+
+
+def _dados_lado(lado: LadoConfig) -> DadosLado:
+    config = None if lado.config is None else para_json(lado.config)
+    return DadosLado(**vars(lado) | {"config": config})
+
+
 def criar(
     motor: Engine,
     cenarios: list[Cenario],
     config: ConfigExecucao,
     *,
     fabrica: FabricaAgente = agente_isolado,
+    politica: Politica | None = None,
 ) -> uuid.UUID:
     """Confere tudo, grava a execução com a fila completa e devolve o id. Não conversa.
 
     Tudo o que pode ser recusado é recusado antes da primeira gravação, inclusive um agente que
-    não carrega. Lança ErroExecucao, ErroPrecos ou ErroConfiguracaoAgente.
+    não carrega ou um serviço desligado. `fabrica` só vale para agentes em Python. Sem `politica`,
+    só a própria máquina pode ser acessada. Lança ErroExecucao, ErroPrecos ou
+    ErroConfiguracaoAgente.
     """
     if set(config.lados) not in ({"A"}, {"A", "B"}):
         raise ErroExecucao("A execução precisa do lado A, sozinho ou com o lado B.")
@@ -158,7 +205,13 @@ def criar(
     _conferir_faixa("O número de repetições", config.repeticoes, 1, REPETICOES_MAXIMAS)
     _conferir_faixa("O tempo limite, em segundos,", config.tempo_turno, 1, TEMPO_TURNO_MAXIMO)
     _conferir_cenarios(cenarios)
-    for lado in config.lados.values():
+    politica = politica or Politica()
+    lados = {nome: _completar_lado(lado) for nome, lado in config.lados.items()}
+    # Antes de qualquer conexão, inclusive a de outro participante.
+    for lado in lados.values():
+        if lado.config is not None:
+            conferir_acesso(lado.config, politica, "agente")
+    for lado in lados.values():
         conferir_declaracao(
             modelo=lado.modelo,
             max_entrada=lado.max_entrada,
@@ -166,10 +219,14 @@ def criar(
             tabela=config.precos,
             teto=config.teto,
         )
-    for lado in config.lados.values():
-        agente = fabrica(lado.agente, config.tempo_turno)
+    for lado in lados.values():
+        agente = _criar_agente(lado.agente, lado.config, config.tempo_turno, fabrica, politica)
         try:
             agente.iniciar()
+        except ErroConfiguracaoAgente as erro:
+            if lado.config is None:  # a mensagem do agente em Python já diz o que é
+                raise
+            raise ErroConfiguracaoAgente(_explicar(erro)) from None
         finally:
             agente.fechar()
 
@@ -181,7 +238,7 @@ def criar(
             versoes = [(c.id, registrar_versao(sessao, c).id) for c in ordenados]
             execucao_id = criar_execucao(
                 sessao,
-                lados={nome: DadosLado(**vars(lado)) for nome, lado in config.lados.items()},
+                lados={nome: _dados_lado(lado) for nome, lado in lados.items()},
                 rotulo=config.rotulo,
                 semente=config.semente,
                 repeticoes=config.repeticoes,
@@ -207,7 +264,8 @@ def criar(
 class _Preparo:
     """O que as threads precisam saber, lido do banco e nunca dos arquivos."""
 
-    agentes: dict[Lado, str]
+    agentes: dict[Lado, tuple[str, ConfigAgente | None]]
+    politica: Politica
     perfis: dict[Lado, PerfilChamada]
     tabela: TabelaPrecos | None
     tempo_turno: int
@@ -238,6 +296,7 @@ def _preparar(
     teto: Decimal | None,
     max_entrada: int | None,
     max_saida: int | None,
+    politica: Politica,
 ) -> _Preparo:
     """Recupera o que um processo morto deixou e marca a execução como rodando. Exige a trava."""
     # Antes de ler o gasto: a reserva órfã passa a contar nele.
@@ -270,6 +329,13 @@ def _preparar(
         )
         for lado in execucao.lados
     }
+    agentes = {}
+    for lado in execucao.lados:
+        config = None
+        if lado.config is not None:
+            config = com_maximos(de_json(lado.config), lado.max_entrada, lado.max_saida)
+            conferir_acesso(config, politica, "agente")
+        agentes[lado.lado] = lado.agente, config
     if teto is not None:
         if teto <= execucao.gasto:
             raise ErroExecucao(
@@ -280,7 +346,8 @@ def _preparar(
     sessao.flush()  # mudar_estado relê a linha
     mudar_estado(sessao, execucao_id, "rodando")
     return _Preparo(
-        agentes={lado.lado: lado.agente for lado in execucao.lados},
+        agentes=agentes,
+        politica=politica,
         perfis=perfis,
         tabela=tabela,
         tempo_turno=execucao.tempo_turno_s,
@@ -446,7 +513,12 @@ class _Corrida:
         cenario, numero = self._preparo.cenarios[tarefa.cenario_versao_id]
         agente = agentes.get(tarefa.lado)
         if agente is None:
-            agente = self._fabrica(self._preparo.agentes[tarefa.lado], self._preparo.tempo_turno)
+            agente = _criar_agente(
+                *self._preparo.agentes[tarefa.lado],
+                self._preparo.tempo_turno,
+                self._fabrica,
+                self._preparo.politica,
+            )
             agentes[tarefa.lado] = agente
             with self._cadeado:
                 self._agentes.append(agente)
@@ -546,15 +618,17 @@ def continuar(
     ao_concluir: Callable[[ConversaConcluida], None] | None = None,
     parar: threading.Event | None = None,
     fabrica: FabricaAgente = agente_isolado,
+    politica: Politica | None = None,
 ) -> ResumoExecucao:
     """Faz as conversas que faltam. Serve para uma execução nova e para retomar uma parada.
 
     `teto` e os máximos substituem os gravados; os máximos valem para os lados com modelo.
+    `politica` vale para esta passagem, e não a que criou a execução; sem ela, só a própria máquina.
     `ao_concluir` roda na thread de quem chamou, na ordem em que as conversas terminam.
 
-    Uma parada prevista volta no resumo, em `estado` e `motivo`. Lança ErroExecucao ou ErroPrecos
-    quando a execução não pode continuar, e repassa a exceção de `ao_concluir` e o Ctrl+C depois
-    de deixar tudo pronto para retomar.
+    Uma parada prevista volta no resumo, em `estado` e `motivo`. Lança ErroExecucao,
+    ErroPrecos ou ErroConfiguracaoAgente quando a execução não pode continuar, e repassa a exceção
+    de `ao_concluir` e o Ctrl+C depois de deixar tudo pronto para retomar.
     """
     _conferir_faixa("A concorrência", concorrencia, 1, CONCORRENCIA_MAXIMA)
     # Uma por thread, a da thread principal e a da trava.
@@ -564,7 +638,9 @@ def continuar(
     try:
         with trava_execucao(proprio, execucao_id) as trava:
             with Session(proprio) as sessao, sessao.begin():
-                preparo = _preparar(sessao, execucao_id, teto, max_entrada, max_saida)
+                preparo = _preparar(
+                    sessao, execucao_id, teto, max_entrada, max_saida, politica or Politica()
+                )
             return _Corrida(
                 proprio,
                 execucao_id,
