@@ -5,19 +5,52 @@ Nenhuma função faz commit: a transação é de quem chama.
 
 import re
 import uuid
-from typing import Any, Literal
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, Turno, Veredito
+from crivo.banco.modelos import (
+    CenarioVersao,
+    Conversa,
+    EstadoExecucao,
+    Execucao,
+    ExecucaoLado,
+    Lado,
+    Turno,
+    Veredito,
+)
 from crivo.cenarios import Cenario, hash_cenario
 from crivo.contratos import ResultadoConversa
 from crivo.contratos import Veredito as VereditoAvaliador
 from crivo.json_seguro import marcar_nao_finitos
 
+if TYPE_CHECKING:
+    from crivo.banco.fila import TarefaRetirada
+
 # O PostgreSQL não guarda o caractere nulo nem metades soltas de pares UTF-16.
 _NAO_GRAVAVEL = re.compile("[\x00\ud800-\udfff]")
+
+# Estados de origem aceitos para cada destino. `concluida` e `falhou` são definitivos.
+# `rodando` aceita a si mesmo: é como fica a execução cujo processo morreu.
+_ORIGENS: dict[EstadoExecucao, frozenset[EstadoExecucao]] = {
+    "rodando": frozenset({"rodando", "interrompida", "pausada_por_teto"}),
+    "interrompida": frozenset({"rodando"}),
+    "pausada_por_teto": frozenset({"rodando"}),
+    "concluida": frozenset({"rodando"}),
+    "falhou": frozenset({"rodando"}),
+}
+
+
+@dataclass(frozen=True)
+class DadosLado:
+    agente: str
+    modelo: str | None = None
+    max_entrada: int | None = None
+    max_saida: int | None = None
 
 
 def _gravavel(valor: Any) -> Any:
@@ -60,8 +93,30 @@ def registrar_versao(sessao: Session, cenario: Cenario) -> CenarioVersao:
     return versao
 
 
-def criar_execucao(sessao: Session, *, agente: str, rotulo: str | None, semente: int) -> Execucao:
-    execucao = Execucao(agente=agente, rotulo=rotulo, semente=semente)
+def criar_execucao(
+    sessao: Session,
+    *,
+    lados: Mapping[Lado, DadosLado],
+    rotulo: str | None,
+    semente: int,
+    repeticoes: int = 1,
+    tempo_turno_s: int = 60,
+    teto: Decimal | None = None,
+    moeda: str = "USD",
+    precos: dict[str, Any] | None = None,
+) -> Execucao:
+    if "A" not in lados:
+        raise ValueError("A execução precisa do lado A.")
+    execucao = Execucao(
+        rotulo=rotulo,
+        semente=semente,
+        repeticoes=repeticoes,
+        tempo_turno_s=tempo_turno_s,
+        teto=teto,
+        moeda=moeda,
+        precos=precos,
+        lados=[ExecucaoLado(lado=lado, **vars(dados)) for lado, dados in sorted(lados.items())],
+    )
     sessao.add(execucao)
     sessao.flush()
     return execucao
@@ -70,17 +125,20 @@ def criar_execucao(sessao: Session, *, agente: str, rotulo: str | None, semente:
 def gravar_conversa(
     sessao: Session,
     *,
-    execucao_id: uuid.UUID,
-    cenario_versao_id: int,
-    ordem: int,
+    tarefa: "TarefaRetirada",
     resultado: ResultadoConversa,
     vereditos: list[VereditoAvaliador],
 ) -> Conversa:
-    """Grava conversa, turnos e vereditos juntos; se um falhar, nenhum fica."""
+    """Grava conversa, turnos e vereditos juntos; se um falhar, nenhum fica.
+
+    Não confere a posse da tarefa: use `concluir_tarefa`, da fila.
+    """
     conversa = Conversa(
-        execucao_id=execucao_id,
-        cenario_versao_id=cenario_versao_id,
-        ordem=ordem,
+        execucao_id=tarefa.execucao_id,
+        cenario_versao_id=tarefa.cenario_versao_id,
+        tarefa_id=tarefa.id,
+        tentativa=tarefa.tentativa,
+        ordem=tarefa.ordem,
         semente=resultado.semente,
         encerramento=resultado.encerramento,
         estado_final=_gravavel(marcar_nao_finitos(resultado.estado_final)),
@@ -117,13 +175,20 @@ def gravar_conversa(
     return conversa
 
 
-def finalizar_execucao(
-    sessao: Session, execucao_id: uuid.UUID, estado: Literal["concluida", "falhou"]
+def mudar_estado(
+    sessao: Session, execucao_id: uuid.UUID, estado: EstadoExecucao, motivo: str | None = None
 ) -> None:
+    """Muda o estado e substitui o motivo. Lança ValueError se a mudança não é permitida."""
     execucao = sessao.get(Execucao, execucao_id, with_for_update=True, populate_existing=True)
-    if execucao is None or execucao.estado != "rodando":
-        raise ValueError(f"A execução {execucao_id} não existe ou não está rodando.")
+    if execucao is None:
+        raise ValueError(f"A execução {execucao_id} não existe.")
+    if execucao.estado not in _ORIGENS[estado]:
+        raise ValueError(
+            f"A execução {execucao_id} está {execucao.estado} e não pode passar para {estado}."
+        )
     execucao.estado = estado
-    # now() devolveria o início da transação, não o momento do término.
-    execucao.terminada_em = func.clock_timestamp()
+    execucao.motivo = _gravavel(motivo)
+    if estado in ("concluida", "falhou"):
+        # now() devolveria o início da transação, não o momento do término.
+        execucao.terminada_em = func.clock_timestamp()
     sessao.flush()

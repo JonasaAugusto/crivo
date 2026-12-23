@@ -1,7 +1,9 @@
+import itertools
 import math
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from typing import get_args
 
 import pytest
@@ -9,11 +11,21 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, Turno, Veredito
+from crivo.banco.fila import TarefaPlanejada, criar_tarefas, retirar_tarefa
+from crivo.banco.modelos import (
+    CenarioVersao,
+    Conversa,
+    EstadoExecucao,
+    Execucao,
+    Tarefa,
+    Turno,
+    Veredito,
+)
 from crivo.banco.repositorio import (
+    DadosLado,
     criar_execucao,
-    finalizar_execucao,
     gravar_conversa,
+    mudar_estado,
     registrar_versao,
 )
 from crivo.cenarios import Cenario, hash_cenario
@@ -60,12 +72,15 @@ def veredito(criterio_id: str = "sem-promessa", resultado: str = "passou") -> Ve
 
 
 def nova_execucao(sessao: Session) -> Execucao:
-    return criar_execucao(sessao, agente="modulo:funcao", rotulo=None, semente=42)
+    return criar_execucao(sessao, lados={"A": DadosLado("modulo:funcao")}, rotulo=None, semente=42)
 
 
 def gravar(sessao: Session, execucao: Execucao, versao: CenarioVersao, **extra) -> Conversa:
-    campos = {"ordem": 0, "resultado": resultado(), "vereditos": [veredito()]} | extra
-    return gravar_conversa(sessao, execucao_id=execucao.id, cenario_versao_id=versao.id, **campos)
+    campos = {"resultado": resultado(), "vereditos": [veredito()]} | extra
+    ordem = total(sessao, Tarefa, Tarefa.execucao_id == execucao.id)
+    criar_tarefas(sessao, execucao.id, [TarefaPlanejada(versao.id, "A", 1, ordem, 7)])
+    tarefa = retirar_tarefa(sessao, execucao.id)
+    return gravar_conversa(sessao, tarefa=tarefa, **campos)
 
 
 def total(sessao: Session, modelo: type, *filtros) -> int:
@@ -171,7 +186,7 @@ def test_falha_em_um_veredito_desfaz_so_a_conversa_inteira(sessao):
     anterior = gravar(sessao, execucao, registrar_versao(sessao, novo_cenario("a")))
     versao = registrar_versao(sessao, novo_cenario("b"))
     with pytest.raises(IntegrityError):
-        gravar(sessao, execucao, versao, ordem=1, vereditos=[veredito(), veredito("x", "talvez")])
+        gravar(sessao, execucao, versao, vereditos=[veredito(), veredito("x", "talvez")])
     # Mesmo que quem chama trate o erro e confirme o resto, nada da conversa fica.
     sessao.commit()
     da_execucao = select(Conversa.id).where(Conversa.execucao_id == execucao.id)
@@ -181,13 +196,16 @@ def test_falha_em_um_veredito_desfaz_so_a_conversa_inteira(sessao):
     assert total(sessao, Veredito, Veredito.criterio_id == "x") == 0
 
 
-def test_mesma_versao_nao_entra_duas_vezes_na_execucao(sessao):
-    versao = registrar_versao(sessao, novo_cenario())
+def test_tarefa_nao_recebe_duas_conversas(sessao):
     execucao = nova_execucao(sessao)
-    gravar(sessao, execucao, versao)
-    with pytest.raises(IntegrityError):
-        gravar(sessao, execucao, versao, ordem=1)
-    gravar(sessao, nova_execucao(sessao), versao)
+    versao = registrar_versao(sessao, novo_cenario())
+    criar_tarefas(sessao, execucao.id, [TarefaPlanejada(versao.id, "A", 1, 0, 7)])
+    tarefa = retirar_tarefa(sessao, execucao.id)
+    conversa = gravar_conversa(sessao, tarefa=tarefa, resultado=resultado(), vereditos=[])
+    assert (conversa.tarefa_id, conversa.tentativa, conversa.ordem) == (tarefa.id, 1, 0)
+    # A unicidade é do banco: vale mesmo sem conferir a posse.
+    with pytest.raises(IntegrityError, match="uq_conversa_tarefa_id"):
+        gravar_conversa(sessao, tarefa=tarefa, resultado=resultado(), vereditos=[])
 
 
 @pytest.mark.parametrize("encerramento", get_args(Encerramento))
@@ -229,17 +247,88 @@ def test_nan_e_infinito_sao_gravados_com_marca(sessao):
     assert argumentos == {"x": {"$numero_nao_finito": "Infinity"}}
 
 
-@pytest.mark.parametrize("estado", ["concluida", "falhou"])
-def test_execucao_comeca_rodando_e_termina_uma_vez(sessao, estado):
+def test_execucao_guarda_lados_e_orcamento(sessao):
+    lados = {"B": DadosLado("m:b", "modelo-b", 1000, 200), "A": DadosLado("m:a")}
+    precos = {"moeda": "BRL", "modelos": {"modelo-b": ["1.5", "3"]}}
+    execucao = criar_execucao(
+        sessao,
+        lados=lados,
+        rotulo="ab",
+        semente=1,
+        repeticoes=3,
+        tempo_turno_s=5,
+        teto=Decimal("0.12345678"),
+        moeda="BRL",
+        precos=precos,
+    )
+    sessao.commit()
+    sessao.expire_all()
+    assert (execucao.repeticoes, execucao.tempo_turno_s, execucao.moeda) == (3, 5, "BRL")
+    assert (execucao.teto, execucao.gasto, execucao.reservado) == (Decimal("0.12345678"), 0, 0)
+    assert execucao.precos == precos
+    lidos = {
+        lado.lado: DadosLado(lado.agente, lado.modelo, lado.max_entrada, lado.max_saida)
+        for lado in execucao.lados
+    }
+    assert lidos == lados
+
+
+def test_execucao_exige_o_lado_a(sessao):
+    with pytest.raises(ValueError, match="lado A"):
+        criar_execucao(sessao, lados={"B": DadosLado("m:b")}, rotulo=None, semente=1)
+
+
+def test_precos_ausentes_sao_null_no_banco(sessao):
+    execucao = nova_execucao(sessao)
+    assert total(sessao, Execucao, Execucao.id == execucao.id, Execucao.precos.is_(None)) == 1
+
+
+PERMITIDAS = {
+    ("rodando", "rodando"),
+    ("rodando", "interrompida"),
+    ("rodando", "pausada_por_teto"),
+    ("rodando", "concluida"),
+    ("rodando", "falhou"),
+    ("interrompida", "rodando"),
+    ("pausada_por_teto", "rodando"),
+}
+
+
+@pytest.mark.parametrize(
+    ("origem", "destino"), list(itertools.product(get_args(EstadoExecucao), repeat=2))
+)
+def test_transicoes_de_estado(sessao, origem, destino):
     execucao = nova_execucao(sessao)
     sessao.refresh(execucao)
     assert (execucao.modo, execucao.estado, execucao.terminada_em) == ("simulado", "rodando", None)
-    finalizar_execucao(sessao, execucao.id, estado)
+    execucao.estado = origem
+    execucao.motivo = "antigo"
+    sessao.flush()
+
+    if (origem, destino) not in PERMITIDAS:
+        with pytest.raises(ValueError, match=f"está {origem} e não pode passar para {destino}"):
+            mudar_estado(sessao, execucao.id, destino)
+        return
+    mudar_estado(sessao, execucao.id, destino, "novo")
     sessao.refresh(execucao)
-    assert execucao.estado == estado
-    assert execucao.terminada_em >= execucao.criada_em
-    with pytest.raises(ValueError, match="não está rodando"):
-        finalizar_execucao(sessao, execucao.id, "concluida")
+    assert (execucao.estado, execucao.motivo) == (destino, "novo")
+    if destino in ("concluida", "falhou"):
+        assert execucao.terminada_em >= execucao.criada_em
+    else:
+        assert execucao.terminada_em is None
+
+
+def test_voltar_a_rodar_limpa_o_motivo(sessao):
+    execucao = nova_execucao(sessao)
+    mudar_estado(sessao, execucao.id, "interrompida", "Ctrl+C")
+    mudar_estado(sessao, execucao.id, "rodando")
+    sessao.refresh(execucao)
+    assert execucao.motivo is None
+
+
+def test_mudar_estado_de_execucao_inexistente(sessao):
+    with pytest.raises(ValueError, match="não existe"):
+        mudar_estado(sessao, uuid.uuid4(), "concluida")
 
 
 def test_repositorio_nao_faz_commit(motor):
