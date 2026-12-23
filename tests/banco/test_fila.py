@@ -273,10 +273,11 @@ def test_trava_e_solta_na_saida_mesmo_com_erro(motor):
         pass
 
 
-def test_queda_da_conexao_nao_esconde_o_erro_original(motor):
+def test_queda_da_conexao_e_percebida_e_nao_esconde_o_erro_original(motor):
     execucao_id = uuid.uuid4()
     ocupadas = motor.pool.checkedout()
-    with pytest.raises(RuntimeError, match="original"), trava_execucao(motor, execucao_id):
+    with pytest.raises(RuntimeError, match="original"), trava_execucao(motor, execucao_id) as trava:
+        assert trava.vale()
         assert motor.pool.checkedout() == ocupadas
         with motor.connect() as conexao:
             derrubadas = conexao.scalars(
@@ -287,6 +288,8 @@ def test_queda_da_conexao_nao_esconde_o_erro_original(motor):
                 """)
             ).all()
         assert derrubadas == [True]
+        assert not trava.vale()
+        assert not trava.vale()
         raise RuntimeError("original")
     with trava_execucao(motor, execucao_id):
         pass

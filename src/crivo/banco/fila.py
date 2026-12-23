@@ -10,7 +10,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
-from sqlalchemy import Engine, func, insert, select, update
+from sqlalchemy import Connection, Engine, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -157,11 +157,32 @@ def recuperar_tarefas(sessao: Session, execucao_id: uuid.UUID) -> int:
     return _tornar_pendentes(sessao, Tarefa.execucao_id == execucao_id)
 
 
+class Trava:
+    """Posse da execução, enquanto a conexão que a obteve estiver aberta."""
+
+    def __init__(self, conexao: Connection) -> None:
+        self._conexao = conexao
+        self._perdida = False
+
+    def vale(self) -> bool:
+        """Consulta o banco. Só para a thread que obteve a trava; depois de False, é definitivo."""
+        if not self._perdida:
+            try:
+                self._conexao.scalar(select(1))
+            except SQLAlchemyError:
+                self._perdida = True
+        return not self._perdida
+
+
 @contextmanager
-def trava_execucao(motor: Engine, execucao_id: uuid.UUID, *, espera: float = 5.0) -> Iterator[None]:
+def trava_execucao(
+    motor: Engine, execucao_id: uuid.UUID, *, espera: float = 5.0
+) -> Iterator[Trava]:
     """Garante que só um processo conduz a execução.
 
-    A trava pertence à conexão: se o processo morrer, o PostgreSQL a solta sem esperar prazo.
+    A trava pertence à conexão: se o processo morrer, o PostgreSQL a solta sem esperar prazo. Se
+    só a conexão cair, o processo continua vivo sem a posse; por isso, confira `vale` de tempos
+    em tempos.
     """
     chave = func.hashtextextended(f"execucao:{execucao_id}", 0)
     conexao = motor.connect().execution_options(isolation_level="AUTOCOMMIT")
@@ -173,7 +194,7 @@ def trava_execucao(motor: Engine, execucao_id: uuid.UUID, *, espera: float = 5.0
             if time.monotonic() >= limite:
                 raise ExecucaoEmUso(f"A execução {execucao_id} já está rodando em outro processo.")
             time.sleep(_INTERVALO_TRAVA)
-        yield
+        yield Trava(conexao)
     finally:
         # Se a conexão caiu, a trava já foi solta, e o erro de quem chamou é o que importa.
         with suppress(SQLAlchemyError):
