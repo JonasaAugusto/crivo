@@ -5,6 +5,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
 
@@ -102,6 +103,22 @@ def _ler_inteiro(minimo: int, maximo: int) -> Callable[[object], int]:
     return ler
 
 
+def _ler_teto(valor: object) -> Decimal:
+    texto = str(valor)
+    if not re.fullmatch("[0-9]+([.,][0-9]+)?", texto):
+        raise typer.BadParameter("use um valor maior que zero, sem separar milhares, como 1000,50")
+    if re.fullmatch("[1-9][0-9]{0,2}[.,][0-9]{3}", texto):
+        # Tanto pode ser mil quanto um: um teto errado gastaria mais do que o usuário quis.
+        inteiro, decimais = re.split("[.,]", texto)
+        raise typer.BadParameter(
+            f"{texto} é ambíguo; escreva {inteiro}{decimais} ou {inteiro},{decimais}0"
+        )
+    teto = Decimal(texto.replace(",", "."))
+    if not teto:
+        raise typer.BadParameter("o teto precisa ser maior que zero")
+    return teto
+
+
 def _mostrar(conversa: ConversaConcluida, execucao: Resumo) -> None:
     resultado = conversa.resultado
     partes = [f"{resultado.cenario_id} (versão {conversa.versao})"]
@@ -161,6 +178,14 @@ MaxSaida = Annotated[
         metavar="N",
         parser=_ler_inteiro(1, MAXIMO_TOKENS),
         help="Máximo de tokens de saída em uma chamada do agente.",
+    ),
+]
+Teto = Annotated[
+    Decimal | None,
+    typer.Option(
+        metavar="VALOR",
+        parser=_ler_teto,
+        help="Gasto máximo da execução, na moeda do arquivo de preços, como 1,50.",
     ),
 ]
 Concorrencia = Annotated[
@@ -244,6 +269,7 @@ def rodar(
     ] = None,
     max_entrada: MaxEntrada = None,
     max_saida: MaxSaida = None,
+    teto: Teto = None,
 ) -> None:
     """Conversa com o agente em cada cenário, avalia e grava no banco."""
     if modelo_b is not None and agente_b is None:
@@ -260,13 +286,16 @@ def rodar(
         exigir_banco_pronto(motor)
         lados: dict[Lado, LadoConfig] = {"A": LadoConfig(agente, modelo, max_entrada, max_saida)}
         if agente_b is not None:
-            lados["B"] = LadoConfig(agente_b, modelo_b or modelo, max_entrada, max_saida)
+            lados["B"] = LadoConfig(
+                agente_b, modelo if modelo_b is None else modelo_b, max_entrada, max_saida
+            )
         config = ConfigExecucao(
             lados,
             rotulo=rotulo,
             semente=semente,
             repeticoes=repeticoes,
             tempo_turno=tempo_limite,
+            teto=teto,
             precos=None if precos is None else carregar_precos(precos),
         )
         execucao_id = criar(motor, cenarios, config)

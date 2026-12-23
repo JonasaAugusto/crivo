@@ -63,6 +63,14 @@ def precos(tmp_path):
     return arquivo
 
 
+@pytest.fixture
+def pago(agente, precos):
+    """Opções de um agente que gasta exatamente o pior caso, 3,50, em cada conversa."""
+    corpo = "return RespostaAgente('ok', uso=Uso('pago', 1_000_000, 1_000_000))"
+    maximos = ("--max-entrada", 1_000_000, "--max-saida", 1_000_000)
+    return ("--agente", agente(corpo), "--modelo", "pago", "--precos", precos, *maximos)
+
+
 def saiu(processo, codigo: int) -> str:
     """Confere o código de saída e devolve a saída de erro."""
     assert processo.returncode == codigo, processo.stdout + processo.stderr
@@ -96,6 +104,12 @@ def quantas_execucoes(url: str) -> int:
         ("--tempo-limite", "1.5", "de 1 a 600"),
         ("--repeticoes", "0", "de 1 a 50"),
         ("--repeticoes", "1_0", "de 1 a 50"),
+        ("--teto", "abc", "maior que zero"),
+        ("--teto", "NaN", "maior que zero"),
+        ("--teto", "-1", "maior que zero"),
+        ("--teto", "0,00", "maior que zero"),
+        ("--teto", "1.000,50", "como 1000,50"),
+        ("--teto", "1.000", "escreva 1000 ou 1,0000"),
     ],
 )
 def test_valor_recusado_cita_a_opcao_e_nao_grava(crivo, banco_url, opcao, valor, trecho):
@@ -131,6 +145,15 @@ def test_modelo_b_usa_o_da_primeira_se_nao_for_informado(crivo, banco_proprio, p
     saiu(crivo(*base, "--modelo", "livre", url=banco_proprio), 0)
     lados = select(func.count()).select_from(ExecucaoLado).where(ExecucaoLado.modelo == "livre")
     assert consultar(banco_proprio, lados) == [2]
+
+
+@pytest.mark.parametrize("teto", ["17.5", "17,50"])
+def test_teto_aceita_ponto_ou_virgula(crivo, banco_proprio, pasta, pago, teto):
+    processo = crivo("rodar", pasta, *pago, "--teto", teto, url=banco_proprio)
+    saiu(processo, 0)
+    assert "Gasto contabilizado: BRL 17,5000; teto: BRL 17,5000" in processo.stdout
+    assert "Agente (pago): 5 chamadas" in processo.stdout
+    assert "5.000.000 tokens de entrada, 5.000.000 tokens de saída" in processo.stdout
 
 
 def test_id_aparece_antes_da_primeira_conversa(crivo, banco_proprio, pasta):
