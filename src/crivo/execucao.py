@@ -2,6 +2,7 @@
 
 import queue
 import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -11,7 +12,7 @@ from typing import Protocol
 
 from pydantic import ValidationError
 from sqlalchemy import Engine, func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
@@ -21,6 +22,7 @@ from crivo.banco.fila import (
     ExecucaoEmUso,
     TarefaPerdida,
     TarefaRetirada,
+    Trava,
     concluir_tarefa,
     criar_tarefas,
     planejar_tarefas,
@@ -55,6 +57,7 @@ CONCORRENCIA_MAXIMA = 16
 MOTIVO_USUARIO = "Interrompida pelo usuário."
 # No Windows, uma espera sem prazo na thread principal não atende ao Ctrl+C.
 _ESPERA = 0.2
+_INTERVALO_POSSE = 0.5
 
 
 class ErroExecucao(Exception):
@@ -298,11 +301,13 @@ def _explicar(erro: BaseException) -> str:
         return f"O agente não iniciou. {erro}"
     if isinstance(erro, PararConversa | TarefaPerdida):
         return str(erro)
+    if isinstance(erro, OperationalError | InterfaceError):
+        return f"O banco falhou ou a conexão com ele caiu ({type(erro).__name__})."
     return f"Erro no Crivo: {type(erro).__name__}."
 
 
 class _Corrida:
-    """Uma passagem pela fila, com várias threads. Quem a usa tem a trava da execução.
+    """Uma passagem pela fila, com várias threads. Exige a trava da execução.
 
     As threads só conversam e gravam conversas. Avisos, paradas e o estado final são da thread
     principal.
@@ -313,6 +318,7 @@ class _Corrida:
         motor: Engine,
         execucao_id: uuid.UUID,
         preparo: _Preparo,
+        trava: Trava,
         *,
         ao_concluir: Callable[[ConversaConcluida], None] | None,
         parar: threading.Event,
@@ -321,6 +327,8 @@ class _Corrida:
         self._motor = motor
         self._execucao_id = execucao_id
         self._preparo = preparo
+        self._trava = trava
+        self._conferir_posse_em = 0.0
         self._ao_concluir = ao_concluir
         self._parar = parar
         self._fabrica = fabrica
@@ -364,6 +372,9 @@ class _Corrida:
                     f"final no banco ({type(erro).__name__}). A execução {self._execucao_id} pode "
                     "ser retomada."
                 ) from None
+        except ErroExecucao:
+            if falha is None:
+                raise
         if falha is not None:
             raise falha
         return resumo
@@ -372,6 +383,11 @@ class _Corrida:
         """Um passo da thread principal."""
         if self._parar.is_set():
             self._interromper(MOTIVO_USUARIO)
+        if time.monotonic() >= self._conferir_posse_em:
+            # Sem a trava, outro processo pode assumir e refazer as conversas em andamento.
+            if not self._trava.vale():
+                self._interromper("A conexão que garantia a posse da execução caiu.")
+            self._conferir_posse_em = time.monotonic() + _INTERVALO_POSSE
         if self._cortar.is_set():
             # Repetido a cada passo: um agente pode nascer logo depois do corte anterior.
             with self._cadeado:
@@ -464,10 +480,22 @@ class _Corrida:
     def _finalizar(self) -> ResumoExecucao:
         """Grava como a execução parou, com todas as threads já terminadas."""
         try:
-            return self._gravar_final()
+            return self._gravar_com_posse()
         except SQLAlchemyError:
-            # O pool ainda podia ter conexões caídas; o primeiro erro as descarta.
+            self._motor.dispose()  # as conexões guardadas também podem ter caído
+            return self._gravar_com_posse()
+
+    def _gravar_com_posse(self) -> ResumoExecucao:
+        if self._trava.vale():
             return self._gravar_final()
+        try:
+            with trava_execucao(self._motor, self._execucao_id, espera=1):
+                return self._gravar_final()
+        except ExecucaoEmUso:
+            raise ErroExecucao(
+                f"A conexão que garantia a posse da execução {self._execucao_id} caiu, e outro "
+                "processo a assumiu. Este parou sem alterar o estado dela."
+            ) from None
 
     def _gravar_final(self) -> ResumoExecucao:
         with Session(self._motor) as sessao, sessao.begin():
@@ -475,7 +503,7 @@ class _Corrida:
             absorver_orfas(sessao, self._execucao_id)
             resumo = _resumir(sessao, self._execucao_id)
             faltam = resumo.total - resumo.concluidas
-            if resumo.estado == "rodando":  # senão, a gravação repetida já tinha dado certo
+            if resumo.estado == "rodando":  # senão, já foi gravado, por aqui ou por outro processo
                 if not faltam:
                     mudar_estado(sessao, self._execucao_id, "concluida")
                 elif self._causa is None and self._motivo_pausa is not None:
@@ -533,13 +561,14 @@ def continuar(
         motor.url.render_as_string(hide_password=False), conexoes=concorrencia + 2
     )
     try:
-        with trava_execucao(proprio, execucao_id):
+        with trava_execucao(proprio, execucao_id) as trava:
             with Session(proprio) as sessao, sessao.begin():
                 preparo = _preparar(sessao, execucao_id, teto, max_entrada, max_saida)
             return _Corrida(
                 proprio,
                 execucao_id,
                 preparo,
+                trava,
                 ao_concluir=ao_concluir,
                 parar=parar or threading.Event(),
                 fabrica=fabrica,

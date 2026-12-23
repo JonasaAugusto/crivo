@@ -1,14 +1,17 @@
 """Motor paralelo pela API interna, com threads, processos e PostgreSQL de verdade."""
 
+import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.banco.conexao import criar_motor
@@ -609,3 +612,124 @@ def test_segundo_continuar_ao_mesmo_tempo_e_recusado(motor_proprio):
             liberar.set()
         assert primeira.result(timeout=20).estado == "concluida"
     conferir_completa(motor_proprio, execucao_id, 1)
+
+
+# pg_locks mostra o servidor inteiro; só vale mexer no banco temporário deste teste.
+DERRUBAR_TRAVA = text("""
+    SELECT pg_terminate_backend(pid)
+    FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+    WHERE locktype = 'advisory' AND granted AND datname = current_database()
+""")
+
+
+@contextmanager
+def outra_conexao(url):
+    """Fora do pool do motor, para não ser derrubada com as dele."""
+    motor = create_engine(url, poolclass=NullPool, isolation_level="AUTOCOMMIT")
+    with motor.connect() as conexao:
+        yield conexao
+
+
+@pytest.mark.parametrize("ponto", [1, 6, 15])
+def test_conexoes_derrubadas_interrompem_e_retomar_nao_duplica(motor_proprio, banco_proprio, ponto):
+    execucao_id = nova(motor_proprio, 10, lados="AB", lado=LADO_PAGO, teto=D(1000), precos=PRECOS)
+    contagem = []
+
+    def derrubar(conversa):
+        contagem.append(conversa)
+        if len(contagem) == ponto:
+            with outra_conexao(banco_proprio) as conexao:
+                conexao.execute(
+                    text(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                        "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                    )
+                )
+
+    def demorar(mensagem, agente):
+        time.sleep(0.02)
+        return cobrar()(mensagem, agente)
+
+    resumo = continuar(
+        motor_proprio, execucao_id, concorrencia=4, ao_concluir=derrubar, fabrica=usar(demorar)
+    )
+    motor_proprio.dispose()  # as conexões do teste também caíram
+    assert resumo.estado == "interrompida"
+    assert re.search("banco falhou|posse da execução caiu", resumo.motivo)
+    assert "crivo:" not in resumo.motivo  # usuário e senha da URL
+    assert ponto <= resumo.concluidas < 20
+    assert pares_incompletos(motor_proprio, execucao_id) <= 4
+    conferir_parada(motor_proprio, execucao_id)
+
+    assert continuar(motor_proprio, execucao_id, fabrica=usar(cobrar())).concluidas == 20
+    conferir_completa(motor_proprio, execucao_id, 20)
+
+
+def test_queda_so_da_trava_corta_e_permite_retomar(motor_proprio, banco_proprio):
+    execucao_id = nova(motor_proprio, 3)
+
+    def derrubar_e_travar(mensagem, agente):
+        with outra_conexao(banco_proprio) as conexao:
+            conexao.execute(DERRUBAR_TRAVA)
+        agente.travar()
+
+    inicio = time.monotonic()
+    resumo = continuar(motor_proprio, execucao_id, concorrencia=1, fabrica=usar(derrubar_e_travar))
+    assert time.monotonic() - inicio < 5
+    assert (resumo.estado, resumo.concluidas) == ("interrompida", 0)
+    assert resumo.motivo == "A conexão que garantia a posse da execução caiu."
+    conferir_parada(motor_proprio, execucao_id)
+    assert continuar(motor_proprio, execucao_id, fabrica=usar()).estado == "concluida"
+    conferir_completa(motor_proprio, execucao_id, 3)
+
+
+def test_quem_perde_a_trava_nao_mexe_na_execucao_que_outro_assumiu(motor_proprio, banco_proprio):
+    execucao_id = nova(motor_proprio, 3)
+    with outra_conexao(banco_proprio) as outro_processo:
+
+        def assumir_e_travar(mensagem, agente):
+            outro_processo.execute(DERRUBAR_TRAVA)
+            chave = f"execucao:{execucao_id}"
+            outro_processo.execute(select(func.pg_advisory_lock(func.hashtextextended(chave, 0))))
+            agente.travar()
+
+        with pytest.raises(ErroExecucao, match="outro processo a assumiu"):
+            continuar(motor_proprio, execucao_id, concorrencia=1, fabrica=usar(assumir_e_travar))
+    with Session(motor_proprio) as sessao:
+        assert sessao.get(Execucao, execucao_id).estado == "rodando"
+        estados = sessao.scalars(select(Tarefa.estado).order_by(Tarefa.ordem)).all()
+        assert estados == ["rodando", "pendente", "pendente"]
+    assert continuar(motor_proprio, execucao_id, fabrica=usar()).concluidas == 3
+    conferir_completa(motor_proprio, execucao_id, 3)
+
+
+@pytest.mark.parametrize("com_erro_proprio", [False, True])
+def test_estado_final_que_nao_grava_nao_esconde_a_causa(motor_proprio, com_erro_proprio):
+    execucao_id = nova(motor_proprio, 6)
+
+    def renomear(de, para):
+        with motor_proprio.begin() as conexao:
+            conexao.execute(text(f"ALTER TABLE {de} RENAME TO {para}"))
+
+    def estragar(conversa):
+        renomear("execucao", "sumida")
+        if com_erro_proprio:
+            raise RuntimeError("tela")
+
+    def demorar(mensagem, agente):
+        time.sleep(0.1)
+        return "ok"
+
+    esperado = (RuntimeError, "tela") if com_erro_proprio else (ErroExecucao, "pode ser retomada")
+    with pytest.raises(esperado[0], match=esperado[1]) as erro:
+        continuar(
+            motor_proprio, execucao_id, concorrencia=1, ao_concluir=estragar, fabrica=usar(demorar)
+        )
+    if not com_erro_proprio:
+        assert "ProgrammingError" in str(erro.value)
+        assert "SELECT" not in str(erro.value)
+    renomear("sumida", "execucao")
+    with Session(motor_proprio) as sessao:
+        assert sessao.get(Execucao, execucao_id).estado == "rodando"
+    assert continuar(motor_proprio, execucao_id, fabrica=usar()).concluidas == 6
+    conferir_completa(motor_proprio, execucao_id, 6)
