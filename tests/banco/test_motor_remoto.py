@@ -1,6 +1,8 @@
 """Motor com agentes remotos e cliente por LLM: servidores locais e PostgreSQL de verdade."""
 
+import json
 import threading
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,14 +12,17 @@ from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.banco.conexao import criar_motor
-from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, ExecucaoLado
+from crivo.banco.modelos import CenarioVersao, Chamada, Conversa, Execucao, ExecucaoLado
 from crivo.cenarios import Cenario, carregar_conjunto
-from crivo.config_remota import ConfigHttp, ConfigOpenAI, descrever, para_json
+from crivo.config_remota import ConfigHttp, ConfigOpenAI, ConfigSimulador, descrever, para_json
+from crivo.contratos import Turno
 from crivo.demo.servidor import criar_servidor
-from crivo.execucao import ConfigExecucao, LadoConfig, continuar, criar
+from crivo.execucao import ConfigExecucao, ErroExecucao, LadoConfig, continuar, criar
 from crivo.llm import ParametrosLLM
 from crivo.precos import ErroPrecos, Preco, TabelaPrecos
 from crivo.rede import Politica
+from crivo.usuario_llm import VERSAO_PROMPT, _instruir
+from crivo.usuario_simulado import UsuarioRoteirizado
 
 D = Decimal
 LANCHONETE = "crivo.demo.lanchonete:responder"
@@ -57,6 +62,65 @@ def http(base: str, **campos) -> LadoConfig:
 
 def openai(base: str, parametros=LANCHONETE_API, **campos) -> LadoConfig:
     return remoto(ConfigOpenAI(f"{base}/v1", parametros, **campos))
+
+
+CLIENTE_API = ParametrosLLM("livre", 12_000, 500, 16_000)
+# Pior caso de 3,50 por chamada: um milhão de tokens a 1,50 e outro a 2.
+CLIENTE_PAGO = ParametrosLLM("pago", 1_000_000, 1_000_000, 2_000_000)
+
+
+def chat(conteudo, *, modelo="livre", entrada=None, saida=20):
+    """Resposta da API; sem `entrada`, ela não informa o uso."""
+    texto = conteudo if isinstance(conteudo, str) else json.dumps(conteudo)
+    corpo = {"model": modelo, "choices": [{"message": {"content": texto}}]}
+    if entrada is not None:
+        corpo["usage"] = {"prompt_tokens": entrada, "completion_tokens": saida}
+    return corpo
+
+
+def persona(instrucao: str) -> frozenset[str]:
+    """Identifica o cenário. O JSONB muda a ordem dos fatos, e as instruções vêm do banco."""
+    return frozenset(instrucao.splitlines())
+
+
+def pela_persona(cenarios):
+    """LLM falso: acha o cenário pelas instruções e fala o que o roteiro dele mandaria."""
+    por_persona = {persona(_instruir(c)): c for c in cenarios}
+
+    def falar(pedido) -> dict[str, str]:
+        instrucao, _, *resto = pedido.json["messages"]
+        historico = [
+            Turno("cliente", json.loads(m["content"])["mensagem"])
+            if m["role"] == "assistant"
+            else Turno("agente", json.loads(m["content"])["atendente"])
+            for m in resto
+        ]
+        usuario = UsuarioRoteirizado(por_persona[persona(instrucao["content"])], 1)
+        # O roteiro guarda as regras já usadas: repetir a conversa o põe no ponto certo.
+        for fim in range(0, len(historico), 2):
+            usuario.falar(tuple(historico[:fim]))
+        fala = usuario.falar(tuple(historico))
+        return {"mensagem": fala.texto, "estado": fala.estado}
+
+    return falar
+
+
+@pytest.fixture
+def cliente_llm(servidor_http):
+    """Servidor do cliente simulado. `responder` recebe o pedido e devolve o corpo da resposta."""
+
+    def _criar(responder):
+        def atender(conexao):
+            if pedido := ler(conexao):
+                conexao.responder(responder(pedido))
+
+        return servidor_http(atender)
+
+    return _criar
+
+
+def simular(servidor, parametros=CLIENTE_API, **campos) -> ConfigSimulador:
+    return ConfigSimulador(f"{servidor.url}/v1", parametros, **campos)
 
 
 def ler(conexao):
@@ -244,3 +308,243 @@ def curto(id_: str, **campos) -> Cenario:
         }
         | campos
     )
+
+
+def test_banco_recebe_o_simulador_sem_a_chave(motor_proprio, lanchonete, cliente_llm, monkeypatch):
+    monkeypatch.setenv(VARIAVEL, CHAVE)
+    falar = pela_persona(CENARIOS)
+    servidor = cliente_llm(lambda pedido: chat(falar(pedido), modelo=CHAVE))
+    simulador = simular(servidor, chave_env=VARIAVEL)
+    # Sem roteiro, só o cliente por LLM consegue conversar.
+    mudo = curto("sem-roteiro", roteiro=None)
+    config = ConfigExecucao({"A": http(lanchonete)}, precos=PRECOS, simulador=simulador)
+    execucao_id = criar(motor_proprio, [*CENARIOS[:2], mudo], config)
+    with Session(motor_proprio) as sessao:
+        execucao = sessao.get(Execucao, execucao_id)
+        assert execucao.modo == "llm"
+        assert execucao.simulador == para_json(simulador) | {
+            "versao_prompt": VERSAO_PROMPT,
+            "versao_verificador": "simulador@1",
+        }
+    with pytest.raises(ErroExecucao, match="roteiro"):
+        criar(motor_proprio, [mudo], ConfigExecucao({"A": http(lanchonete)}))
+    falar = pela_persona([*CENARIOS, curto("sem-roteiro")])
+    assert continuar(motor_proprio, execucao_id).estado == "concluida"
+    assert {p.cabecalhos["authorization"] for p in servidor.pedidos} == {f"Bearer {CHAVE}"}
+    gravado = tudo_que_esta_gravado(motor_proprio)
+    assert VARIAVEL in gravado
+    assert CHAVE not in gravado
+
+
+@pytest.mark.parametrize(
+    ("url", "parametros", "extras", "erro", "trecho"),
+    [
+        ("https://api.exemplo.com", CLIENTE_API, {}, ErroConfiguracaoAgente, "não está na lista"),
+        ("FECHADA", CLIENTE_API, {}, ErroConfiguracaoAgente, "está ligado"),
+        ("ABERTA", CLIENTE_API, {"chave": VARIAVEL}, ErroConfiguracaoAgente, VARIAVEL),
+        ("ABERTA", SEM_PRECO, {}, ErroPrecos, "caro não tem preço"),
+        ("ABERTA", CLIENTE_API, {"precos": None}, ErroPrecos, "livre não tem preço"),
+        ("ABERTA", COM_PRECO, {}, ErroPrecos, "o teto de custo"),
+    ],
+)
+def test_cliente_recusado_nao_grava_nada(
+    motor_proprio, lanchonete, monkeypatch, url, parametros, extras, erro, trecho
+):
+    monkeypatch.delenv(VARIAVEL, raising=False)
+    url = {"ABERTA": lanchonete, "FECHADA": porta_fechada()}.get(url, url)
+    simulador = ConfigSimulador(url, parametros, chave_env=extras.get("chave"))
+    config = ConfigExecucao(
+        {"A": http(lanchonete)}, precos=extras.get("precos", PRECOS), simulador=simulador
+    )
+    with pytest.raises(erro) as recusa:
+        criar(motor_proprio, CENARIOS, config)
+    assert "cliente simulado" in str(recusa.value)
+    assert trecho in str(recusa.value)
+    assert contar(motor_proprio, Execucao) == contar(motor_proprio, CenarioVersao) == 0
+
+
+def test_20_conversas_com_llm_terminam_com_encerramento_e_marca(
+    motor_proprio, lanchonete, cliente_llm
+):
+    falar = pela_persona(CENARIOS)
+    quebrado, atendente = (persona(_instruir(c)) for c in CENARIOS[:2])
+
+    def responder(pedido):
+        instrucao = persona(pedido.json["messages"][0]["content"])
+        if instrucao == quebrado:
+            return chat("isto não é JSON")
+        if instrucao == atendente:
+            return chat({"mensagem": "Olá! Como posso te ajudar?", "estado": "sem_saida"})
+        return chat(falar(pedido))
+
+    servidor = cliente_llm(responder)
+    config = ConfigExecucao({"A": http(lanchonete)}, precos=PRECOS, simulador=simular(servidor))
+    execucao_id = criar(motor_proprio, CENARIOS, config)
+    resumo = continuar(motor_proprio, execucao_id)
+    assert (resumo.estado, resumo.concluidas) == ("concluida", 20)
+    with Session(motor_proprio) as sessao:
+        conversas = {c.cenario_versao.cenario_id: c for c in sessao.scalars(select(Conversa))}
+        fins = {id_: c.encerramento for id_, c in conversas.items()}
+        assert fins.pop(CENARIOS[0].id) == "erro_simulador"
+        assert conversas[CENARIOS[0].id].simulador_invalido is None
+        assert fins.pop(CENARIOS[1].id) == "sem_saida"
+        (sinal,) = conversas[CENARIOS[1].id].simulador_invalido
+        assert (sinal["motivo"], sinal["turno"]) == ("fala_como_atendente", 1)
+        assert set(fins.values()) == {"satisfeito", "desistiu"}
+        assert all(conversas[id_].simulador_invalido == [] for id_ in fins)
+
+
+def test_os_dois_lados_tem_a_mesma_semente_e_o_mesmo_cliente(
+    motor_proprio, lanchonete, cliente_llm
+):
+    falar = pela_persona(CENARIOS)
+    servidor = cliente_llm(lambda pedido: chat(falar(pedido)))
+    lados = {"A": http(lanchonete), "B": openai(lanchonete)}
+    config = ConfigExecucao(lados, precos=PRECOS, simulador=simular(servidor))
+    execucao_id = criar(motor_proprio, CENARIOS[:6], config)
+    assert continuar(motor_proprio, execucao_id).estado == "concluida"
+    a, b = (gravadas(motor_proprio, execucao_id, lado) for lado in "AB")
+    assert len(a) == 6
+    assert a == b
+    # Cada pedido do cliente, com a semente dele, foi feito uma vez para cada lado.
+    pedidos = [p.corpo for p in servidor.pedidos]
+    assert all(pedidos.count(corpo) == 2 for corpo in pedidos)
+
+
+def test_provedor_do_cliente_que_cai_interrompe_e_a_retomada_nao_duplica(
+    motor_proprio, lanchonete, servidor_http, monkeypatch
+):
+    monkeypatch.setattr("crivo.conversa.ESPERAS", (0.01, 0.01))
+    falar = pela_persona(CENARIOS)
+    no_ar = threading.Event()
+    no_ar.set()
+
+    def atender(conexao):
+        if pedido := ler(conexao):
+            if len(servidor.pedidos) > 30 and not voltou.is_set():
+                no_ar.clear()
+            conexao.responder(chat(falar(pedido)), status=200 if no_ar.is_set() else 503)
+
+    voltou = threading.Event()
+    servidor = servidor_http(atender)
+    config = ConfigExecucao({"A": http(lanchonete)}, precos=PRECOS, simulador=simular(servidor))
+    execucao_id = criar(motor_proprio, CENARIOS, config)
+    parada = continuar(motor_proprio, execucao_id, concorrencia=2)
+    assert parada.estado == "interrompida"
+    assert "O cliente simulado está fora do ar" in parada.motivo
+    assert 0 < parada.concluidas < 20
+    antes = gravadas(motor_proprio, execucao_id)
+    assert {fim for _, _, fim, *_ in antes} <= {"satisfeito", "desistiu"}
+    voltou.set()
+    no_ar.set()
+    resumo = continuar(motor_proprio, execucao_id)
+    assert (resumo.estado, resumo.concluidas) == ("concluida", 20)
+    assert contar(motor_proprio, Conversa) == 20
+    depois = gravadas(motor_proprio, execucao_id)
+    assert all(conversa in depois for conversa in antes)
+
+
+@pytest.mark.parametrize("preso", ["agente", "cliente"])
+def test_parar_solta_quem_espera_servidor_mudo(motor_proprio, cliente_llm, servidor_http, preso):
+    def calar(conexao):
+        if ler(conexao):
+            conexao.esperar_fim()
+
+    mudo = servidor_http(calar)
+    falante = cliente_llm(lambda pedido: chat({"mensagem": "oi", "estado": "continua"}))
+    config = ConfigExecucao(
+        {"A": http((mudo if preso == "agente" else falante).url)},
+        precos=PRECOS,
+        simulador=simular(falante if preso == "agente" else mudo),
+    )
+    execucao_id = criar(motor_proprio, [curto(f"c{i}") for i in range(6)], config)
+    parar, pediu = threading.Event(), []
+
+    def pedir_parada():
+        while len(mudo.pedidos) < 4:
+            time.sleep(0.02)
+        pediu.append(time.monotonic())
+        parar.set()
+
+    thread = threading.Thread(target=pedir_parada)
+    thread.start()
+    resumo = continuar(motor_proprio, execucao_id, parar=parar)
+    assert time.monotonic() - pediu[0] < 5
+    thread.join()
+    assert (resumo.estado, resumo.motivo) == ("interrompida", "Interrompida pelo usuário.")
+    assert contar(motor_proprio, Conversa) == 0  # nenhum erro_agente nem erro_simulador falso
+
+
+@pytest.mark.parametrize("campo", ["versao_prompt", "versao_verificador"])
+def test_retomada_recusa_outra_versao_do_cliente(motor_proprio, lanchonete, cliente_llm, campo):
+    servidor = cliente_llm(lambda pedido: chat("nada"))
+    config = ConfigExecucao({"A": http(lanchonete)}, precos=PRECOS, simulador=simular(servidor))
+    execucao_id = criar(motor_proprio, CENARIOS[:2], config)
+    with motor_proprio.begin() as conexao:
+        trocar = "UPDATE execucao SET simulador = simulador || jsonb_build_object(:campo, 'velha')"
+        conexao.execute(text(trocar.replace(":campo", f"'{campo}'")))
+    antes = tudo_que_esta_gravado(motor_proprio)
+    with pytest.raises(ErroExecucao, match="outra versão das instruções"):
+        continuar(motor_proprio, execucao_id)
+    assert tudo_que_esta_gravado(motor_proprio) == antes
+    assert not servidor.pedidos
+
+
+def test_retomada_confere_de_novo_o_servidor_e_a_chave_do_cliente(
+    motor_proprio, lanchonete, cliente_llm, monkeypatch
+):
+    monkeypatch.setenv(VARIAVEL, CHAVE)
+    servidor = cliente_llm(lambda pedido: chat("nada"))
+    simulador = simular(servidor, chave_env=VARIAVEL)
+    config = ConfigExecucao({"A": http(lanchonete)}, precos=PRECOS, simulador=simulador)
+    execucao_id = criar(motor_proprio, CENARIOS[:2], config)
+    monkeypatch.delenv(VARIAVEL)
+    antes = tudo_que_esta_gravado(motor_proprio)
+    with pytest.raises(ErroConfiguracaoAgente, match=f"cliente simulado.*{VARIAVEL}"):
+        continuar(motor_proprio, execucao_id)
+    assert tudo_que_esta_gravado(motor_proprio) == antes
+    monkeypatch.setenv(VARIAVEL, CHAVE)
+    trocar = 'UPDATE execucao SET simulador = simulador || \'{"url": "https://api.exemplo.com"}\''
+    with motor_proprio.begin() as conexao:
+        conexao.execute(text(trocar))
+    with pytest.raises(ErroConfiguracaoAgente, match="cliente simulado.*não está na lista"):
+        continuar(motor_proprio, execucao_id)
+    assert estado(motor_proprio, execucao_id)[:2] == ("rodando", None)
+    assert not servidor.pedidos
+
+
+def test_teto_vale_com_cliente_pago_e_8_threads(motor_proprio, lanchonete, cliente_llm):
+    """Uma em cada três respostas não informa o uso, e custo desconhecido nunca é zero."""
+    falar = pela_persona(CENARIOS)
+    vez = iter(range(10_000))
+
+    def responder(pedido):
+        entrada = None if next(vez) % 3 == 0 else 1_000_000
+        return chat(falar(pedido), modelo="pago", entrada=entrada, saida=250_000)
+
+    servidor = cliente_llm(responder)
+    config = ConfigExecucao(
+        {"A": openai(lanchonete)},
+        precos=PRECOS,
+        teto=D(100),
+        simulador=simular(servidor, CLIENTE_PAGO),
+    )
+    execucao_id = criar(motor_proprio, CENARIOS, config)
+    # Conferida pelo PostgreSQL em cada gravação: vale para todos os instantes.
+    with motor_proprio.begin() as conexao:
+        conexao.execute(
+            text("ALTER TABLE execucao ADD CONSTRAINT teto CHECK (gasto + reservado <= teto)")
+        )
+    pausada = continuar(motor_proprio, execucao_id, concorrencia=8)
+    assert pausada.estado == "pausada_por_teto"
+    assert continuar(motor_proprio, execucao_id, concorrencia=8, teto=D(2000)).estado == "concluida"
+    _, _, gasto, reservado = estado(motor_proprio, execucao_id)
+    with Session(motor_proprio) as sessao:
+        chamadas = sessao.execute(
+            select(Chamada.custo, Chamada.debitado, Chamada.tokens_entrada).where(
+                Chamada.papel == "simulador"
+            )
+        ).all()
+    assert len(chamadas) == len(servidor.pedidos)
+    assert set(map(tuple, chamadas)) == {(None, D("3.5"), None), (D(2), D(2), 1_000_000)}
+    assert (gasto, reservado) == (sum(c.debitado for c in chamadas), 0)

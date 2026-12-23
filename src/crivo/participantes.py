@@ -1,10 +1,15 @@
 """Monta, a partir da configuração, quem conversa: agente remoto e cliente simulado por LLM."""
 
-from dataclasses import replace
+import threading
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from typing import Any
 
 from pydantic import SecretStr
 
 from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.cenarios import Cenario
 from crivo.config import ErroConfiguracao, ler_chave
 from crivo.config_remota import (
     ConfigAgente,
@@ -14,7 +19,14 @@ from crivo.config_remota import (
     descrever,
     para_json,
 )
-from crivo.rede import ErroRede, Politica
+from crivo.llm import ClienteLLM
+from crivo.precos import PerfilChamada, TabelaPrecos, conferir_declaracao
+from crivo.rede import ErroRede, Politica, conferir_ligacao
+from crivo.usuario_llm import VERSAO_PROMPT, UsuarioLLM
+from crivo.verificador_simulador import VERSAO as VERSAO_VERIFICADOR
+
+CLIENTE = "cliente simulado"
+_VERSOES = {"versao_prompt": VERSAO_PROMPT, "versao_verificador": VERSAO_VERIFICADOR}
 
 
 def conferir_acesso(
@@ -49,3 +61,66 @@ def com_maximos(
     )
     de_json(para_json(nova))  # os máximos novos ainda precisam caber no contexto
     return nova
+
+
+@dataclass(frozen=True)
+class Simulador:
+    """Cliente por LLM já conferido, pronto para criar um usuário por conversa."""
+
+    config: ConfigSimulador
+    chave: SecretStr | None
+    politica: Politica
+    perfil: PerfilChamada
+
+    @classmethod
+    def conferir(
+        cls,
+        config: ConfigSimulador,
+        *,
+        politica: Politica,
+        tabela: TabelaPrecos | None,
+        teto: Decimal | None,
+    ) -> "Simulador":
+        """Não usa rede. O modelo sempre precisa de preço, mesmo que seja zero."""
+        chave = conferir_acesso(config, politica, CLIENTE)
+        perfil = conferir_declaracao(
+            modelo=config.parametros.modelo,
+            max_entrada=config.parametros.max_entrada,
+            max_saida=config.parametros.max_saida,
+            tabela=tabela,
+            teto=teto,
+            papel=CLIENTE,
+        )
+        return cls(config, chave, politica, perfil)
+
+    def conferir_ligacao(self) -> None:
+        try:
+            conferir_ligacao(self.politica.conferir(self.config.url), politica=self.politica)
+        except ErroRede as erro:
+            mensagem = f"O {CLIENTE} ({descrever(self.config)}) não pode ser usado: {erro}"
+        else:
+            return
+        raise ErroConfiguracaoAgente(mensagem)
+
+    def criar_usuario(self, cenario: Cenario, semente: int, corte: threading.Event) -> UsuarioLLM:
+        cliente = ClienteLLM(
+            self.politica.conferir(self.config.url, com_chave=self.chave is not None),
+            self.config.parametros,
+            politica=self.politica,
+            prazo=self.config.prazo,
+            chave=self.chave,
+            corte=corte,
+        )
+        return UsuarioLLM(cenario, semente, cliente)
+
+
+def simulador_para_json(config: ConfigSimulador) -> dict[str, Any]:
+    """Com as versões do prompt e do verificador: conversas de versões diferentes não se somam."""
+    return para_json(config) | _VERSOES
+
+
+def simulador_de_json(dados: Mapping[str, Any]) -> ConfigSimulador | None:
+    """None se a execução foi criada com outra versão do prompt ou do verificador."""
+    campos = dict(dados)
+    versoes = {nome: campos.pop(nome, None) for nome in _VERSOES}
+    return de_json(campos) if versoes == _VERSOES else None

@@ -43,12 +43,26 @@ from crivo.banco.modelos import Veredito as VereditoGravado
 from crivo.banco.orcamento import absorver_orfas
 from crivo.banco.repositorio import DadosLado, criar_execucao, mudar_estado, registrar_versao
 from crivo.cenarios import Cenario
-from crivo.config_remota import ConfigAgente, ConfigOpenAI, de_json, descrever, para_json
+from crivo.config_remota import (
+    ConfigAgente,
+    ConfigOpenAI,
+    ConfigSimulador,
+    de_json,
+    descrever,
+    para_json,
+)
 from crivo.contratos import AgenteTestado, PararConversa, ResultadoConversa, Veredito
 from crivo.conversa import conversar
 from crivo.isolamento import AgenteIsolado
 from crivo.medidor import MedidorBanco, TetoAtingido
-from crivo.participantes import com_maximos, conferir_acesso
+from crivo.participantes import (
+    CLIENTE,
+    Simulador,
+    com_maximos,
+    conferir_acesso,
+    simulador_de_json,
+    simulador_para_json,
+)
 from crivo.precos import PERFIL_ROTEIRO, PerfilChamada, TabelaPrecos, conferir_declaracao
 from crivo.rede import Politica
 from crivo.usuario_simulado import UsuarioRoteirizado
@@ -92,6 +106,7 @@ class ConfigExecucao:
     tempo_turno: int = 60
     teto: Decimal | None = None
     precos: TabelaPrecos | None = None
+    simulador: ConfigSimulador | None = None  # None = o cliente segue o roteiro
 
 
 class AgenteGerenciado(AgenteTestado, Protocol):
@@ -151,11 +166,11 @@ def _conferir_faixa(nome: str, valor: int, minimo: int, maximo: int) -> None:
         raise ErroExecucao(f"{nome} precisa ficar entre {minimo} e {maximo}.")
 
 
-def _conferir_cenarios(cenarios: list[Cenario]) -> None:
+def _conferir_cenarios(cenarios: list[Cenario], *, exigir_roteiro: bool) -> None:
     if not cenarios:
         raise ErroExecucao("Nenhum cenário para rodar.")
     sem_roteiro = [c.id for c in cenarios if c.roteiro is None]
-    if sem_roteiro:
+    if exigir_roteiro and sem_roteiro:
         raise ErroExecucao(
             f"O modo simulado exige o campo roteiro. Falta em: {', '.join(sem_roteiro)}."
         )
@@ -204,13 +219,15 @@ def criar(
     _conferir_faixa("A semente", config.semente, SEMENTE_MINIMA, SEMENTE_MAXIMA)
     _conferir_faixa("O número de repetições", config.repeticoes, 1, REPETICOES_MAXIMAS)
     _conferir_faixa("O tempo limite, em segundos,", config.tempo_turno, 1, TEMPO_TURNO_MAXIMO)
-    _conferir_cenarios(cenarios)
+    _conferir_cenarios(cenarios, exigir_roteiro=config.simulador is None)
     politica = politica or Politica()
     lados = {nome: _completar_lado(lado) for nome, lado in config.lados.items()}
     # Antes de qualquer conexão, inclusive a de outro participante.
     for lado in lados.values():
         if lado.config is not None:
             conferir_acesso(lado.config, politica, "agente")
+    if config.simulador is not None:
+        conferir_acesso(config.simulador, politica, CLIENTE)
     for lado in lados.values():
         conferir_declaracao(
             modelo=lado.modelo,
@@ -219,6 +236,11 @@ def criar(
             tabela=config.precos,
             teto=config.teto,
         )
+    if config.simulador is not None:
+        simulador = Simulador.conferir(
+            config.simulador, politica=politica, tabela=config.precos, teto=config.teto
+        )
+        simulador.conferir_ligacao()
     for lado in lados.values():
         agente = _criar_agente(lado.agente, lado.config, config.tempo_turno, fabrica, politica)
         try:
@@ -244,6 +266,10 @@ def criar(
                 repeticoes=config.repeticoes,
                 tempo_turno_s=config.tempo_turno,
                 teto=config.teto,
+                modo="simulado" if config.simulador is None else "llm",
+                simulador=(
+                    None if config.simulador is None else simulador_para_json(config.simulador)
+                ),
                 **({} if precos is None else {"moeda": precos.moeda, "precos": precos.para_json()}),
             ).id
             planejadas = planejar_tarefas(
@@ -265,6 +291,7 @@ class _Preparo:
     """O que as threads precisam saber, lido do banco e nunca dos arquivos."""
 
     agentes: dict[Lado, tuple[str, ConfigAgente | None]]
+    simulador: Simulador | None  # None = roteiro
     politica: Politica
     perfis: dict[Lado, PerfilChamada]
     tabela: TabelaPrecos | None
@@ -336,6 +363,21 @@ def _preparar(
             config = com_maximos(de_json(lado.config), lado.max_entrada, lado.max_saida)
             conferir_acesso(config, politica, "agente")
         agentes[lado.lado] = lado.agente, config
+    simulador = None
+    if execucao.simulador is not None:
+        config = simulador_de_json(execucao.simulador)
+        if config is None:
+            raise ErroExecucao(
+                f"A execução {execucao_id} foi criada com outra versão das instruções ou do "
+                "verificador do cliente simulado. Terminá-la agora misturaria conversas que não "
+                "se comparam. Crie uma nova execução."
+            )
+        simulador = Simulador.conferir(
+            config,
+            politica=politica,
+            tabela=tabela,
+            teto=execucao.teto if teto is None else teto,
+        )
     if teto is not None:
         if teto <= execucao.gasto:
             raise ErroExecucao(
@@ -347,6 +389,7 @@ def _preparar(
     mudar_estado(sessao, execucao_id, "rodando")
     return _Preparo(
         agentes=agentes,
+        simulador=simulador,
         politica=politica,
         perfis=perfis,
         tabela=tabela,
@@ -538,15 +581,25 @@ class _Corrida:
     def _conversar(
         self, tarefa: TarefaRetirada, cenario: Cenario, agente: AgenteGerenciado
     ) -> ResultadoConversa:
-        perfis = {"agente": self._preparo.perfis[tarefa.lado], "simulador": PERFIL_ROTEIRO}
+        simulador = self._preparo.simulador
+        perfis = {
+            "agente": self._preparo.perfis[tarefa.lado],
+            "simulador": PERFIL_ROTEIRO if simulador is None else simulador.perfil,
+        }
         return conversar(
             cenario,
             agente,
-            UsuarioRoteirizado(cenario, tarefa.semente),
+            (
+                UsuarioRoteirizado(cenario, tarefa.semente)
+                if simulador is None
+                else simulador.criar_usuario(cenario, tarefa.semente, self._cortar)
+            ),
             # Com a tentativa, um agente que guarda estado não mistura duas delas.
             conversa_id=f"{self._execucao_id}:{tarefa.id}:{tarefa.tentativa}",
             semente=tarefa.semente,
             medidor=MedidorBanco(self._motor, tarefa, perfis, self._preparo.tabela, self._cortar),
+            esperar=self._cortar.wait,
+            verificar_cliente=simulador is not None,
         )
 
     def _finalizar(self) -> ResumoExecucao:
