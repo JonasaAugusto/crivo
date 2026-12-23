@@ -30,7 +30,7 @@ from crivo.banco.repositorio import (
     registrar_versao,
 )
 from crivo.cenarios import Cenario, hash_cenario
-from crivo.contratos import ChamadaFerramenta, Encerramento, ResultadoConversa
+from crivo.contratos import ChamadaFerramenta, Encerramento, ResultadoConversa, SinalSimulador
 from crivo.contratos import Turno as TurnoConversa
 from crivo.contratos import Veredito as VereditoAvaliador
 
@@ -190,6 +190,33 @@ def test_nao_informado_e_null_e_vazio_continua_vazio(sessao):
     sessao.expire_all()
     assert [t.chamadas for t in ausente.turnos] == [None, []]
     assert (ausente.estado_final, vazio.estado_final) == (None, {})
+
+
+def test_marca_do_simulador_tem_tres_estados(sessao):
+    versao = registrar_versao(sessao, novo_cenario())
+    sinais = (
+        SinalSimulador("inventou_fato", 3, "moro na Rua B\x00"),
+        SinalSimulador("revelou_cedo", 1, "sem cebola"),
+    )
+    conversas = [
+        gravar(sessao, nova_execucao(sessao), versao, resultado=resultado(simulador_invalido=marca))
+        for marca in (None, (), sinais)
+    ]
+    ids = [conversa.id for conversa in conversas]
+    nao_verificadas = select(Conversa.id).where(
+        Conversa.id.in_(ids), Conversa.simulador_invalido.is_(None)
+    )
+    assert sessao.scalars(nao_verificadas).all() == [ids[0]]
+
+    sessao.expire_all()
+    assert [conversa.simulador_invalido for conversa in conversas] == [
+        None,
+        [],
+        [
+            {"motivo": "inventou_fato", "turno": 3, "trecho": "moro na Rua B\ufffd"},
+            {"motivo": "revelou_cedo", "turno": 1, "trecho": "sem cebola"},
+        ],
+    ]
 
 
 def test_pedido_e_consultavel_por_jsonb(sessao):

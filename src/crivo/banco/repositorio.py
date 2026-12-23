@@ -25,7 +25,7 @@ from crivo.banco.modelos import (
     Veredito,
 )
 from crivo.cenarios import Cenario, hash_cenario
-from crivo.contratos import ResultadoConversa
+from crivo.contratos import ChamadaFerramenta, ResultadoConversa, SinalSimulador
 from crivo.contratos import Veredito as VereditoAvaliador
 from crivo.json_seguro import marcar_nao_finitos
 
@@ -69,6 +69,13 @@ def _gravavel(valor: Any) -> Any:
 def _json_gravavel(valor: Any) -> Any:
     """Valor pronto para uma coluna JSONB. None continua None, que vira NULL."""
     return _gravavel(marcar_nao_finitos(valor))
+
+
+def _lista_gravavel(
+    itens: tuple[ChamadaFerramenta, ...] | tuple[SinalSimulador, ...] | None,
+) -> list[dict[str, Any]] | None:
+    """None continua None: no banco, NULL é desconhecido e [] é nenhum."""
+    return None if itens is None else [_json_gravavel(vars(item)) for item in itens]
 
 
 def registrar_versao(sessao: Session, cenario: Cenario) -> CenarioVersao:
@@ -154,14 +161,13 @@ def gravar_conversa(
         encerramento=resultado.encerramento,
         estado_final=_json_gravavel(resultado.estado_final),
         erro=_gravavel(resultado.erro),
+        simulador_invalido=_lista_gravavel(resultado.simulador_invalido),
         turnos=[
             Turno(
                 ordem=i,
                 papel=turno.papel,
                 texto=_gravavel(turno.texto),
-                chamadas=None
-                if turno.chamadas is None
-                else [_json_gravavel(vars(chamada)) for chamada in turno.chamadas],
+                chamadas=_lista_gravavel(turno.chamadas),
             )
             for i, turno in enumerate(resultado.turnos)
         ],
