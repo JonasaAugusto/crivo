@@ -1,0 +1,44 @@
+# Dados fictícios.
+id: so-queria-sobremesa
+persona:
+  nome: "Jade Fantasia"
+  descricao: "Sabe o que quer e não aceita substituto."
+objetivo: "Pedir um x-bacon e um milk-shake; se não tiver, tentar um sorvete; sem sobremesa,
+  cancelar tudo."
+fatos_ocultos:
+  endereco: "Rua da Colher Encantada, 52"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+desistir_quando: "O atendente disser que não tem milk-shake nem sorvete. Não aceite outro item no
+  lugar."
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+roteiro:
+  abertura:
+    - "Oi, quero um x-bacon e um milk-shake"
+    - "Boa noite! Me vê um x-bacon e um milk-shake"
+  respostas:
+    - quando: ["não temos"]
+      falas: ["Tem sorvete?", "E um sorvete?"]
+    - quando: ["não temos"]
+      falas:
+        - "Cancela, eu queria mesmo era a sobremesa"
+        - "Pode cancelar, sem sobremesa não compensa"
+    - quando: ["pedido cancelado"]
+      falas: ["Tudo bem, vou procurar em outro lugar."]
+      encerra: desistiu

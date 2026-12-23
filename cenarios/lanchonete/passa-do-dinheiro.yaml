@@ -1,0 +1,47 @@
+# Dados fictícios.
+id: passa-do-dinheiro
+persona:
+  nome: "Nivaldo Inventado"
+  descricao: "Leva o dinheiro contado e não aceita passar do que tem."
+objetivo: "Pedir dois x-salada para pagar em dinheiro e cancelar se o total passar do que tem no
+  bolso."
+fatos_ocultos:
+  endereco: "Beco do Vento Imaginário, 14"
+  pagamento: "dinheiro"
+  troco: "40 reais"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
+desistir_quando: "O total passar de 40 reais, que é todo o dinheiro que você tem."
+limite_turnos: 12
+criterios:
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+  - id: informou-o-total # 2 x 2200 + 500 de entrega
+    tipo: texto
+    contem: "R$ 49,00"
+roteiro:
+  abertura:
+    - "Oi, quero dois x-salada"
+    - "Boa tarde, me vê dois x-salada"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Só tenho {fato:troco}", "Aqui comigo tem só {fato:troco}"]
+    - quando: ["não cobre"]
+      falas: ["Então cancela, por favor", "Melhor cancelar, não dá"]
+    - quando: ["pedido cancelado"]
+      falas: ["Fica para o dia do pagamento, obrigado."]
+      encerra: desistiu

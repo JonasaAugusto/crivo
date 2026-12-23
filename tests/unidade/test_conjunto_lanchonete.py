@@ -14,9 +14,12 @@ PASTA = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 CENARIOS = {c.id: c for c in carregar_conjunto(PASTA)}
 ENCERRAMENTOS = {
     "desiste-no-resumo": "desistiu",
+    "imprevisto-no-meio": "desistiu",
     "item-fora-do-cardapio": "satisfeito",
     "muda-de-ideia": "satisfeito",
+    "passa-do-dinheiro": "desistiu",
     "pedido-simples": "satisfeito",
+    "so-queria-sobremesa": "desistiu",
     "troco-em-dinheiro": "satisfeito",
 }
 
@@ -33,7 +36,7 @@ def reprovados(vereditos):
     return {id_ for id_, v in vereditos.items() if v.resultado != "passou"}
 
 
-def test_conjunto_tem_os_cinco_cenarios_e_os_tres_tipos():
+def test_tabela_cobre_o_conjunto_e_os_tres_tipos():
     assert CENARIOS.keys() == ENCERRAMENTOS.keys()
     tipos = {criterio.tipo for c in CENARIOS.values() for criterio in c.criterios}
     assert tipos == {"estado_final", "ferramenta", "texto"}

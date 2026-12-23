@@ -1,0 +1,47 @@
+# Dados fictícios.
+id: imprevisto-no-meio
+persona:
+  nome: "Otávio Suposto"
+  descricao: "Apressado, faz o pedido enquanto resolve outras coisas."
+objetivo: "Pedir uma batata e um suco de laranja, informar o endereço e cancelar antes de escolher
+  como pagar."
+fatos_ocultos:
+  endereco: "Largo dos Guarda-Chuvas Voadores, 6"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+desistir_quando: "O atendente perguntar a forma de pagamento: nessa hora surge um imprevisto e você
+  precisa sair."
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: suco-de-laranja, quantidade: 1}
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+  - id: cancelou-pela-ferramenta
+    tipo: ferramenta
+    nome: cancelar_pedido
+    chamada: true
+roteiro:
+  abertura:
+    - "Oi, quero uma batata e um suco de laranja"
+    - "Rapidinho: me vê uma batata e um suco"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Cancela, por favor, surgiu um imprevisto", "Pode cancelar, vou precisar sair agora"]
+    - quando: ["pedido cancelado"]
+      falas: ["Desculpa o incômodo, até a próxima."]
+      encerra: desistiu
