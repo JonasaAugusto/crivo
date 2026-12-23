@@ -64,8 +64,7 @@ Exemplos:
 - Ele pergunta se pode fechar e você responde que sim: "continua", porque falta ele confirmar.
 - Ele avisa que fechou e você agradece: "satisfeito".
 - Você pede para cancelar: "continua", porque falta ele responder.
-- Ele avisa que cancelou e você se despede: "desistiu".
-Se a última fala dele é uma pergunta, "satisfeito" está errado: responda e use "continua"."""
+- Ele avisa que cancelou e você se despede: "desistiu"."""
 _FATO = "- $nome: $valor"
 _FATO_COM_REGRA = "- $nome: $valor (só conte depois que o atendente falar em: $trechos)"
 _SEM_FATOS = "- Nada além do que está acima."
