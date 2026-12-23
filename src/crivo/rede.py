@@ -1,13 +1,32 @@
-"""Único caminho de saída HTTP do Crivo: só destinos permitidos."""
+"""Único caminho de saída HTTP do Crivo: só destinos permitidos, com prazo total e corte.
 
+O tempo limite das bibliotecas HTTP vale por bloco recebido, e um servidor que envia um byte por
+vez prenderia a thread. Aqui, cada espera dura no máximo uma fatia, e entre elas são conferidos o
+prazo do pedido inteiro e o corte.
+"""
+
+import errno
+import functools
 import ipaddress
+import json
+import queue
 import re
+import selectors
+import socket
+import ssl
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Self
+from typing import Any, Self
 from urllib.parse import urlsplit
+
+import httpcore
+from pydantic import SecretStr
 
 from crivo.config import ErroConfiguracao
 
+FATIA = 0.2  # segundos
 EnderecoIP = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 PORTAS = {"http": 80, "https": 443}
@@ -27,6 +46,15 @@ class ErroRede(Exception):
 
 class DestinoRecusado(ErroRede):
     """O pedido não pode sair; tentar de novo não muda nada."""
+
+
+class Cortado(ErroRede):
+    """O pedido foi interrompido por quem o fez."""
+
+
+@dataclass(frozen=True)
+class Limites:
+    prazo: float  # segundos, do DNS ao último byte
 
 
 @dataclass(frozen=True)
@@ -129,3 +157,269 @@ def ip_proibido(ip: EnderecoIP) -> bool:
     ip = getattr(ip, "ipv4_mapped", None) or ip
     reservado = ip.version == 4 and ip.is_reserved
     return ip.is_link_local or ip.is_multicast or ip.is_unspecified or reservado
+
+
+def enviar_json(
+    destino: Destino,
+    corpo: dict[str, Any],
+    *,
+    politica: Politica,
+    limites: Limites,
+    chave: SecretStr | None = None,
+    corte: threading.Event | None = None,
+) -> Any:
+    """Envia um POST e devolve o JSON da resposta. Não tenta de novo."""
+    controle = _Controle(limites.prazo, corte)
+    conteudo = json.dumps(corpo, allow_nan=False).encode()
+    destino = politica.conferir(str(destino), com_chave=chave is not None)
+    try:
+        return _ler_json(_trocar(destino, conteudo, chave, controle), destino)
+    except ErroRede as erro:
+        falha = erro
+    except httpcore.ReadError:
+        falha = ErroRede(f"a conexão com {destino.servidor} caiu.", passageiro=True)
+    except httpcore.RemoteProtocolError:
+        falha = (
+            ErroRede(f"{destino.servidor} fechou a conexão antes do fim.", passageiro=True)
+            if controle.fechada
+            else ErroRede(f"{destino.servidor} não respondeu em HTTP válido.")
+        )
+    except Exception:
+        falha = ErroRede(f"o pedido a {destino.servidor} falhou de forma inesperada.")
+    raise _limpar(falha)
+
+
+def conferir_ligacao(destino: Destino, *, politica: Politica, prazo: float = 5) -> None:
+    """Só abre e fecha a conexão, para avisar cedo que o servidor está desligado."""
+    destino = politica.conferir(str(destino))
+    try:
+        _Rede(destino, _Controle(prazo, None)).connect_tcp(destino.host, destino.porta).close()
+        return
+    except ErroRede as erro:
+        falha = erro
+    raise _limpar(falha)
+
+
+def _limpar(erro: ErroRede) -> ErroRede:
+    """Solta os erros e as funções de origem, que guardam o corpo e o cabeçalho com a chave.
+
+    Deve ser usado fora do `except`; dentro dele, o Python ligaria os erros de novo.
+    """
+    erro.__cause__ = erro.__context__ = None
+    return erro.with_traceback(None)
+
+
+def _trocar(
+    destino: Destino, conteudo: bytes, chave: SecretStr | None, controle: "_Controle"
+) -> bytes:
+    cabecalhos = {
+        "Host": destino.servidor,
+        "User-Agent": "crivo",
+        "Accept": "application/json",
+        "Accept-Encoding": "identity",
+        "Content-Type": "application/json",
+        "Connection": "close",
+    }
+    if chave is not None:
+        cabecalhos["Authorization"] = f"Bearer {chave.get_secret_value()}"
+    url = httpcore.URL(
+        scheme=destino.esquema, host=destino.host, port=destino.porta, target=destino.caminho or "/"
+    )
+    contexto = _contexto_tls() if destino.esquema == "https" else None
+    with (
+        httpcore.ConnectionPool(
+            ssl_context=contexto, network_backend=_Rede(destino, controle)
+        ) as conexoes,
+        conexoes.stream("POST", url, headers=cabecalhos, content=conteudo) as resposta,
+    ):
+        _conferir_resposta(resposta, destino)
+        return b"".join(resposta.iter_stream())
+
+
+def _conferir_resposta(resposta: httpcore.Response, destino: Destino) -> None:
+    """Recusa pelo cabeçalho, sem ler o corpo."""
+    codigo = resposta.status
+    if not 200 <= codigo < 300:
+        dica = " Confira a chave." if codigo in (401, 403) else ""
+        raise ErroRede(
+            f"{destino.servidor} respondeu com o código {codigo}.{dica}",
+            passageiro=codigo in (408, 429) or codigo >= 500,
+        )
+
+
+def _ler_json(dados: bytes, destino: Destino) -> Any:
+    try:
+        return json.loads(dados.decode(), parse_constant=_recusar, parse_float=_finito)
+    except (ValueError, RecursionError):
+        raise ErroRede(f"a resposta de {destino.servidor} não é um JSON válido.") from None
+
+
+def _recusar(constante: str) -> None:
+    raise ValueError(constante)
+
+
+def _finito(texto: str) -> float:
+    """1e999 é JSON válido, mas viraria infinito."""
+    numero = float(texto)
+    return _recusar(texto) if numero in (float("inf"), float("-inf")) else numero
+
+
+@functools.cache
+def _contexto_tls() -> ssl.SSLContext:
+    return httpcore.default_ssl_context()
+
+
+class _Controle:
+    """Prazo e corte de um pedido inteiro."""
+
+    def __init__(self, prazo: float, corte: threading.Event | None) -> None:
+        self._prazo = prazo
+        self._fim = time.monotonic() + prazo
+        self._corte = corte
+        self.fechada = False  # o servidor encerrou a conexão
+
+    def fatia(self) -> float:
+        """Quanto a próxima espera pode durar."""
+        if self._corte is not None and self._corte.is_set():
+            raise Cortado("o pedido foi interrompido.")
+        restante = self._fim - time.monotonic()
+        if restante <= 0:
+            raise ErroRede(
+                f"o servidor não terminou de responder em {self._prazo:g} s.", passageiro=True
+            )
+        return min(FATIA, restante)
+
+
+class _Rede(httpcore.NetworkBackend):
+    """Resolve o nome uma vez, confere os IPs e conecta a um deles, sem nova consulta."""
+
+    def __init__(self, destino: Destino, controle: _Controle) -> None:
+        self._destino = destino
+        self._controle = controle
+
+    def connect_tcp(self, host: str, port: int, *_: Any, **__: Any) -> httpcore.NetworkStream:
+        # No Windows, uma recusa em ::1 leva 2 s, e quase todo servidor local usa 127.0.0.1.
+        for ip in sorted(self._resolver(host, port), key=lambda ip: ip.version):
+            try:
+                return _Fluxo(_conectar(ip, port, self._controle), self._controle)
+            except OSError:
+                continue
+        raise ErroRede(
+            f"não foi possível conectar a {self._destino.servidor}. Confira se ele está ligado.",
+            passageiro=True,
+        )
+
+    def _resolver(self, host: str, porta: int) -> list[EnderecoIP]:
+        try:
+            return [ipaddress.ip_address(host)]  # já conferido pela política
+        except ValueError:
+            pass
+        # O DNS do sistema não aceita prazo: ele roda à parte e pode ser abandonado.
+        respostas: queue.SimpleQueue[list[EnderecoIP]] = queue.SimpleQueue()
+        threading.Thread(
+            target=lambda: respostas.put(_consultar_dns(host, porta)), daemon=True
+        ).start()
+        while True:
+            try:
+                ips = respostas.get(timeout=self._controle.fatia())
+                break
+            except queue.Empty:
+                continue
+        if not ips:
+            raise ErroRede(f"o nome {host} não foi encontrado.", passageiro=True)
+        if host in LOCAIS and not all(ip.is_loopback for ip in ips):
+            raise DestinoRecusado(f"{host} aponta para fora da própria máquina.")
+        if any(ip_proibido(ip) for ip in ips):
+            raise DestinoRecusado(f"{host} aponta para um endereço que nunca é permitido.")
+        return ips
+
+
+def _consultar_dns(host: str, porta: int) -> list[EnderecoIP]:
+    try:
+        achados = socket.getaddrinfo(host, porta, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return []
+    return [ipaddress.ip_address(endereco[0]) for *_, endereco in achados]
+
+
+def _conectar(ip: EnderecoIP, porta: int, controle: _Controle) -> socket.socket:
+    controle.fatia()  # com prazo vencido ou corte acionado, nem começa
+    familia = socket.AF_INET if ip.version == 4 else socket.AF_INET6
+    sock = socket.socket(familia, socket.SOCK_STREAM)
+    try:
+        sock.setblocking(False)
+        codigo = sock.connect_ex((str(ip), porta))
+        if codigo in (0, errno.EINPROGRESS, errno.EWOULDBLOCK):
+            with selectors.DefaultSelector() as seletor:
+                seletor.register(sock, selectors.EVENT_WRITE)
+                while not seletor.select(controle.fatia()):
+                    pass
+            codigo = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        if codigo:
+            raise OSError(codigo, "conexão recusada")
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+class _Fluxo(httpcore.NetworkStream):
+    def __init__(self, sock: socket.socket, controle: _Controle) -> None:
+        self._sock = sock
+        self._controle = controle
+
+    def _em_fatias[T](self, operacao: Callable[[], T]) -> T:
+        while True:
+            self._sock.settimeout(self._controle.fatia())
+            try:
+                return operacao()
+            except TimeoutError:
+                continue
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        try:
+            dados = self._em_fatias(lambda: self._sock.recv(max_bytes))
+        except OSError:
+            raise httpcore.ReadError from None
+        self._controle.fechada = not dados
+        return dados
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        try:
+            while buffer:
+                enviados = self._em_fatias(functools.partial(self._sock.send, buffer))
+                buffer = buffer[enviados:]
+        except OSError:
+            # O httpcore ainda tenta ler: o servidor pode ter respondido antes de fechar.
+            raise httpcore.WriteError from None
+
+    def close(self) -> None:
+        self._sock.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        try:
+            self._sock = ssl_context.wrap_socket(
+                self._sock, server_hostname=server_hostname, do_handshake_on_connect=False
+            )
+            self._em_fatias(self._sock.do_handshake)
+        except ssl.SSLCertVerificationError:
+            self.close()
+            raise ErroRede(f"o certificado de {server_hostname} não é válido.") from None
+        except OSError as erro:
+            self.close()
+            caiu = not isinstance(erro, ssl.SSLError) or isinstance(erro, ssl.SSLEOFError)
+            raise ErroRede(
+                f"não foi possível abrir a conexão criptografada com {server_hostname}. "
+                "Confira se o servidor usa https.",
+                passageiro=caiu,
+            ) from None
+        except ErroRede:
+            self.close()
+            raise
+        return self

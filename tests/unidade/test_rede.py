@@ -1,11 +1,35 @@
 import socket
+import threading
+import time
 
 import pytest
 
 from crivo.config import ErroConfiguracao
-from crivo.rede import Destino, DestinoRecusado, Politica
+from crivo.rede import (
+    Cortado,
+    Destino,
+    DestinoRecusado,
+    ErroRede,
+    Limites,
+    Politica,
+    conferir_ligacao,
+    enviar_json,
+)
 
 LOCAL = Politica()
+CABECALHO = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"
+
+
+def enviar(url, *, politica=LOCAL, prazo=5, corpo=None, **opcoes):
+    destino = politica.conferir(url)
+    return enviar_json(destino, corpo or {}, politica=politica, limites=Limites(prazo), **opcoes)
+
+
+def falhar(url, **opcoes) -> ErroRede:
+    with pytest.raises(ErroRede) as erro:
+        enviar(url, **opcoes)
+    assert erro.value.__cause__ is erro.value.__context__ is None
+    return erro.value
 
 
 @pytest.fixture
@@ -136,3 +160,247 @@ class TestPolitica:
         assert politica.conferir("https://exemplo.com", com_chave=True)
         with pytest.raises(DestinoRecusado, match="https"):
             politica.conferir("http://exemplo.com", com_chave=True)
+
+
+def test_pedido_e_resposta(servidor_http, monkeypatch):
+    for nome in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(nome, "http://127.0.0.1:1")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+
+    def atender(conexao):
+        conexao.ler_pedido()
+        conexao.responder({"olá": [1, 2.5, None]})
+
+    servidor = servidor_http(atender)
+    assert enviar(f"{servidor.url}/v1/x", corpo={"fala": "pão"}) == {"olá": [1, 2.5, None]}
+    (pedido,) = servidor.pedidos
+    assert (pedido.metodo, pedido.caminho, pedido.json) == ("POST", "/v1/x", {"fala": "pão"})
+    assert pedido.cabecalhos == {
+        "host": f"127.0.0.1:{servidor.porta}",
+        "user-agent": "crivo",
+        "accept": "application/json",
+        "accept-encoding": "identity",
+        "content-type": "application/json",
+        "connection": "close",
+        "content-length": str(len(pedido.corpo)),
+    }
+
+
+def test_url_sem_caminho_usa_a_raiz(servidor_http):
+    servidor = servidor_http(lambda c: (c.ler_pedido(), c.responder(1)))
+    assert enviar(servidor.url) == 1
+    assert servidor.pedidos[0].caminho == "/"
+
+
+def mudo(conexao):
+    conexao.esperar_fim()
+
+
+def cabecalho_aos_poucos(conexao):
+    conexao.pingar(b"HTTP/1.1 200 OK\r\nX-Longo: " + b"a" * 1000)
+
+
+def corpo_aos_poucos(conexao):
+    conexao.ler_pedido()
+    conexao.enviar(CABECALHO)
+    conexao.pingar(b" " * 1000)
+
+
+LENTOS = [mudo, cabecalho_aos_poucos, corpo_aos_poucos]
+
+
+@pytest.mark.parametrize(
+    ("lento", "esquema"),
+    [
+        (mudo, "http"),
+        (mudo, "https"),  # preso na abertura da conexão criptografada
+        (cabecalho_aos_poucos, "http"),
+        (corpo_aos_poucos, "http"),
+    ],
+)
+def test_prazo_vale_para_o_pedido_inteiro(servidor_http, lento, esquema):
+    url = servidor_http(lento).url.replace("http:", f"{esquema}:")
+    inicio = time.monotonic()
+    erro = falhar(url, prazo=1)
+    assert 1 <= time.monotonic() - inicio < 1.5
+    assert erro.passageiro and "em 1 s" in str(erro)
+
+
+@pytest.mark.parametrize("lento", LENTOS)
+def test_corte_interrompe_em_menos_de_1_s(servidor_http, lento):
+    servidor = servidor_http(lento)
+    corte = threading.Event()
+    cortado_em = []
+    relogio = threading.Timer(0.5, lambda: (cortado_em.append(time.monotonic()), corte.set()))
+    relogio.start()
+    with pytest.raises(Cortado):
+        enviar(servidor.url, prazo=20, corte=corte)
+    assert time.monotonic() - cortado_em[0] < 1
+
+
+def test_corte_ja_acionado_nao_abre_conexao(servidor_http):
+    servidor = servidor_http(mudo)
+    corte = threading.Event()
+    corte.set()
+    with pytest.raises(Cortado):
+        enviar(servidor.url, corte=corte)
+    time.sleep(0.1)
+    assert servidor.conexoes == 0
+
+
+def test_servidor_que_nao_le_o_pedido_tambem_respeita_o_prazo(servidor_http):
+    inicio = time.monotonic()
+    falhar(servidor_http(mudo).url, prazo=1, corpo={"x": "a" * 50_000_000})
+    assert time.monotonic() - inicio < 2.5  # inclui montar os 50 MB
+
+
+@pytest.mark.parametrize(
+    ("status", "passageiro"),
+    [(400, False), (401, False), (404, False), (408, True), (429, True), (500, True), (503, True)],
+)
+def test_codigos_de_erro(servidor_http, status, passageiro):
+    servidor = servidor_http(lambda c: (c.ler_pedido(), c.responder("corpo", status=status)))
+    erro = falhar(servidor.url)
+    assert erro.passageiro is passageiro
+    assert str(status) in str(erro) and "corpo" not in str(erro)
+
+
+@pytest.mark.parametrize(
+    "corpo",
+    [
+        b"",
+        b"segredo",
+        b'{"segredo": NaN}',
+        b"[-Infinity]",
+        b"[1e999]",
+        b"[" * 100_000,
+        b"9" * 5000,
+        b'"\xff"',
+    ],
+)
+def test_json_invalido(servidor_http, corpo):
+    servidor = servidor_http(lambda c: (c.ler_pedido(), c.responder(corpo)))
+    erro = falhar(servidor.url)
+    assert not erro.passageiro
+    assert "JSON válido" in str(erro) and "segredo" not in str(erro)
+
+
+@pytest.mark.parametrize(
+    ("resposta", "passageiro"),
+    [(b"", True), (CABECALHO + b"{", True), (b"HTTP/1.1 200 OK\r\n", True), (b"oi\r\n\r\n", False)],
+)
+def test_conexao_encerrada_antes_do_fim(servidor_http, resposta, passageiro):
+    servidor = servidor_http(lambda c: (c.ler_pedido(), c.enviar(resposta)))
+    assert falhar(servidor.url).passageiro is passageiro
+
+
+@pytest.fixture
+def porta_fechada():
+    # Reservada e sem escuta: ninguém mais a usa durante o teste.
+    with socket.socket() as reserva:
+        reserva.bind(("127.0.0.1", 0))
+        yield reserva.getsockname()[1]
+
+
+def test_conexao_recusada(porta_fechada):
+    url = f"http://127.0.0.1:{porta_fechada}"
+    assert falhar(url).passageiro
+    with pytest.raises(ErroRede, match="Confira se ele está ligado") as erro:
+        conferir_ligacao(LOCAL.conferir(url), politica=LOCAL)
+    assert erro.value.passageiro
+
+
+def test_conferir_ligacao_nao_envia_nada(servidor_http):
+    recebido = []
+    servidor = servidor_http(lambda c: recebido.append(c._sock.recv(1)))
+    conferir_ligacao(LOCAL.conferir(servidor.url), politica=LOCAL)
+    servidor.encerrar()
+    assert recebido == [b""]
+
+
+@pytest.mark.usefixtures("sem_rede")
+def test_destino_montado_a_mao_tambem_passa_pela_politica():
+    destino = Destino("http", "exemplo.com", 80, "/")
+    with pytest.raises(DestinoRecusado):
+        enviar_json(destino, {}, politica=LOCAL, limites=Limites(1))
+    with pytest.raises(DestinoRecusado):
+        conferir_ligacao(destino, politica=LOCAL)
+
+
+class TestDNS:
+    @pytest.fixture
+    def dns(self, monkeypatch):
+        """Troca o DNS por respostas em sequência; a última se repete."""
+        consultas = []
+
+        def _usar(*respostas):
+            def _responder(host, porta, *_, **__):
+                consultas.append(host)
+                ips = respostas[min(len(consultas), len(respostas)) - 1]
+                return [(0, 0, 0, "", (ip, porta)) for ip in ips]
+
+            monkeypatch.setattr(socket, "getaddrinfo", _responder)
+            return consultas
+
+        return _usar
+
+    def test_nome_e_resolvido_uma_vez_e_o_ip_conferido_e_o_usado(self, servidor_http, dns):
+        servidor = servidor_http(lambda c: (c.ler_pedido(), c.responder("certo")))
+        politica = Politica.de_texto(f"bot.exemplo.com:{servidor.porta}")
+        consultas = dns(["127.0.0.1"], ["169.254.169.254"])
+        url = f"http://bot.exemplo.com:{servidor.porta}"
+        assert enviar(url, politica=politica) == "certo"
+        assert consultas == ["bot.exemplo.com"]
+        assert servidor.pedidos[0].cabecalhos["host"] == f"bot.exemplo.com:{servidor.porta}"
+        # No pedido seguinte, a troca de DNS é percebida.
+        assert isinstance(falhar(url, politica=politica), DestinoRecusado)
+        assert servidor.conexoes == 1
+
+    @pytest.mark.parametrize("ips", [["10.0.0.1"], ["127.0.0.1", "93.184.216.34"], ["2001:db8::1"]])
+    def test_localhost_que_aponta_para_fora_e_recusado(self, dns, monkeypatch, ips):
+        dns(ips)
+        monkeypatch.setattr(socket, "socket", lambda *_: pytest.fail("abriu conexão"))
+        erro = falhar("http://localhost")
+        assert isinstance(erro, DestinoRecusado) and "fora da própria máquina" in str(erro)
+
+    @pytest.mark.parametrize(
+        "ip",
+        [
+            "169.254.169.254",
+            "0.0.0.0",  # noqa: S104
+            "224.0.0.1",
+            "255.255.255.255",
+            "fe80::1%3",
+            "::",
+            "ff02::1",
+            "::ffff:169.254.169.254",
+        ],
+    )
+    def test_enderecos_nunca_permitidos(self, dns, monkeypatch, ip):
+        dns(["93.184.216.34", ip])
+        monkeypatch.setattr(socket, "socket", lambda *_: pytest.fail("abriu conexão"))
+        erro = falhar("http://exemplo.com", politica=Politica.de_texto("exemplo.com:80"))
+        assert isinstance(erro, DestinoRecusado) and not erro.passageiro
+
+    def test_localhost_tenta_ipv4_primeiro(self, servidor_http, dns):
+        dns(["::1", "127.0.0.1"])
+        servidor = servidor_http(lambda c: (c.ler_pedido(), c.responder("ipv4")))
+        inicio = time.monotonic()
+        assert enviar(f"http://localhost:{servidor.porta}") == "ipv4"
+        assert time.monotonic() - inicio < 1
+
+    def test_dns_preso_respeita_o_prazo(self, monkeypatch):
+        solto = threading.Event()
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *_, **__: solto.wait(20) or [])
+        inicio = time.monotonic()
+        assert falhar("http://localhost", prazo=0.5).passageiro
+        assert time.monotonic() - inicio < 1
+        solto.set()
+
+    def test_nome_inexistente(self, monkeypatch):
+        def _falhar(*_, **__):
+            raise socket.gaierror(11001, "getaddrinfo failed")
+
+        monkeypatch.setattr(socket, "getaddrinfo", _falhar)
+        erro = falhar("http://localhost")
+        assert erro.passageiro and "não foi encontrado" in str(erro)
