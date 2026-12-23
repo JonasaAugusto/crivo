@@ -7,8 +7,16 @@ import pytest
 
 from crivo.adaptadores import AgenteFuncao, ErroConfiguracaoAgente, carregar_agente
 from crivo.cenarios import Cenario
-from crivo.contratos import ChamadaFerramenta, PararConversa, RespostaAgente, Uso
+from crivo.contratos import (
+    ChamadaFerramenta,
+    FalaCliente,
+    FalaInvalida,
+    PararConversa,
+    RespostaAgente,
+    Uso,
+)
 from crivo.conversa import conversar, derivar_semente
+from crivo.usuario_llm import ConversaNaoCabe
 from crivo.usuario_simulado import ErroSemRoteiro, UsuarioRoteirizado
 
 
@@ -373,3 +381,109 @@ def test_fala_sem_saida_tambem_informa_uso_zero():
     medidor = MedidorFalso()
     assert rodar(montar(), lambda m, c: "nada", medidor=medidor).encerramento == "sem_saida"
     assert medidor.chamadas[-1] == ("simulador", 2, Uso("roteiro", 0, 0))
+
+
+# Falhas do cliente simulado
+
+
+class ClienteProgramado:
+    """Diz as falas em ordem; um erro na lista é lançado."""
+
+    def __init__(self, *itens):
+        self.itens = list(itens)
+        self.historicos = []
+
+    def falar(self, historico):
+        self.historicos.append(historico)
+        item = self.itens.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class AgenteProgramado:
+    """Conta os encerramentos e devolve o estado pedido, ou lança o erro dado."""
+
+    def __init__(self, estado=None, resposta=None):
+        self.encerramentos = 0
+        self._estado = estado
+        self._resposta = resposta or RespostaAgente("siga")
+
+    def abrir(self, conversa_id, semente):
+        return self
+
+    def responder(self, mensagem, historico):
+        return self._resposta
+
+    def encerrar(self):
+        self.encerramentos += 1
+        if isinstance(self._estado, Exception):
+            raise self._estado
+        return self._estado
+
+
+class MedidorContador:
+    def __init__(self):
+        self.papeis = []
+
+    def medir(self, papel, turno, chamada):
+        self.papeis.append((papel, turno))
+        return chamada()
+
+
+OI = FalaCliente("oi", "continua")
+FIM = FalaCliente("valeu", "satisfeito")
+INVALIDA = FalaInvalida("a fala está vazia")
+
+
+def rodar_programado(*itens, agente=None, **opcoes):
+    """Devolve o resultado, o cliente e os papéis medidos."""
+    cliente, medidor = ClienteProgramado(*itens), MedidorContador()
+    resultado = conversar(
+        montar(),
+        agente or AgenteProgramado(),
+        cliente,
+        conversa_id="c",
+        semente=1,
+        medidor=medidor,
+        **opcoes,
+    )
+    return resultado, cliente, medidor.papeis
+
+
+def test_fala_valida_na_terceira_tentativa_segue_a_conversa():
+    resultado, cliente, medidas = rodar_programado(INVALIDA, INVALIDA, OI, INVALIDA, FIM)
+    assert resultado.encerramento == "satisfeito"
+    assert resultado.erro is None
+    assert falas(resultado) == [("cliente", "oi"), ("agente", "siga"), ("cliente", "valeu")]
+    assert medidas == [("simulador", 1)] * 3 + [("agente", 1)] + [("simulador", 2)] * 2
+    assert cliente.historicos[:3] == [(), (), ()]
+
+
+def test_tres_falas_invalidas_sao_erro_do_simulador():
+    agente = AgenteProgramado({"itens": 1})
+    resultado, cliente, medidas = rodar_programado(OI, *[INVALIDA] * 3, FIM, agente=agente)
+    assert resultado.encerramento == "erro_simulador"
+    assert resultado.erro == "a fala está vazia"
+    assert falas(resultado) == [("cliente", "oi"), ("agente", "siga")]
+    assert resultado.estado_final == {"itens": 1}
+    assert agente.encerramentos == 1
+    assert medidas.count(("simulador", 2)) == 3
+    assert cliente.itens == [FIM]
+
+
+def test_conversa_que_nao_cabe_nao_e_tentada_de_novo():
+    resultado, _, medidas = rodar_programado(ConversaNaoCabe("não cabe"), FIM)
+    assert (resultado.encerramento, resultado.erro) == ("erro_simulador", "não cabe")
+    assert medidas == [("simulador", 1)]
+
+
+def test_agente_que_falha_ao_encerrar_nao_leva_a_culpa_do_simulador():
+    agente = AgenteProgramado(ValueError("depois"))
+    resultado, *_ = rodar_programado(*[INVALIDA] * 3, agente=agente)
+    assert (resultado.encerramento, resultado.erro) == ("erro_simulador", "a fala está vazia")
+
+
+def test_erro_inesperado_do_cliente_se_propaga_na_primeira_vez():
+    with pytest.raises(ZeroDivisionError):
+        rodar_programado(ZeroDivisionError(), FIM)

@@ -3,6 +3,7 @@
 import hashlib
 from collections.abc import Callable
 from functools import partial
+from itertools import count
 from typing import TYPE_CHECKING, Any
 
 from crivo.adaptadores import descrever_erro
@@ -11,6 +12,8 @@ from crivo.contratos import (
     AgenteTestado,
     ComUso,
     Encerramento,
+    FalaCliente,
+    FalaInvalida,
     Medidor,
     PararConversa,
     ResultadoConversa,
@@ -18,9 +21,12 @@ from crivo.contratos import (
     Turno,
     UsuarioSimulado,
 )
+from crivo.usuario_llm import ConversaNaoCabe
 
 if TYPE_CHECKING:
     from crivo.banco.modelos import PapelChamada
+
+TENTATIVAS = 3  # por fala do cliente simulado
 
 
 def derivar_semente(semente: int, cenario_id: str) -> int:
@@ -41,13 +47,24 @@ def conversar(
     """Conversa até o cliente encerrar, o agente falhar ou acabar o limite de respostas.
 
     `semente` é a já derivada, a mesma entregue ao cliente simulado. Erros do agente viram
-    `erro_agente`; erros do cliente simulado são do Crivo e se propagam,
-    assim como PararConversa, com que o medidor avisa que a conversa não pode continuar. Nos dois
-    casos a sessão do agente não é encerrada.
+    `erro_agente`; uma fala que continua inválida depois das tentativas vira `erro_simulador`.
+    Outros erros do cliente simulado são do Crivo e se propagam, assim como PararConversa, que
+    avisa que a conversa não pode continuar. Nos dois casos a sessão do agente não é encerrada.
     """
 
     def medir[T: ComUso](papel: "PapelChamada", turno: int, chamada: Callable[[], T]) -> T:
         return chamada() if medidor is None else medidor.medir(papel, turno, chamada)
+
+    def ouvir_cliente(turno: int, historico: tuple[Turno, ...]) -> FalaCliente:
+        for tentativa in count(1):
+            try:
+                # Cada tentativa é medida à parte, com reserva e registro próprios.
+                return medir("simulador", turno, partial(usuario.falar, historico))
+            except ConversaNaoCabe:
+                raise
+            except FalaInvalida:
+                if tentativa == TENTATIVAS:
+                    raise
 
     turnos: list[Turno] = []
     encerramento: Encerramento = "limite_turnos"
@@ -63,7 +80,11 @@ def conversar(
     if sessao is not None:
         for turno in range(1, cenario.limite_turnos + 1):
             historico = tuple(turnos)
-            fala = medir("simulador", turno, partial(usuario.falar, historico))
+            try:
+                fala = ouvir_cliente(turno, historico)
+            except FalaInvalida as falha:
+                encerramento, erro = "erro_simulador", str(falha)
+                break
             turnos.append(Turno("cliente", fala.texto))
             if fala.estado != "continua":
                 encerramento = fala.estado
@@ -84,7 +105,8 @@ def conversar(
             raise
         except Exception as falha:
             # O primeiro erro é o que explica a conversa.
-            encerramento, erro = "erro_agente", erro or descrever_erro(falha)
+            if encerramento != "erro_simulador":
+                encerramento, erro = "erro_agente", erro or descrever_erro(falha)
 
     return ResultadoConversa(
         cenario_id=cenario.id,
