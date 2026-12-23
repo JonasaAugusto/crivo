@@ -1,11 +1,24 @@
 import http.client
 import json
 import threading
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from crivo.adaptadores import AgenteFuncao
+from crivo.agentes_remotos import criar_agente_remoto
+from crivo.avaliadores import avaliar
+from crivo.cenarios import carregar_conjunto
+from crivo.config_remota import carregar_agente_remoto
+from crivo.conversa import conversar, derivar_semente
 from crivo.demo import servidor as modulo
 from crivo.demo.servidor import LIMITE_CORPO, criar_servidor
+from crivo.rede import Politica
+from crivo.usuario_simulado import UsuarioRoteirizado
+
+RAIZ = Path(__file__).parents[2]
+CENARIOS = carregar_conjunto(RAIZ / "cenarios" / "lanchonete")
 
 
 @pytest.fixture(scope="module")
@@ -174,3 +187,25 @@ def test_openai_refaz_o_atendimento_a_cada_pedido(porta):
         assert "x-bacon" in str(corpo["crivo"]["chamadas"])
         assert corpo["model"] == "lanchonete-ficticia"
         assert "usage" not in corpo
+
+
+@pytest.mark.parametrize("base", [1, 42])
+@pytest.mark.parametrize("cenario", CENARIOS, ids=lambda cenario: cenario.id)
+def test_os_tres_caminhos_dao_o_mesmo_resultado(porta, cenario, base):
+    """Compara textos, chamadas, estado final, encerramento e vereditos por inteiro."""
+    semente = derivar_semente(base, cenario.id)
+
+    def rodar(agente):
+        usuario = UsuarioRoteirizado(cenario, semente)
+        nome = f"{cenario.id}:{base}"
+        resultado = conversar(cenario, agente, usuario, conversa_id=nome, semente=semente)
+        return resultado, avaliar(cenario, resultado)
+
+    esperado = rodar(AgenteFuncao(modulo.responder))
+    assert {veredito.resultado for veredito in esperado[1]} == {"passou"}
+    for arquivo in ("lanchonete-http.yaml", "lanchonete-openai.yaml"):
+        config = carregar_agente_remoto(RAIZ / "exemplos" / arquivo)
+        config = replace(config, url=config.url.replace(":8010", f":{porta}"))
+        agente = criar_agente_remoto(config, politica=Politica(), tempo_turno=10)
+        agente.iniciar()
+        assert rodar(agente) == esperado, arquivo
