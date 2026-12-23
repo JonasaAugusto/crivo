@@ -310,6 +310,7 @@ def test_o_que_nao_e_cartao():
         "(##) 90000-0001",
         "(##)90000-0001",
         "(##) 9 0000-0001",
+        "+55(##)9 0000-0001",
         "( ## ) 90000-0001",
         "## 90000-0001",
         "## 90000 0001",
@@ -361,6 +362,7 @@ def test_telefone_em_enderecos_da_internet():
         "0800 000 0001",
         "+1 (212) 555-0100",
         "0,11900000001",
+        "preços em centavos: 969 5082 3172",
         "x-salada 22\n2200\n2600",
         "1190000000100",
         "1766500000",  # horário em segundos
@@ -542,3 +544,26 @@ def test_texto_de_1_mib_termina_rapido_e_mascarar_de_novo_nao_muda(pedaco):
     mascarado = mascarar_texto(texto)
     assert time.perf_counter() - inicio < 2
     assert mascarar_texto(mascarado) == mascarado
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Total: R$ 1.234,56, entrega R$ 5,00 e troco para R$ 100,00",
+        "R$ 12.345.678,90",
+        "x-salada R$ 22,00\nx-bacon R$ 26,00\nbatata R$ 15,00",
+        "Rua dos Ipês Fictícios, 10 - CEP 00000-000",
+        "Rua do Farol de Mentira, 1188 - 01000-000",
+        "Avenida Inventada 11 CEP 22000000",
+        "pedido 48213, código A7X9",
+        "Pedido nº PED-2026-000123 confirmado às 19:45 de 23/12/2026",
+        "2026-12-23T19:45:10.123456",
+        "2 x-salada, 1 x-bacon, 10 batatas, 12 refrigerantes de 350 ml",
+        "10 20 30 40 50 60 70 80",
+        "de segunda a sexta, das 11 às 23h; sábado 12-22",
+        "versão 1.0.0.12, porta 127.0.0.1:55432",
+        "código de barras 7890000000017",
+    ],
+)
+def test_texto_comum_de_lanchonete_nao_muda(texto):
+    assert mascarar_texto(texto) == texto
