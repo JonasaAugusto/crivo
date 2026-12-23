@@ -9,6 +9,7 @@ import errno
 import functools
 import ipaddress
 import json
+import logging
 import queue
 import re
 import selectors
@@ -24,9 +25,10 @@ from urllib.parse import urlsplit
 import httpcore
 from pydantic import SecretStr
 
-from crivo.config import ErroConfiguracao
+from crivo.config import ErroConfiguracao, chave_valida
 
 FATIA = 0.2  # segundos
+MARCA_CHAVE = "[CHAVE]"
 EnderecoIP = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 PORTAS = {"http": 80, "https": 443}
@@ -34,6 +36,10 @@ LOCAIS = {"localhost", "127.0.0.1", "::1"}
 _NOME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 _NUMERO = re.compile(r"[0-9]+|0x[0-9a-f]*")
 _AJUDA = "Só a própria máquina e os servidores em CRIVO_HOSTS_PERMITIDOS podem ser acessados."
+
+# Em DEBUG, o httpcore registra os cabeçalhos recebidos, e o servidor pode repetir a chave neles.
+for _nome in ("httpcore.connection", "httpcore.http11"):
+    logging.getLogger(_nome).addFilter(lambda _: False)
 
 
 class ErroRede(Exception):
@@ -173,8 +179,13 @@ def enviar_json(
     controle = _Controle(limites.prazo, corte)
     conteudo = json.dumps(corpo, allow_nan=False).encode()
     destino = politica.conferir(str(destino), com_chave=chave is not None)
+    if chave is not None and not chave_valida(chave.get_secret_value()):
+        raise DestinoRecusado("a chave tem caractere que não cabe no cabeçalho HTTP.")
     try:
-        return _ler_json(_trocar(destino, conteudo, chave, limites.resposta, controle), destino)
+        # Sem guardar a resposta em variável: o rastro do erro a alcançaria.
+        return _ler_json(
+            _trocar(destino, conteudo, chave, limites.resposta, controle), destino, chave
+        )
     except ErroRede as erro:
         falha = erro
     except httpcore.ReadError:
@@ -272,11 +283,26 @@ def _conferir_resposta(resposta: httpcore.Response, destino: Destino, maximo: in
         raise _grande_demais(destino, maximo)
 
 
-def _ler_json(dados: bytes, destino: Destino) -> Any:
+def _ler_json(dados: bytes, destino: Destino, chave: SecretStr | None) -> Any:
+    segredo = chave.get_secret_value() if chave is not None else None
+    if segredo:
+        dados = dados.replace(segredo.encode(), MARCA_CHAVE.encode())
     try:
-        return json.loads(dados.decode(), parse_constant=_recusar, parse_float=_finito)
+        valor = json.loads(dados.decode(), parse_constant=_recusar, parse_float=_finito)
+        # De novo depois da leitura: no JSON, a chave pode vir com escapes, como \u0073k-1.
+        return _mascarar(valor, segredo) if segredo else valor
     except (ValueError, RecursionError):
         raise ErroRede(f"a resposta de {destino.servidor} não é um JSON válido.") from None
+
+
+def _mascarar(valor: Any, segredo: str) -> Any:
+    if isinstance(valor, str):
+        return valor.replace(segredo, MARCA_CHAVE)
+    if isinstance(valor, list):
+        return [_mascarar(item, segredo) for item in valor]
+    if isinstance(valor, dict):
+        return {_mascarar(k, segredo): _mascarar(v, segredo) for k, v in valor.items()}
+    return valor
 
 
 def _recusar(constante: str) -> None:

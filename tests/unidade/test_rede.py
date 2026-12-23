@@ -1,9 +1,13 @@
 import gzip
+import json
+import logging
 import socket
 import threading
 import time
+import traceback
 
 import pytest
+from pydantic import SecretStr
 
 from crivo.config import ErroConfiguracao
 from crivo.rede import (
@@ -402,6 +406,66 @@ def test_destino_montado_a_mao_tambem_passa_pela_politica():
         conferir_ligacao(destino, politica=LOCAL)
 
 
+class TestChave:
+    SEGREDO = 'sk-"te\\ste/123'
+    CHAVE = SecretStr(SEGREDO)
+
+    @pytest.fixture(autouse=True)
+    def registros(self, caplog):
+        """Nada do que for registrado, em nenhum nível, pode ter a chave."""
+        for nome in ("", "httpcore.connection", "httpcore.http11"):
+            caplog.set_level(logging.DEBUG, logger=nome)
+        yield
+        assert "ste/123" not in caplog.text
+
+    def test_vai_no_cabecalho_e_volta_mascarada(self, servidor_http):
+        def atender(conexao):
+            recebida = conexao.ler_pedido().cabecalhos["authorization"]
+            escapada = "".join(f"\\u{ord(letra):04x}" for letra in self.SEGREDO)
+            comeco = json.dumps({"eco": [recebida, 1], recebida: True})[:-1]
+            conexao.responder(
+                f'{comeco}, "outra": "{escapada}"}}'.encode(), cabecalhos={"X-Eco": recebida}
+            )
+
+        servidor = servidor_http(atender)
+        assert enviar(servidor.url, chave=self.CHAVE) == {
+            "eco": ["Bearer [CHAVE]", 1],
+            "Bearer [CHAVE]": True,
+            "outra": "[CHAVE]",
+        }
+        assert servidor.pedidos[0].cabecalhos["authorization"] == f"Bearer {self.SEGREDO}"
+
+    @pytest.mark.parametrize(
+        "resposta",
+        [
+            "HTTP/1.1 401 {0}\r\nX-Eco: {0}\r\nContent-Length: 1\r\n\r\n{0}",
+            "HTTP/1.1 302 X\r\nLocation: http://127.0.0.1/{0}\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{0}",
+            "HTTP/1.1 200 OK\r\nContent-Encoding: {0}\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\n{0}",
+            "HTTP/1.1 200 OK\r\n{0} sem dois pontos\r\n\r\n",
+            "{0}\r\n\r\n",
+            "",
+        ],
+    )
+    def test_nenhum_erro_tem_a_chave_nem_o_corpo(self, servidor_http, resposta):
+        bruta = resposta.format(self.SEGREDO).encode()
+        servidor = servidor_http(lambda c: (c.ler_pedido(), c.enviar(bruta)))
+        erro = falhar(servidor.url, chave=self.CHAVE)
+        assert "ste/123" not in f"{erro!r} {''.join(traceback.format_exception(erro))}"
+        # Nem nas variáveis das funções que o erro ainda alcança dentro do Crivo.
+        quadros = [q for q, _ in traceback.walk_tb(erro.__traceback__)]
+        dentro = [q for q in quadros if q.f_globals["__name__"] == "crivo.rede"]
+        assert dentro
+        assert all("ste/123" not in repr(quadro.f_locals) for quadro in dentro)
+
+    @pytest.mark.usefixtures("sem_rede")
+    def test_chave_que_quebraria_o_cabecalho_nao_sai(self):
+        with pytest.raises(DestinoRecusado) as erro:
+            enviar("http://localhost", chave=SecretStr("sk-segredo\r\nX: 1"))
+        assert "segredo" not in str(erro.value)
+
+
 class TestDNS:
     @pytest.fixture
     def dns(self, monkeypatch):
@@ -466,7 +530,7 @@ class TestDNS:
 
     def test_dns_preso_respeita_o_prazo(self, monkeypatch):
         solto = threading.Event()
-        monkeypatch.setattr(socket, "getaddrinfo", lambda *_, **__: solto.wait(20) or [])
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *_, **__: [][: solto.wait(20)])
         inicio = time.monotonic()
         assert falhar("http://localhost", prazo=0.5).passageiro
         assert time.monotonic() - inicio < 1
