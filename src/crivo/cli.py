@@ -2,6 +2,7 @@
 
 import re
 import sys
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,12 +10,13 @@ from typing import Annotated
 
 import typer
 from alembic.util import CommandError
+from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
-from crivo.banco.resumo import resumir
+from crivo.banco.resumo import Resumo, resumir
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
@@ -91,15 +93,44 @@ def _ler_inteiro(minimo: int, maximo: int) -> Callable[[object], int]:
     return ler
 
 
-def _mostrar(conversa: ConversaConcluida) -> None:
+def _mostrar(conversa: ConversaConcluida, execucao: Resumo) -> None:
     resultado = conversa.resultado
-    _escrever(
-        f"{resultado.cenario_id} (versão {conversa.versao}), encerramento: {resultado.encerramento}"
-    )
+    partes = [f"{resultado.cenario_id} (versão {conversa.versao})"]
+    if execucao.repeticoes > 1:
+        partes.append(f"repetição {conversa.repeticao}")
+    partes.append(f"encerramento: {resultado.encerramento}")
+    _escrever(", ".join(partes))
     for veredito in conversa.vereditos:
         _escrever(f"  {_ROTULOS[veredito.resultado]} {veredito.criterio_id}")
         if veredito.resultado != "passou":
             _escrever(f"    {_limpar(veredito.evidencia)}")
+
+
+def _ler_resumo(motor: Engine, execucao_id: uuid.UUID) -> Resumo:
+    with Session(motor) as sessao:
+        resumo = resumir(sessao, execucao_id)
+    if resumo is None:
+        raise ErroExecucao(f"A execução {execucao_id} não existe neste banco.")
+    return resumo
+
+
+def _conduzir(motor: Engine, execucao: Resumo, concorrencia: int) -> None:
+    """Faz as conversas que faltam, mostra cada uma e termina com o resumo."""
+    final = continuar(
+        motor,
+        execucao.execucao_id,
+        concorrencia=concorrencia,
+        ao_concluir=lambda conversa: _mostrar(conversa, execucao),
+    )
+    _escrever()
+    _escrever(formatar_resumo(_ler_resumo(motor, execucao.execucao_id)))
+    _escrever()
+    _escrever(AVISO)
+    if final.estado != "concluida":
+        raise ErroExecucao(
+            f"A execução {final.execucao_id} ficou como {final.estado}. {final.motivo} "
+            f"Conversas já gravadas: {final.concluidas} de {final.total}."
+        )
 
 
 Caminho = Annotated[
@@ -183,17 +214,7 @@ def rodar(
         execucao_id = criar(motor, cenarios, config)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
         _escrever(f"Execução: {execucao_id}")
-        resumo = continuar(motor, execucao_id, concorrencia=concorrencia, ao_concluir=_mostrar)
-        _escrever()
-        with Session(motor) as sessao:
-            _escrever(formatar_resumo(resumir(sessao, execucao_id)))
-        _escrever()
-        _escrever(AVISO)
-        if resumo.estado != "concluida":
-            raise ErroExecucao(
-                f"A execução {resumo.execucao_id} ficou como {resumo.estado}. {resumo.motivo} "
-                f"Conversas já gravadas: {resumo.concluidas} de {resumo.total}."
-            )
+        _conduzir(motor, _ler_resumo(motor, execucao_id), concorrencia)
 
 
 def principal() -> None:

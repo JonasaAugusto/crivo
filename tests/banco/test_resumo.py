@@ -127,6 +127,7 @@ def test_execucao_sem_chamadas_como_a_migrada_da_fase_1(motor):
         estado="falhou",
         motivo="Não terminou antes da migração 0002.",
         rotulo="teste",
+        repeticoes=1,
         moeda="USD",
         teto=None,
         gasto=Decimal(0),

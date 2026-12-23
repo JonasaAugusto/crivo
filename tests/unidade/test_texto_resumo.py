@@ -50,6 +50,7 @@ RESUMO = Resumo(
     estado="concluida",
     motivo=None,
     rotulo=None,
+    repeticoes=1,
     moeda="USD",
     teto=None,
     gasto=Decimal("1.2345"),

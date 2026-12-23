@@ -44,6 +44,7 @@ class Resumo:
     estado: str
     motivo: str | None
     rotulo: str | None
+    repeticoes: int
     moeda: str
     teto: Decimal | None
     gasto: Decimal
@@ -72,6 +73,7 @@ def resumir(sessao: Session, execucao_id: uuid.UUID) -> Resumo | None:
                 Execucao.estado,
                 Execucao.motivo,
                 Execucao.rotulo,
+                Execucao.repeticoes,
                 Execucao.moeda,
                 Execucao.teto,
                 Execucao.gasto,

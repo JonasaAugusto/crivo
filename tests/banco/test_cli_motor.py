@@ -110,6 +110,13 @@ def test_rodar_termina_com_o_resumo(crivo, banco_proprio, pasta, agente):
     assert processo.stdout.endswith("não mede qualidade de LLM.\n")
 
 
+def test_com_repeticoes_cada_linha_diz_qual(crivo, banco_proprio, pasta):
+    processo = crivo("rodar", pasta, "--repeticoes", 2, url=banco_proprio)
+    saiu(processo, 0)
+    linhas = re.findall(r"^(c\d) \(versão 1\), repetição (\d), encerr", processo.stdout, re.M)
+    assert sorted(linhas) == [(f"c{n}", r) for n in range(5) for r in "12"]
+
+
 def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):
     referencia = agente("print('RUÍDO'); time.sleep(60 * ('caso 2' in mensagem)); return 'ok'")
     processo = crivo("rodar", pasta, "--agente", referencia, "--tempo-limite", 1, url=banco_proprio)
