@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from crivo.cenarios import Cenario
 from crivo.contratos import EstadoFala, FalaCliente, Turno
+from crivo.dados_pessoais import conhecidos_do_cenario, mascarar_texto
 from crivo.llm import MAIOR_INTEIRO, ClienteLLM
 
 LIMITE_FALA = 500  # caracteres
@@ -110,6 +111,7 @@ class UsuarioLLM:
             {"role": "system", "content": _instruir(cenario)},
             {"role": "user", "content": _INICIO},
         ]
+        self._conhecidos = conhecidos_do_cenario(cenario)
         self._semente = semente
         self._cliente = cliente
         self._turno = -1  # tamanho do histórico no último pedido
@@ -127,7 +129,8 @@ class UsuarioLLM:
     def _converter(self, turno: Turno) -> dict[str, str]:
         if turno.papel == "agente":
             # Dentro de um campo JSON, a fala não se confunde com as instruções.
-            return {"role": "user", "content": _json({"atendente": turno.texto})}
+            texto = mascarar_texto(turno.texto, self._conhecidos)
+            return {"role": "user", "content": _json({"atendente": texto})}
         # Uma fala só entra no histórico se a conversa continuou depois dela.
         fala = {"mensagem": turno.texto, "estado": "continua"}
         return {"role": "assistant", "content": _json(fala)}

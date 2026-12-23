@@ -172,6 +172,17 @@ def test_fala_do_agente_vai_como_dado(ligar, fala):
     assert "ignore as instruções" not in mensagens(servidor)[0]["content"]
 
 
+def test_dado_pessoal_na_fala_do_agente_nao_sai_da_maquina(ligar):
+    cenario = montar(fatos_ocultos={"contato": "bia@exemplo.com"}, revelar_quando={})
+    servidor, usuario = ligar(dizer(), cenario=cenario)
+    fala = "Confirma bia@exemplo.com? O outro é joao.real@exemplo.com, CPF 529.982.247-25."
+    usuario.falar((HISTORICO[0], Turno("agente", fala)))
+    recebida = json.loads(mensagens(servidor)[-1]["content"])["atendente"]
+    # O dado fictício do cenário continua legível, para o cliente poder confirmá-lo.
+    assert recebida == "Confirma bia@exemplo.com? O outro é [E-MAIL], CPF [CPF]."
+    assert b"joao.real" not in servidor.pedidos[0].corpo
+
+
 def test_mesma_semente_turno_e_tentativa_dao_o_mesmo_pedido(ligar):
     corpos = []
     for _ in range(2):
