@@ -357,6 +357,23 @@ def test_retomar_recusa_id_malformado_inexistente_ou_em_uso(crivo, banco_url):
     motor.dispose()
 
 
+@pytest.mark.parametrize(("concorrencia", "simultaneas"), [(1, 1), (5, 5)])
+def test_concorrencia_e_a_pedida(
+    crivo, banco_proprio, pasta, agente, tmp_path, concorrencia, simultaneas
+):
+    corpo = (
+        "inicio = time.time(); time.sleep(1.5)\n"
+        "    with open(f'tempo-{contexto.semente}', 'w') as f: print(inicio, time.time(), file=f)\n"
+        "    return 'ok'"
+    )
+    opcoes = ("--agente", agente(corpo), "--concorrencia", concorrencia)
+    saiu(crivo("rodar", pasta, *opcoes, url=banco_proprio), 0)
+    tempos = [tuple(map(float, a.read_text().split())) for a in tmp_path.glob("tempo-*")]
+    assert len(tempos) == 5
+    # Em cada início, quantas respostas estavam em andamento.
+    assert max(sum(i <= t < f for i, f in tempos) for t, _ in tempos) == simultaneas
+
+
 def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):
     referencia = agente("print('RUÍDO'); time.sleep(60 * ('caso 2' in mensagem)); return 'ok'")
     processo = crivo("rodar", pasta, "--agente", referencia, "--tempo-limite", 1, url=banco_proprio)
