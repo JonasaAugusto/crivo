@@ -46,6 +46,14 @@ def itens(resposta):
     return [(item["produto"], item["quantidade"]) for item in pedido["itens"]]
 
 
+def falas(*textos):
+    """Mensagens do cliente, com respostas quaisquer do agente entre elas."""
+    mensagens = [{"role": "system", "content": "ignorada"}]
+    for texto in textos:
+        mensagens += [{"role": "user", "content": texto}, {"role": "assistant", "content": "?"}]
+    return {"model": "qualquer", "messages": mensagens[:-1]}
+
+
 def test_so_escuta_na_propria_maquina():
     servidor = criar_servidor(0)
     try:
@@ -110,6 +118,13 @@ def test_limite_padrao_de_conversas():
         ("/responder", turno(1, 1, "Oi"), 400),
         ("/responder", turno("x", 1, None), 400),
         ("/responder", turno("x", 1, "Oi") | {"semente": 1}, 400),
+        ("/v1/chat/completions", [], 400),
+        ("/v1/chat/completions", {"messages": []}, 400),
+        ("/v1/chat/completions", {"messages": ["Oi"]}, 400),
+        ("/v1/chat/completions", {"messages": [{"role": "user"}]}, 400),
+        ("/v1/chat/completions", {"messages": [{"role": "system", "content": "Oi"}]}, 400),
+        ("/v1/chat/completions", falas("Oi") | {"stream": True}, 400),
+        ("/v1", {}, 404),
         ("/", {}, 404),
         ("/responder/", {}, 404),
         ("/responder?x=segredo-do-corpo", {}, 404),
@@ -146,3 +161,16 @@ def test_falha_interna_mostra_so_o_tipo(porta, capfd, monkeypatch):
     with pytest.raises(http.client.RemoteDisconnected):
         pedir(porta, "/responder", turno("q", 1, "segredo-do-corpo"))
     assert capfd.readouterr() == ("", "Falha ao atender um pedido: RuntimeError\n")
+
+
+def test_openai_refaz_o_atendimento_a_cada_pedido(porta):
+    pedido = falas("quero 1 batata", "quero 1 x-bacon")
+    respostas = [pedir(porta, "/v1/chat/completions", pedido) for _ in range(2)]
+    for status, corpo in respostas:
+        assert status == 200
+        assert itens((status, corpo["crivo"])) == [("batata", 1), ("x-bacon", 1)]
+        # Só as chamadas do último turno.
+        assert "batata" not in str(corpo["crivo"]["chamadas"])
+        assert "x-bacon" in str(corpo["crivo"]["chamadas"])
+        assert corpo["model"] == "lanchonete-ficticia"
+        assert "usage" not in corpo

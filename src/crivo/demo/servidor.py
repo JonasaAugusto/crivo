@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import threading
+import time
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -19,6 +20,7 @@ from crivo.demo.lanchonete import responder
 ENDERECO = "127.0.0.1"
 LIMITE_CORPO = 1024 * 1024  # bytes
 MAXIMO_CONVERSAS = 1000
+MODELO = "lanchonete-ficticia"
 
 
 class _Recusa(Exception):
@@ -52,6 +54,36 @@ class _Conversas:
 
 def _extras(resposta: RespostaAgente, estado: dict[str, Any]) -> dict[str, Any]:
     return {"chamadas": [vars(chamada) for chamada in resposta.chamadas], "estado": estado}
+
+
+def _completar(dados: Any) -> bytes:
+    """Não guarda nada: refaz o atendimento, que é determinístico, com as falas do cliente."""
+    mensagens = dados.get("messages") if isinstance(dados, dict) else None
+    if not isinstance(mensagens, list) or not mensagens:
+        raise _Recusa(400, "o campo messages é obrigatório e deve ser uma lista")
+    if dados.get("stream"):
+        raise _Recusa(400, "stream não é aceito")
+    falas = [_texto(m, "content") for m in mensagens if _texto(m, "role") == "user"]
+    if mensagens[-1]["role"] != "user":
+        raise _Recusa(400, "a última mensagem deve ser do cliente, com role user")
+    estado: dict[str, Any] = {}
+    for fala in falas:
+        resposta = responder(fala, ContextoAgente("", 0, (), estado))
+    escolha = {
+        "index": 0,
+        "message": {"role": "assistant", "content": resposta.texto},
+        "finish_reason": "stop",
+    }
+    # Sem `usage`: não há LLM, e o Crivo leria zero como sinal de que a conversa foi cortada.
+    corpo = {
+        "id": "chatcmpl-lanchonete",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": MODELO,
+        "choices": [escolha],
+        "crivo": _extras(resposta, estado),
+    }
+    return json.dumps(corpo).encode()
 
 
 def _texto(dados: Any, campo: str) -> str:
@@ -89,7 +121,7 @@ class _Atendimento(BaseHTTPRequestHandler):
         self._responder(404, _erro("rota desconhecida"))
 
     def do_POST(self) -> None:
-        rotas = {"/responder": self._http}
+        rotas = {"/responder": self._http, "/v1/chat/completions": _completar}
         try:
             rota = rotas.get(self.path)
             if rota is None:
