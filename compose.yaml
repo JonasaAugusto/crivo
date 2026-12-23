@@ -9,7 +9,7 @@ services:
       POSTGRES_PASSWORD: crivo
       POSTGRES_DB: crivo
     ports:
-      - "127.0.0.1:55432:5432"
+      - "127.0.0.1:${CRIVO_PORTA:-55432}:5432"
     volumes:
       # A partir da versão 18, a imagem guarda os dados em uma subpasta por versão.
       - pgdata:/var/lib/postgresql
