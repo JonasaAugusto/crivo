@@ -43,7 +43,7 @@ from crivo.cenarios import Cenario
 from crivo.contratos import AgenteTestado, PararConversa, ResultadoConversa, Veredito
 from crivo.conversa import conversar
 from crivo.isolamento import AgenteIsolado
-from crivo.medidor import MedidorBanco
+from crivo.medidor import MedidorBanco, TetoAtingido
 from crivo.precos import PERFIL_ROTEIRO, PerfilChamada, TabelaPrecos, conferir_declaracao
 from crivo.usuario_simulado import UsuarioRoteirizado
 
@@ -326,7 +326,10 @@ class _Corrida:
         self._fabrica = fabrica
         self._cadeado = threading.Lock()
         self._agentes: list[AgenteGerenciado] = []
-        self._cortar = threading.Event()  # também encerra as conversas em andamento
+        # Dois sinais: a pausa só impede novas conversas; o corte também encerra as em andamento.
+        self._pausar = threading.Event()
+        self._motivo_pausa: str | None = None
+        self._cortar = threading.Event()
         self._causa: str | None = None
         # Cada conclusão e, por último, a própria thread, quando ela termina.
         self._avisos: queue.SimpleQueue[ConversaConcluida | threading.Thread] = queue.SimpleQueue()
@@ -391,7 +394,7 @@ class _Corrida:
                 self._cortar.set()
 
     def _deve_sair(self) -> bool:
-        return self._cortar.is_set() or self._parar.is_set()
+        return self._cortar.is_set() or self._pausar.is_set() or self._parar.is_set()
 
     def _trabalhar(self) -> None:
         # Criados nesta thread: no Linux, o processo do agente morre junto com quem o criou.
@@ -399,6 +402,10 @@ class _Corrida:
         try:
             while not self._deve_sair() and self._fazer_proxima(agentes):
                 pass
+        except TetoAtingido as erro:
+            with self._cadeado:
+                self._motivo_pausa = self._motivo_pausa or str(erro)
+            self._pausar.set()
         except BaseException as erro:
             self._interromper(_explicar(erro))
         finally:
@@ -469,6 +476,8 @@ class _Corrida:
             if resumo.estado == "rodando":  # senão, a gravação repetida já tinha dado certo
                 if not faltam:
                     mudar_estado(sessao, self._execucao_id, "concluida")
+                elif self._causa is None and self._motivo_pausa is not None:
+                    mudar_estado(sessao, self._execucao_id, "pausada_por_teto", self._motivo_pausa)
                 else:
                     motivo = self._causa or f"Restaram {faltam} conversas na fila."
                     mudar_estado(sessao, self._execucao_id, "interrompida", motivo)

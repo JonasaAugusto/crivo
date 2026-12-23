@@ -6,15 +6,15 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.banco.conexao import criar_motor
-from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, Tarefa
+from crivo.banco.modelos import CenarioVersao, Chamada, Conversa, Execucao, Tarefa
 from crivo.banco.repositorio import mudar_estado
 from crivo.cenarios import Cenario
-from crivo.contratos import RespostaAgente
+from crivo.contratos import RespostaAgente, Uso
 from crivo.execucao import ConfigExecucao, ErroExecucao, LadoConfig, continuar, criar
 from crivo.isolamento import AgenteIsolado
 from crivo.precos import ErroPrecos, Preco, TabelaPrecos
@@ -341,3 +341,118 @@ def test_continua_a_execucao_de_um_processo_morto(motor_proprio):
     with Session(motor_proprio) as sessao:
         consulta = select(Conversa.ordem, Conversa.tentativa).order_by(Conversa.ordem)
         assert [tuple(x) for x in sessao.execute(consulta)] == [(0, 2), (1, 2), (2, 1), (3, 1)]
+
+
+LADO_PAGO = LadoConfig("m:f", **PAGO)
+
+
+def cobrar(entrada=1_000_000, saida=1_000_000):
+    """Ação que informa o uso; com os valores padrão, custa 3,50."""
+    return lambda mensagem, agente: RespostaAgente("ok", uso=Uso("pago", entrada, saida))
+
+
+def fiscalizar_teto(motor) -> None:
+    # Conferida pelo PostgreSQL em cada gravação: vale para todos os instantes.
+    with motor.begin() as conexao:
+        conexao.execute(
+            text("ALTER TABLE execucao ADD CONSTRAINT teto CHECK (gasto + reservado <= teto)")
+        )
+
+
+def saldo(motor, execucao_id) -> tuple[Decimal, Decimal]:
+    """Gasto e reservado, com o gasto conferido contra as chamadas."""
+    with Session(motor) as sessao:
+        execucao = sessao.get(Execucao, execucao_id)
+        consulta = select(func.coalesce(func.sum(Chamada.debitado), 0))
+        assert sessao.scalar(consulta.where(Chamada.execucao_id == execucao_id)) == execucao.gasto
+        return execucao.gasto, execucao.reservado
+
+
+def pares_incompletos(motor, execucao_id) -> int:
+    """Pares com alguma conversa iniciada e sem as duas concluídas."""
+    with Session(motor) as sessao:
+        pares = (
+            select(Tarefa.cenario_versao_id)
+            .where(Tarefa.execucao_id == execucao_id)
+            .group_by(Tarefa.cenario_versao_id, Tarefa.repeticao)
+            .having(func.sum(Tarefa.tentativa) > 0)
+            .having(func.count().filter(Tarefa.estado == "concluida") < 2)
+        )
+        return sessao.scalar(select(func.count()).select_from(pares.subquery()))
+
+
+def conferir_parada(motor, execucao_id) -> None:
+    """Nada ficou no meio: nem tarefa com dono, nem dinheiro reservado."""
+    with Session(motor) as sessao:
+        estados = sessao.scalars(
+            select(Tarefa.estado).where(Tarefa.execucao_id == execucao_id).distinct()
+        ).all()
+    assert "rodando" not in estados
+    assert saldo(motor, execucao_id)[1] == 0
+
+
+def conferir_completa(motor, execucao_id, total) -> None:
+    conferir_parada(motor, execucao_id)
+    with Session(motor) as sessao:
+        assert sessao.get(Execucao, execucao_id).estado == "concluida"
+        consulta = select(func.count(), func.count(Conversa.tarefa_id.distinct()))
+        linha = sessao.execute(consulta.where(Conversa.execucao_id == execucao_id)).one()
+    assert tuple(linha) == (total, total)
+
+
+def test_16_threads_pausam_no_teto_e_um_teto_maior_termina(motor_proprio):
+    fiscalizar_teto(motor_proprio)
+    # Cabem 10 chamadas de 3,50; as 40 conversas, em 20 pares, precisam de 140.
+    execucao_id = nova(motor_proprio, 20, lados="AB", lado=LADO_PAGO, teto=D("35.5"), precos=PRECOS)
+    pausada = continuar(motor_proprio, execucao_id, concorrencia=16, fabrica=usar(cobrar()))
+    assert (pausada.estado, pausada.concluidas, pausada.total) == ("pausada_por_teto", 10, 40)
+    assert "passa do teto" in pausada.motivo
+    conferir_parada(motor_proprio, execucao_id)
+    assert saldo(motor_proprio, execucao_id) == (D(35), 0)
+    assert pares_incompletos(motor_proprio, execucao_id) <= 16
+
+    # Sem aumentar o teto, pausa de novo e não gasta nada.
+    outra = continuar(motor_proprio, execucao_id, concorrencia=16, fabrica=usar(cobrar()))
+    assert (outra.estado, outra.concluidas) == ("pausada_por_teto", 10)
+    assert saldo(motor_proprio, execucao_id) == (D(35), 0)
+    with pytest.raises(ErroExecucao, match="maior que o gasto atual, de 35.0+ BRL"):
+        continuar(motor_proprio, execucao_id, teto=D(35), fabrica=usar(cobrar()))
+    with Session(motor_proprio) as sessao:
+        assert sessao.get(Execucao, execucao_id).estado == "pausada_por_teto"
+
+    final = continuar(
+        motor_proprio, execucao_id, concorrencia=16, teto=D(140), fabrica=usar(cobrar())
+    )
+    assert (final.estado, final.motivo, final.concluidas) == ("concluida", None, 40)
+    conferir_completa(motor_proprio, execucao_id, 40)
+    assert saldo(motor_proprio, execucao_id) == (D(140), 0)
+
+
+def test_pausa_deixa_terminar_a_conversa_em_andamento(motor_proprio):
+    """O lado B é caro demais e é negado enquanto o A ainda responde."""
+    negada = threading.Event()
+
+    def responder(mensagem, agente):
+        assert negada.wait(20)
+        return cobrar()(mensagem, agente)
+
+    class Caro(Agente):
+        def fechar(self):  # a thread fecha o agente ao sair, depois da negativa
+            negada.set()
+
+    config = ConfigExecucao(
+        {"A": LADO_PAGO, "B": LadoConfig("m:caro", "pago", 2_000_000, 1_000_000)},
+        teto=D(4),
+        precos=PRECOS,
+    )
+    execucao_id = criar(motor_proprio, cenarios(5), config, fabrica=usar())
+    resumo = continuar(
+        motor_proprio,
+        execucao_id,
+        concorrencia=2,
+        fabrica=lambda referencia, _: Caro() if referencia == "m:caro" else Agente(responder),
+    )
+    assert (resumo.estado, resumo.concluidas) == ("pausada_por_teto", 1)
+    assert gravadas(motor_proprio, execucao_id)[0][3] == "satisfeito"
+    assert saldo(motor_proprio, execucao_id) == (D("3.5"), 0)
+    conferir_parada(motor_proprio, execucao_id)
