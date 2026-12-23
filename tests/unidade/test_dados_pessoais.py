@@ -2,7 +2,8 @@
 
 import pytest
 
-from crivo.dados_pessoais import mascarar_texto
+from crivo.cenarios import Cenario
+from crivo.dados_pessoais import conhecidos_do_cenario, mascarar_texto
 
 
 def _digito(valores, maior_peso):
@@ -357,3 +358,60 @@ def test_telefone_em_enderecos_da_internet():
 )
 def test_o_que_nao_e_telefone(texto):
     assert mascarar_texto(texto) == texto
+
+
+def criar_cenario(**campos):
+    base = {
+        "id": "teste",
+        "persona": {"nome": "Ana Exemplo", "descricao": "Direta."},
+        "objetivo": "Pedir um lanche.",
+        "limite_turnos": 5,
+        "criterios": [{"id": "c", "tipo": "texto", "contem": "ok"}],
+    }
+    return Cenario.model_validate({**base, **campos})
+
+
+FORMATOS_DO_MESMO_DADO = [
+    [formatar("###.###.###-##", cpf()), cpf(), formatar("### ### ### ##", cpf())],
+    ["12.ABC.345/01DE-35", "12abc34501de35"],
+    ["(11) 90000-0001", "+55 11 90000 0001", "5511900000001", "011 9 0000-0001"],
+    ["Ana@Exemplo.com", "ana@exemplo.com", "ana @ exemplo.com"],
+    [formatar("#### #### #### ####", cartao("4000")), cartao("4000")],
+    [formatar("########-####-####-####-############", CHAVE), CHAVE.upper()],
+]
+
+
+@pytest.mark.parametrize("formatos", FORMATOS_DO_MESMO_DADO)
+def test_dado_do_cenario_fica_como_esta_em_qualquer_formato(formatos):
+    conhecidos = conhecidos_do_cenario(criar_cenario(fatos_ocultos={"dado": formatos[0]}))
+    for texto in formatos:
+        frase = f"anotei {texto}, certo?"
+        assert mascarar_texto(frase, conhecidos) == frase
+        assert mascarar_texto(frase) != frase
+
+
+@pytest.mark.parametrize(
+    "campos",
+    [
+        {"objetivo": "Informar o telefone (11) 90000-0001."},
+        {"persona": {"nome": "Ana", "descricao": "Atende em 11 90000-0001"}},
+        {"fatos_ocultos": {"contato": "11900000001"}},
+        {"desistir_quando": "não aceitarem o telefone 11900000001"},
+        {"criterios": [{"id": "c", "tipo": "texto", "contem": "11900000001"}]},
+        {
+            "criterios": [
+                {"id": "c", "tipo": "estado_final", "caminho": "a", "igual": [{"t": 11900000001}]}
+            ]
+        },
+    ],
+    ids=["objetivo", "persona", "fatos", "desistencia", "criterio", "numero"],
+)
+def test_dado_conhecido_vem_de_qualquer_campo_do_cenario(campos):
+    conhecidos = conhecidos_do_cenario(criar_cenario(**campos))
+    assert mascarar_texto("ligo no 11 90000-0001", conhecidos) == "ligo no 11 90000-0001"
+
+
+def test_dado_parecido_com_o_do_cenario_e_mascarado():
+    conhecidos = conhecidos_do_cenario(criar_cenario(fatos_ocultos={"t": "11 90000-0001"}))
+    texto = "11 90000-0001, 11 90000-0002 e 21 90000-0001"
+    assert mascarar_texto(texto, conhecidos) == "11 90000-0001, [TELEFONE] e [TELEFONE]"

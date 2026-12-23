@@ -15,6 +15,9 @@ pode parecer celular ou CPF. Entre deixar vazar e marcar demais, a escolha foi m
 
 import re
 from collections.abc import Callable, Iterator
+from typing import Any
+
+from crivo.cenarios import Cenario
 
 # Texto colado traz espaços e hífens de vários tipos. A troca é de um caractere por um, para que
 # as posições continuem valendo no texto original. A quebra de linha é mantida.
@@ -224,9 +227,46 @@ def _achar(texto: str) -> list[tuple[int, int, str]]:
             return sorted(achados)
 
 
-def mascarar_texto(texto: str) -> str:
+def _forma_unica(tipo: str, dado: str) -> str:
+    """O mesmo dado escrito de outro jeito dá a mesma forma."""
+    dado = re.sub(r"\s", "", dado.translate(_EQUIVALENTES)).casefold()
+    if tipo != "E-MAIL":
+        dado = re.sub(r"[^a-z\d]", "", dado)
+    if tipo == "TELEFONE":
+        dado = re.search(rf"{_DDD}(?:9\d{{8}}|[2-5]\d{{7}})$", dado)[0]
+    return f"{tipo}:{dado}"
+
+
+def _textos(valor: Any) -> Iterator[str]:
+    if isinstance(valor, dict):
+        for item in valor.values():
+            yield from _textos(item)
+    elif isinstance(valor, list):
+        for item in valor:
+            yield from _textos(item)
+    elif isinstance(valor, str):
+        yield valor
+    elif isinstance(valor, int):
+        yield str(valor)
+
+
+def conhecidos_do_cenario(cenario: Cenario) -> frozenset[str]:
+    """Dados que o autor escreveu no cenário, e que por isso são fictícios.
+
+    O conteúdo só serve para ser entregue às funções que mascaram.
+    """
+    return frozenset(
+        _forma_unica(tipo, texto[inicio:fim])
+        for texto in _textos(cenario.model_dump())
+        for inicio, fim, tipo in _achar(texto)
+    )
+
+
+def mascarar_texto(texto: str, conhecidos: frozenset[str] = frozenset()) -> str:
     partes, fim_anterior = [], 0
     for inicio, fim, tipo in _achar(texto):
+        if conhecidos and _forma_unica(tipo, texto[inicio:fim]) in conhecidos:
+            continue
         partes += [texto[fim_anterior:inicio], f"[{tipo}]"]
         fim_anterior = fim
     return "".join([*partes, texto[fim_anterior:]])
