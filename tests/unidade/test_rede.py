@@ -1,6 +1,7 @@
 import gzip
 import json
 import logging
+import queue
 import socket
 import threading
 import time
@@ -390,11 +391,10 @@ def test_conexao_recusada(porta_fechada):
 
 
 def test_conferir_ligacao_nao_envia_nada(servidor_http):
-    recebido = []
-    servidor = servidor_http(lambda c: recebido.append(c._sock.recv(1)))
+    recebido = queue.SimpleQueue()
+    servidor = servidor_http(lambda c: recebido.put(c._sock.recv(1)))
     conferir_ligacao(LOCAL.conferir(servidor.url), politica=LOCAL)
-    servidor.encerrar()
-    assert recebido == [b""]
+    assert recebido.get(timeout=5) == b""
 
 
 @pytest.mark.usefixtures("sem_rede")
