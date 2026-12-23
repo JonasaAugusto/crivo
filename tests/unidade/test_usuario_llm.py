@@ -126,6 +126,7 @@ def test_pedido_tem_o_que_o_cliente_sabe_e_o_esquema(ligar):
         json.dumps(ESQUEMA),
         # Quem escreve "sim" já encerrando a conversa deixa o atendente sem confirmar o pedido.
         'use "continua" sempre que esperar uma resposta',
+        'você responde que sim: "continua"',
     ):
         assert trecho in sistema["content"]
     assert pedido["response_format"]["json_schema"]["schema"] == ESQUEMA

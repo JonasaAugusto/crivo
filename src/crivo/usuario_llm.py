@@ -59,7 +59,12 @@ $esquema
 e o atendente não responde mais. Por isso, use "continua" sempre que esperar uma resposta, até \
 quando aceita, confirma ou pede para cancelar. Use "satisfeito" só depois que o atendente \
 avisar que está tudo concluído; "desistiu" só depois que ele responder ao cancelamento, ou se \
-você vai embora sem esperar resposta; "sem_saida" quando não há mais como avançar."""
+você vai embora sem esperar resposta; "sem_saida" quando não há mais como avançar.
+Exemplos:
+- Ele pergunta se pode fechar e você responde que sim: "continua", porque falta ele confirmar.
+- Ele avisa que fechou e você agradece: "satisfeito".
+- Você pede para cancelar: "continua", porque falta ele responder.
+- Ele avisa que cancelou e você se despede: "desistiu"."""
 _FATO = "- $nome: $valor"
 _FATO_COM_REGRA = "- $nome: $valor (só conte depois que o atendente falar em: $trechos)"
 _SEM_FATOS = "- Nada além do que está acima."
