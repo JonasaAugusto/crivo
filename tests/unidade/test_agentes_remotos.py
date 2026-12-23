@@ -282,6 +282,24 @@ def test_openai_codigo_de_erro_nao_e_repetido(openai):
     assert servidor.conexoes == 1
 
 
+def test_openai_entrada_que_diminui_e_erro_na_mesma_conversa(openai):
+    contagens = (completar(entrada=n) for n in (80, 80, 79, 60))
+    _, agente = openai(em_ordem(*contagens))
+    sessao = agente.abrir("c", 1)
+    sessao.responder("Oi", ())
+    sessao.responder("Oi", ())
+    assert "cortou o início" in falhar(sessao)
+    agente.abrir("outra", 1).responder("Oi", ())
+
+
+def test_openai_sem_contagem_nao_acusa_corte(openai):
+    contagens = (completar(entrada=80), completar(usage=None), completar(entrada=90))
+    _, agente = openai(em_ordem(*contagens))
+    sessao = agente.abrir("c", 1)
+    respostas = [sessao.responder("Oi", ()) for _ in range(3)]
+    assert [resposta.uso.tokens_entrada for resposta in respostas] == [80, None, 90]
+
+
 def test_openai_matar_solta_quem_espera(openai):
     _, agente = openai(lambda c: (c.ler_pedido(), c.esperar_fim()), tempo_turno=30)
     sessao = agente.abrir("c", 1)

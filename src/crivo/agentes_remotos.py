@@ -156,6 +156,7 @@ class _SessaoOpenAI(_Sessao):
         self._cliente = cliente
         self._inicio = [] if instrucoes is None else [{"role": "system", "content": instrucoes}]
         self._semente = semente
+        self._tokens_entrada = 0
 
     def responder(self, mensagem: str, historico: tuple[Turno, ...]) -> RespostaAgente:
         papeis = {"cliente": "user", "agente": "assistant"}
@@ -173,10 +174,22 @@ class _SessaoOpenAI(_Sessao):
                 "o agente pediu a execução de uma ferramenta, e o Crivo não executa ferramentas "
                 "do agente. Teste o serviço que as executa, e não o modelo direto."
             )
+        self._conferir_crescimento(resposta.uso.tokens_entrada)
         extras = {} if resposta.extensao is None else resposta.extensao
         if not isinstance(extras, dict):
             raise ErroDoAgente("`crivo`, na resposta do agente, não é um objeto.")
         return self._receber(resposta.texto, extras, resposta.uso)
+
+    def _conferir_crescimento(self, tokens: int | None) -> None:
+        """As mensagens só crescem; se a entrada diminuiu, o servidor cortou o início."""
+        if tokens is None:
+            return
+        if tokens < self._tokens_entrada:
+            raise ErroDoAgente(
+                f"o servidor leu {tokens} tokens, menos que os {self._tokens_entrada} de um turno "
+                "anterior: ele cortou o início da conversa. Confira o contexto dele."
+            )
+        self._tokens_entrada = tokens
 
 
 def _ler_chamadas(dados: Any) -> tuple[ChamadaFerramenta, ...] | None:
