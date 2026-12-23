@@ -1,4 +1,4 @@
-"""Leitura humana do cliente simulado: sorteia conversas e monta o material.
+"""Leitura humana do cliente simulado: sorteia conversas, monta o material e grava as respostas.
 
 O material é às cegas: não diz a versão do agente, os vereditos nem o que a verificação automática
 marcou, para que a opinião de quem lê não dependa deles. Nenhuma função daqui faz commit.
@@ -8,14 +8,21 @@ import hashlib
 import re
 import unicodedata
 import uuid
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import chain, zip_longest
+from pathlib import Path
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, selectinload
 
-from crivo.banco.modelos import Conversa, Execucao, Tarefa, Turno
+from crivo.banco.modelos import Conversa, Execucao, LeituraSimulador, Tarefa, Turno
 from crivo.cenarios import Cenario
+from crivo.dados_pessoais import mascarar_texto
+from crivo.yaml_seguro import ErroYaml, ler_mapa
 
 _INSTRUCOES = """\
 # Leitura do cliente simulado
@@ -44,12 +51,13 @@ _ITEM = """\
     simulador_invalido:
     observacao: ""
 """
+_CAMPOS = {"numero", "id", "simulador_invalido", "observacao"}
 # Mudam a ordem em que o texto aparece na tela.
 _DIRECAO = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
 class ErroLeitura(Exception):
-    """O material não pode ser montado."""
+    """O material não pode ser montado ou as respostas não podem ser gravadas."""
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,14 @@ class Material:
     texto: str  # Markdown
     respostas: str  # YAML, com as respostas em branco
     quantidade: int
+
+
+@dataclass(frozen=True)
+class Resposta:
+    numero: int
+    conversa_id: uuid.UUID
+    simulador_invalido: Any  # como veio do arquivo; `gravar` só aceita true ou false
+    observacao: str | None = None
 
 
 def preparar(sessao: Session, execucao_id: uuid.UUID, quantidade: int = 20) -> Material:
@@ -161,3 +177,99 @@ def _recuar(texto: str) -> str:
     if not any(linha.strip() for linha in linhas):
         return "    (vazio)"
     return "\n".join(f"    {linha}".rstrip() for linha in linhas)
+
+
+def ler_respostas(caminho: Path) -> tuple[uuid.UUID, list[Resposta]]:
+    """Lê o arquivo preenchido. O valor de cada resposta só é conferido em `gravar`."""
+    try:
+        dados = ler_mapa(caminho)
+    except ErroYaml as erro:
+        raise ErroLeitura(f"{caminho}: {erro}") from erro
+    try:
+        if dados.keys() != {"execucao", "conversas"}:
+            raise ErroLeitura("o arquivo deve ter só `execucao` e `conversas`")
+        execucao_id = _ler_id(dados["execucao"], "execucao")
+        itens = dados["conversas"]
+        if not isinstance(itens, list) or not itens:
+            raise ErroLeitura("`conversas` deve ser uma lista com ao menos uma resposta")
+        return execucao_id, [_ler_item(item, posicao) for posicao, item in enumerate(itens, 1)]
+    except ErroLeitura as erro:
+        raise ErroLeitura(f"{caminho}: {erro}") from None
+
+
+def _ler_id(valor: Any, onde: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(valor)
+    except (ValueError, TypeError, AttributeError):
+        raise ErroLeitura(f"{onde}: o identificador não é válido") from None
+
+
+def _ler_item(item: Any, posicao: int) -> Resposta:
+    if not isinstance(item, dict):
+        raise ErroLeitura(f"o item {posicao} de `conversas` não tem os campos esperados")
+    numero = item.get("numero")
+    if isinstance(numero, bool) or not isinstance(numero, int):
+        raise ErroLeitura(f"o item {posicao} de `conversas` não tem o `numero` da conversa")
+    if not item.keys() <= _CAMPOS:
+        raise ErroLeitura(f"conversa {numero}: há um campo desconhecido")
+    observacao = item.get("observacao")
+    if observacao is not None and not isinstance(observacao, str):
+        raise ErroLeitura(f"conversa {numero}: a observação deve ser um texto entre aspas")
+    return Resposta(
+        numero=numero,
+        conversa_id=_ler_id(item.get("id"), f"conversa {numero}"),
+        simulador_invalido=item.get("simulador_invalido"),
+        observacao=observacao,
+    )
+
+
+def gravar(sessao: Session, execucao_id: uuid.UUID, respostas: Iterable[Resposta]) -> int:
+    """Grava tudo ou nada e devolve quantas foram. A leitura anterior da conversa é trocada."""
+    respostas = list(respostas)
+    if not respostas:
+        raise ErroLeitura("Não há nenhuma resposta para gravar.")
+    _conferir_execucao(sessao, execucao_id)
+    ids = [resposta.conversa_id for resposta in respostas]
+    da_execucao = set(
+        sessao.scalars(
+            select(Conversa.id).where(Conversa.execucao_id == execucao_id, Conversa.id.in_(ids))
+        )
+    )
+    vezes = Counter(ids)
+    problemas = []
+    for resposta in respostas:
+        if resposta.conversa_id not in da_execucao:
+            problema = "não é desta execução"
+        elif vezes[resposta.conversa_id] > 1:
+            problema = "o id aparece mais de uma vez"
+        elif resposta.simulador_invalido is None:
+            problema = "falta preencher simulador_invalido"
+        elif not isinstance(resposta.simulador_invalido, bool):
+            problema = "simulador_invalido deve ser true ou false"
+        else:
+            continue
+        problemas.append(f"Conversa {resposta.numero}: {problema}.")
+    if problemas:
+        raise ErroLeitura("\n".join(["Nada foi gravado.", *problemas]))
+    comando = insert(LeituraSimulador).values(
+        [
+            {
+                "conversa_id": resposta.conversa_id,
+                "invalido": resposta.simulador_invalido,
+                # Texto livre: quem lê pode escrever aqui o dado de alguém.
+                "observacao": _limpar(mascarar_texto(resposta.observacao or "")).strip() or None,
+            }
+            for resposta in respostas
+        ]
+    )
+    sessao.execute(
+        comando.on_conflict_do_update(
+            index_elements=[LeituraSimulador.conversa_id],
+            set_={
+                "invalido": comando.excluded.invalido,
+                "observacao": comando.excluded.observacao,
+                "lida_em": func.now(),
+            },
+        )
+    )
+    return len(respostas)
