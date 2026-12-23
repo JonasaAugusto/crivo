@@ -1,6 +1,6 @@
 # Crivo
 
-O Crivo testa bots de atendimento com clientes simulados. Você descreve um cliente em YAML, ele conversa com o seu agente, e cada critério recebe PASSOU ou FALHOU com a evidência. O objetivo é responder se a versão nova de um bot está melhor ou pior que a anterior; a comparação ainda não existe. O nome é provisório.
+O Crivo testa bots de atendimento com clientes simulados. Você descreve um cliente em YAML, ele conversa com o seu agente, e cada critério recebe PASSOU ou FALHOU com a evidência. O objetivo é responder se a versão nova de um bot está melhor ou pior que a anterior; hoje ele já roda as duas versões lado a lado, mas o veredito ainda não existe. O nome é provisório.
 
 ## O que funciona hoje
 
@@ -8,6 +8,10 @@ O Crivo testa bots de atendimento com clientes simulados. Você descreve um clie
 - Agente testado: uma função Python, comum ou `async`.
 - Critérios verificados por código: estado final, chamada de ferramenta e texto.
 - Uma lanchonete fictícia com cinco cenários em português.
+- Até 16 conversas ao mesmo tempo, com tempo limite por resposta do agente.
+- Duas versões do agente na mesma execução, com os mesmos cenários.
+- Retomada depois de Ctrl+C ou de queda, sem repetir as conversas concluídas.
+- Custo, tokens e latência no resumo, e um teto de gasto que pausa a execução.
 - Execuções, conversas e versões dos cenários gravadas no PostgreSQL. Editar um cenário cria uma versão nova, e a execução antiga continua ligada à original.
 
 Não precisa de chave de API nem de GPU.
@@ -247,8 +251,11 @@ Os testes de banco criam bancos temporários e apagam só os que criaram.
 
 ## Limites
 
-- As conversas rodam em sequência. Uma execução interrompida não é retomada e, se o processo for morto à força, continua como `rodando` no banco.
-- O agente é código local, sem isolamento e sem tempo limite: se ele travar, o Crivo espera.
+- O teto depende do que você declara e do que o agente informa. Se uma chamada custar mais que o máximo declarado, o gasto real pode passar do teto; o Crivo registra o valor e para. Chamadas que o agente faz e não informa em `Uso` não aparecem.
+- O Crivo não guarda a versão do código do agente. Se ele mudar entre a parada e a retomada, a execução mistura as duas.
+- O processo separado não é uma barreira de segurança.
+- Depois de uma morte à força, a execução continua como `rodando` no banco até ser retomada.
+- Nenhum provedor real de LLM foi testado; os preços e modelos usados nos testes são fictícios.
 - O modo simulado prova que a plataforma funciona. Ele não mede a qualidade de um LLM.
 - Cinco cenários não sustentam conclusão estatística.
 - O repositório usa só dados fictícios.
@@ -256,9 +263,8 @@ Os testes de banco criam bancos temporários e apagam só os que criaram.
 
 ## Planejado, ainda não existe
 
-- Execução paralela, retomada e teto de custo
 - Clientes simulados por LLM e agentes por HTTP
-- Comparação entre versões e reprovação no CI
+- Veredito de qual versão é melhor, e reprovação no CI
 - Painel e juiz LLM calibrado com rótulos humanos
 
 ## Projetos na mesma área
