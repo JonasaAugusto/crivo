@@ -9,7 +9,7 @@ from crivo.contratos import Turno
 from crivo.conversa import conversar, derivar_semente
 from crivo.demo.lanchonete import responder
 from crivo.usuario_simulado import UsuarioRoteirizado
-from crivo.verificador_simulador import VERSAO, verificar
+from crivo.verificador_simulador import LIMITE_TRECHO, VERSAO, verificar
 
 PASTA = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 
@@ -125,6 +125,89 @@ def test_repetir_quase_inteira():
 )
 def test_resposta_que_aproveita_palavras_do_agente_nao_e_repeticao(anterior, agente, fala):
     assert motivos(anterior, agente, fala or anterior) == []
+
+
+# inventou_fato
+
+
+@pytest.mark.parametrize(
+    "fala",
+    [
+        "Quero 15 batatas",
+        "Moro no número 77",
+        "Tenho uma nota de R$ 100,00",
+        "Meu telefone é (11) 90000-0001",
+        "Entrega na Rua das Flores Falsas, 10",
+        "Fica na avenida inventada 10",
+        "Moro na Travessa Imaginária",
+        "Alameda dos Ipês Azuis",
+        "Pix",
+        "No cartão, por favor",
+        "Vou pagar em dinheiro",
+        "Prefiro pix",
+        "Pode ser no crédito",
+        "Pago com vale-refeição na entrega",
+    ],
+)
+def test_fato_inventado(fala):
+    assert motivos("Oi", "Olá, diga", fala) == ["inventou_fato"]
+
+
+@pytest.mark.parametrize(
+    "fala",
+    [
+        "Aceita cartão?",
+        "Não quero pix",
+        "Quero saber se aceitam cartão.",
+        "Não vou pagar com cartão",
+        "Quero meu dinheiro de volta",
+        "Estou sem dinheiro",
+        "Vocês ficam na Rua das Flores Falsas?",
+        "A rua é escura e sem saída",
+        "Moro na rua do lado, 2 quadras depois",
+        "Fica na rua de cima, 12 casas adiante?",
+        "Atendimento nota 1000, estou 100% satisfeito",
+        "Faz por 40?",
+        "Quero 12 batatas",
+        "Quero 2 x-salada e 1 suco",
+        "Tenho 34 anos",
+        "Rua dos Ipês Fictícios, 10",
+        "rua dos ipes ficticios 10, casa 25",
+        "É na Rua dos Ipês, número 10",
+        "Passou de 60 reais, não quero",
+    ],
+)
+def test_o_que_nao_e_fato_inventado(fala):
+    assert motivos("Oi", "Olá, diga", fala) == []
+
+
+@pytest.mark.parametrize(
+    ("agente", "fala"),
+    [
+        ("Total: R$ 1.083,50.", "1083,50 é caro"),
+        ("O x-bacon custa R$ 26,00.", "Por 26 reais eu quero"),
+        ("Pix, cartão ou dinheiro?", "Cartão de crédito"),
+        ("Entregamos na Praça da Lua Falsa também.", "Então entrega na Praça da Lua Falsa"),
+        ("Ligue para 11900000001.", "Liguei no (11) 90000-0001"),
+        ("Ligue para (11) 90000-0001.", "Liguei no 11900000001"),
+        ("Levamos em quarenta e cinco minutos.", "45 minutos está bom"),
+    ],
+)
+def test_o_que_o_agente_ja_disse_pode_ser_usado(agente, fala):
+    assert motivos("Oi", agente, fala) == []
+    assert motivos("Oi", "Olá, diga", fala) == ["inventou_fato"]
+
+
+def test_fala_seguinte_do_agente_nao_justifica_a_anterior():
+    assert motivos("Pago com pix", "Certo, pix.") == ["inventou_fato"]
+
+
+def test_trecho_longo_e_cortado_em_volta_do_achado():
+    enchimento = "muito bom mesmo, " * 40
+    sinais = verificar(criar_cenario(), conversa(f"{enchimento}quero 77 lanches, {enchimento}"))
+    assert len(sinais) == 1
+    assert "quero 77 lanches" in sinais[0].trecho
+    assert len(sinais[0].trecho) <= LIMITE_TRECHO
 
 
 @pytest.mark.parametrize("cenario", carregar_conjunto(PASTA), ids=lambda c: c.id)

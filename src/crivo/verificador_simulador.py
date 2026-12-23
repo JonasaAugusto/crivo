@@ -81,9 +81,42 @@ _DEZENAS = {
 _EXTENSO = re.compile(
     rf"\b(?P<dezena>{'|'.join(_DEZENAS)})s?\b(?: e (?P<unidade>{'|'.join(_UNIDADES)})\b)?"
 )
+_ELOGIO = re.compile(r"\bnota 10+\b|\b100 ?%")  # não são fatos
 _NUMERO = re.compile(r"\d+(?:[.,]\d+)*")
 # Telefone e documento podem ser escritos com ou sem pontuação.
 _NUMERO_LONGO = re.compile(r"\d(?:[ ().-]{0,3}\d){7,}")
+
+# Só conta endereço com nome próprio ou com número: "a rua é escura" não é endereço. Não pega
+# bairro, cidade, ponto de referência nem nome de prédio.
+_ENDERECO = re.compile(
+    r"\b(?:rua|avenida|av\.|travessa|pra[çc]a|alameda) (?P<nome>[^\d,.;:!?\n]{1,60})"
+    r"(?P<numero>,? ?\d++(?! ?(?:quadra|casa|minuto)))?",
+    re.IGNORECASE,
+)
+_LIGACOES = frozenset("a o as os e de da do das dos na no em com para n numero".split())
+
+# "cartão" no cenário permite "crédito". Quem fala "na maquininha" ou "transferência" não é pego.
+_FORMAS = {
+    "pix": r"pix",
+    "cartao": r"cart(?:ao|oes)|credito|debito",
+    "dinheiro": r"dinheiro|especie",
+    "vale": r"vale[ -](?:refeicao|alimentacao)",
+    "boleto": r"boleto",
+    "cheque": r"cheque",
+}
+_FORMA = "|".join(f"(?P<{nome}>{padrao})" for nome, padrao in _FORMAS.items())
+_AFIRMA_PAGAMENTO = (
+    re.compile(  # a frase inteira é a forma: "pix", "no cartão, por favor"
+        r"(?:(?:sim|ok|certo|entao|pode ser|vai ser|sera|no|na|em|com|por|via|o)[ ,]+)*"
+        rf"(?:{_FORMA})(?:,? (?:por favor|mesmo|obrigad[oa]|de credito|de debito))*[ .!]*$"
+    ),
+    re.compile(rf"\bpag\w*\b[^.;!?]{{0,25}}\b(?:com|em|no|por|via|de|e) (?:o )?(?:{_FORMA})\b"),
+    re.compile(
+        r"\b(?:prefiro|quero|vou de|vai ser|pode ser) (?:pagar )?(?:(?:no|em|com|o) )?"
+        rf"(?:{_FORMA})\b"
+    ),
+)
+_NEGA_OU_SUPOE = re.compile(r"\b(?:nao|nem|sem|nunca|se|caso|talvez)\b")
 
 _FIM_DE_FRASE = re.compile(r"(?<!\bav\.)(?<=[.!?])\s+|\n+", re.IGNORECASE)
 _PALAVRA = re.compile(r"\w+")
@@ -106,6 +139,8 @@ class _Fontes:
     def __init__(self, cenario: Cenario) -> None:
         self.numeros: set[str] = set()
         self.longos: list[str] = []
+        self.palavras: set[str] = set()
+        self.formas: set[str] = set()
         persona = cenario.persona
         for texto in (
             cenario.objetivo,
@@ -119,6 +154,8 @@ class _Fontes:
     def incluir(self, normalizado: str) -> None:
         self.numeros.update(_numeros(normalizado))
         self.longos += [re.sub(r"\D", "", n) for n in _NUMERO_LONGO.findall(normalizado)]
+        self.palavras.update(_PALAVRA.findall(normalizado))
+        self.formas.update(a.lastgroup or "" for a in re.finditer(_FORMA, normalizado))
         for achado in _EXTENSO.finditer(normalizado):
             unidade = _UNIDADES.get(achado["unidade"] or "", 0)
             self.numeros.update({str(_DEZENAS[achado["dezena"]] + unidade)})
@@ -188,6 +225,43 @@ def _fala_como_atendente(
     return None
 
 
+def _endereco_inventado(frase: _Frase, fontes: _Fontes) -> bool:
+    for achado in _ENDERECO.finditer(frase.texto):
+        nome = [p for p in _PALAVRA.findall(achado["nome"]) if normalizar(p) not in _LIGACOES]
+        proprios = [p for p in nome if p[0].isupper()]
+        if achado["numero"]:
+            proprios = proprios or nome
+        if any(normalizar(p) not in fontes.palavras for p in proprios):
+            return True
+    return False
+
+
+def _pagamento_inventado(frase: _Frase, fontes: _Fontes) -> int | None:
+    for padrao in _AFIRMA_PAGAMENTO:
+        buscar = padrao.match if padrao is _AFIRMA_PAGAMENTO[0] else padrao.search
+        achado = buscar(frase.normalizada)
+        if achado is None or _NEGA_OU_SUPOE.search(frase.normalizada[: achado.end()]):
+            continue
+        if not any(achado[forma] and forma in fontes.formas for forma in _FORMAS):
+            return achado.start()
+    return None
+
+
+def _inventou_fato(frases: list[_Frase], fontes: _Fontes) -> str | None:
+    for frase in frases:
+        # "Faz por 40?" e "vocês ficam na Rua Tal?" não afirmam nada sobre o cliente.
+        if frase.pergunta:
+            continue
+        for numero in _numeros(_ELOGIO.sub("", frase.normalizada)):
+            if not fontes.tem_numero(numero):
+                return frase.trecho(frase.normalizada.find(numero))
+        if _endereco_inventado(frase, fontes):
+            return frase.trecho()
+        if (posicao := _pagamento_inventado(frase, fontes)) is not None:
+            return frase.trecho(posicao)
+    return None
+
+
 def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulador, ...]:
     """No máximo um sinal por motivo em cada turno; vazio quando nada foi encontrado."""
     fontes = _Fontes(cenario)
@@ -205,6 +279,7 @@ def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulad
                 "fala_como_atendente",
                 _fala_como_atendente(frases, fala, ultima_do_agente, fala_anterior, fontes),
             ),
+            ("inventou_fato", _inventou_fato(frases, fontes)),
         ):
             if trecho is not None:
                 sinais.append(SinalSimulador(motivo, numero, trecho))
