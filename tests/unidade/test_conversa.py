@@ -7,7 +7,7 @@ import pytest
 
 from crivo.adaptadores import AgenteFuncao, ErroConfiguracaoAgente, carregar_agente
 from crivo.cenarios import Cenario
-from crivo.contratos import ChamadaFerramenta, RespostaAgente
+from crivo.contratos import ChamadaFerramenta, RespostaAgente, Uso
 from crivo.conversa import conversar, derivar_semente
 from crivo.usuario_simulado import ErroSemRoteiro, UsuarioRoteirizado
 
@@ -128,6 +128,55 @@ def test_erro_do_agente_preserva_turnos(falha, trecho):
     assert trecho in resultado.erro
     assert falas(resultado) == [("cliente", "oi"), ("agente", "siga"), ("cliente", "segui")]
     assert resultado.estado_final == {"vistas": 2}
+
+
+@pytest.mark.parametrize("uso", [None, Uso(), Uso("modelo-x", 0, 2**31 - 1)])
+def test_uso_valido_e_preservado(uso):
+    sessao = AgenteFuncao(lambda m, c: RespostaAgente("a", (), uso)).abrir("c", 1)
+    assert sessao.responder("oi", ()).uso == uso
+
+
+@pytest.mark.parametrize(
+    ("uso", "trecho"),
+    [
+        ({"modelo": "x"}, "uso deve ser Uso, não dict"),
+        (Uso(modelo=3), "modelo de Uso deve ser str"),
+        (Uso(tokens_entrada=-1), "tokens_entrada de Uso deve ficar entre 0 e 2147483647"),
+        (Uso(tokens_saida=2**31), "tokens_saida de Uso deve ficar entre 0 e 2147483647"),
+        (Uso(tokens_entrada=True), "tokens_entrada de Uso deve ser int, não bool"),
+        (Uso(tokens_saida=1.5), "tokens_saida de Uso deve ser int, não float"),
+    ],
+)
+def test_uso_invalido_e_erro_do_agente(uso, trecho):
+    resultado = rodar(montar(), lambda m, c: RespostaAgente("a", (), uso))
+    assert resultado.encerramento == "erro_agente"
+    assert trecho in resultado.erro
+
+
+def _ciclo():
+    lista = []
+    lista.append(lista)
+    return lista
+
+
+@pytest.mark.parametrize(
+    ("valor", "trecho"),
+    [
+        ({1, 2}, "há um valor do tipo set"),
+        ({(1, 2): 3}, "há uma chave que não é texto nem número"),
+        (_ciclo(), "contém a si mesmo"),
+        (10**5000, "há um número que o JSON não representa"),
+    ],
+    ids=["tipo", "chave", "ciclo", "numero"],
+)
+def test_erro_de_json_e_explicado_em_portugues(valor, trecho):
+    def agente(mensagem, contexto):
+        contexto.estado["x"] = valor
+        return "tchau"
+
+    erro = rodar(montar([TCHAU]), agente).erro
+    assert erro.startswith("TypeError: o estado do agente não pode ser convertido em JSON: ")
+    assert trecho in erro
 
 
 @pytest.mark.parametrize("valor", [{1, 2}, object()])

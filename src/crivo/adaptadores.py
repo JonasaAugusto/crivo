@@ -12,23 +12,50 @@ from crivo.contratos import (
     ContextoAgente,
     RespostaAgente,
     Turno,
+    Uso,
 )
 from crivo.json_seguro import marcar_nao_finitos
 
 LIMITE_ERRO = 500
+MAXIMO_TOKENS = 2**31 - 1  # cabe no INTEGER do PostgreSQL
 
 
 class ErroConfiguracaoAgente(Exception):
     """A referência ao agente não aponta para uma função utilizável."""
 
 
+class ErroDoAgente(Exception):
+    """Erro ocorrido em outro processo. A mensagem já é a descrição, com o tipo original."""
+
+
 def descrever_erro(erro: BaseException) -> str:
     """Tipo e mensagem, sem traceback."""
+    if isinstance(erro, ErroDoAgente):
+        return str(erro)[:LIMITE_ERRO]
     try:
         mensagem = str(erro)
     except Exception:
         mensagem = "(mensagem indisponível)"
     return f"{type(erro).__name__}: {mensagem}"[:LIMITE_ERRO]
+
+
+class _TipoSemJson(TypeError):
+    pass
+
+
+def _recusar_tipo(valor: Any) -> Any:
+    raise _TipoSemJson(f"há um valor do tipo {type(valor).__name__}")
+
+
+def _explicar_json(erro: Exception) -> str:
+    """O texto original do `json` é em inglês."""
+    if isinstance(erro, _TipoSemJson):
+        return str(erro)
+    if isinstance(erro, RecursionError):
+        return "há um valor profundo demais ou que contém a si mesmo"
+    if isinstance(erro, TypeError):
+        return "há uma chave que não é texto nem número"
+    return "há um número que o JSON não representa"
 
 
 def _copiar_json(valor: Any, onde: str) -> Any:
@@ -37,9 +64,29 @@ def _copiar_json(valor: Any, onde: str) -> Any:
     NaN e infinitos viram uma marca visível: um número ruim não descarta o resto do estado.
     """
     try:
-        return json.loads(json.dumps(marcar_nao_finitos(valor), allow_nan=False))
+        texto = json.dumps(marcar_nao_finitos(valor), allow_nan=False, default=_recusar_tipo)
+        return json.loads(texto)
     except (TypeError, ValueError, RecursionError) as erro:
-        raise TypeError(f"{onde} não pode ser convertido em JSON ({erro})") from erro
+        raise TypeError(f"{onde} não pode ser convertido em JSON: {_explicar_json(erro)}") from erro
+
+
+def _conferir_uso(uso: Any) -> Uso | None:
+    if uso is None:
+        return None
+    if not isinstance(uso, Uso):
+        raise TypeError(f"uso deve ser Uso, não {type(uso).__name__}")
+    if uso.modelo is not None and not isinstance(uso.modelo, str):
+        raise TypeError("o modelo de Uso deve ser str")
+    for nome in ("tokens_entrada", "tokens_saida"):
+        valor = getattr(uso, nome)
+        if valor is None:
+            continue
+        # bool é um int em Python, mas aqui só pode ser engano.
+        if isinstance(valor, bool) or not isinstance(valor, int):
+            raise TypeError(f"{nome} de Uso deve ser int, não {type(valor).__name__}")
+        if not 0 <= valor <= MAXIMO_TOKENS:
+            raise ValueError(f"{nome} de Uso deve ficar entre 0 e {MAXIMO_TOKENS}")
+    return uso
 
 
 def _conferir_resposta(retorno: Any) -> RespostaAgente:
@@ -58,7 +105,7 @@ def _conferir_resposta(retorno: Any) -> RespostaAgente:
             raise TypeError("ChamadaFerramenta precisa de nome (str) e argumentos (dict)")
         argumentos = _copiar_json(chamada.argumentos, f"argumentos de {chamada.nome}")
         chamadas.append(ChamadaFerramenta(chamada.nome, argumentos))
-    return RespostaAgente(retorno.texto, tuple(chamadas))
+    return RespostaAgente(retorno.texto, tuple(chamadas), _conferir_uso(retorno.uso))
 
 
 async def _aguardar(retorno: Any) -> Any:

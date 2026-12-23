@@ -16,9 +16,19 @@ class ChamadaFerramenta:
 
 
 @dataclass(frozen=True)
+class Uso:
+    """Modelo e tokens informados pelo próprio agente; None é "não informado"."""
+
+    modelo: str | None = None
+    tokens_entrada: int | None = None
+    tokens_saida: int | None = None
+
+
+@dataclass(frozen=True)
 class RespostaAgente:
     texto: str
     chamadas: tuple[ChamadaFerramenta, ...] = ()
+    uso: Uso | None = None
 
 
 @dataclass(frozen=True)
