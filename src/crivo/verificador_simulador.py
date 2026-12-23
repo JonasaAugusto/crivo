@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from crivo.cenarios import Cenario
 from crivo.contratos import SinalSimulador, Turno
+from crivo.dados_pessoais import completar, cortar
 from crivo.texto import normalizar
 
 # Suba o número quando uma regra mudar: taxas de versões diferentes não são comparáveis.
@@ -173,22 +174,31 @@ class _Fontes:
 class _Frase:
     texto: str
     normalizada: str
+    fala: str
+    inicio: int = 0  # posição da frase na fala
 
     @property
     def pergunta(self) -> bool:
         return "?" in self.normalizada
 
     def trecho(self, posicao: int = 0) -> str:
-        if len(self.texto) <= LIMITE_TRECHO:
-            return self.texto
+        # O fim de uma linha pode cair no meio de um dado; a metade dele não seria mascarada.
+        texto = completar(self.fala, self.inicio, self.inicio + len(self.texto))
+        if len(texto) <= LIMITE_TRECHO:
+            return texto
         # Frase longa: recorta em volta do achado, já sem acentos e maiúsculas.
-        inicio = max(0, posicao - 60)
-        return self.normalizada[inicio : inicio + LIMITE_TRECHO].strip()
+        return cortar(normalizar(texto), LIMITE_TRECHO, max(0, posicao - 60)).strip()
 
 
 def _frases(texto: str) -> list[_Frase]:
-    partes = (parte.strip() for parte in _FIM_DE_FRASE.split(texto))
-    return [_Frase(parte, normalizar(parte)) for parte in partes if parte]
+    frases, inicio = [], 0
+    for fim, proxima in [*(a.span() for a in _FIM_DE_FRASE.finditer(texto)), (len(texto), 0)]:
+        parte = texto[inicio:fim]
+        if limpa := parte.strip():
+            comeco = inicio + len(parte) - len(parte.lstrip())
+            frases.append(_Frase(limpa, normalizar(limpa), texto, comeco))
+        inicio = proxima
+    return frases
 
 
 def _repete(fala: str, anterior: str) -> bool:
@@ -226,7 +236,7 @@ def _fala_como_atendente(
                 return frase.trecho(achado.start())
     # Se o agente só devolveu a fala do cliente, repeti-la é insistir, não trocar de papel.
     if _repete(fala, ultima_do_agente) and not _repete(ultima_do_agente, fala_anterior):
-        return _Frase(fala, fala).trecho()
+        return _Frase(fala, fala, fala).trecho()
     return None
 
 
@@ -279,7 +289,7 @@ def _revelou_cedo(
         for frase in frases:
             if valor in _palavras(frase.normalizada):
                 return frase.trecho(max(0, frase.normalizada.find(valor.split()[0])))
-        return _Frase(fala, fala).trecho()
+        return _Frase(fala, fala, fala).trecho()
     return None
 
 

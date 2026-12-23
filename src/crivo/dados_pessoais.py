@@ -286,6 +286,16 @@ def cortar(texto: str, limite: int, inicio: int = 0) -> str:
     return texto[inicio : max(inicio, fim)] + "..."
 
 
+def completar(texto: str, inicio: int, fim: int) -> str:
+    """O trecho pedido, estendido para conter inteiro o dado que estiver nas bordas dele."""
+    for a, b in _indivisiveis(texto, inicio, fim):
+        if a < inicio < b:
+            inicio = a
+        if a < fim < b:
+            fim = b
+    return texto[inicio:fim]
+
+
 def _forma_unica(tipo: str, dado: str) -> str:
     """O mesmo dado escrito de outro jeito dá a mesma forma."""
     dado = re.sub(r"\s", "", dado.translate(_EQUIVALENTES)).casefold()

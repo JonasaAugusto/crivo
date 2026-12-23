@@ -3,6 +3,7 @@
 import copy
 import random
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -19,6 +20,7 @@ from crivo.contratos import (
 from crivo.conversa import conversar
 from crivo.dados_pessoais import conhecidos_do_cenario, mascarar, mascarar_texto, proteger
 from crivo.usuario_simulado import UsuarioRoteirizado
+from crivo.verificador_simulador import LIMITE_TRECHO, verificar
 
 
 def _digito(valores, maior_peso):
@@ -727,6 +729,29 @@ def test_evidencia_mascara_o_que_o_json_disfarca():
     assert veredito.evidencia == (
         'y: esperado "y"; encontrado {"[CPF]": "z", "a": "[TELEFONE]", "b": "[CPF]"}'
     )
+
+
+@pytest.mark.parametrize(("tipo", "dado"), CORTAVEIS_EM_LISTA)
+def test_corte_do_trecho_do_simulador_nao_deixa_pedaco_do_dado(tipo, dado):
+    cenario = criar_cenario()
+    for n in range(LIMITE_TRECHO):
+        fala = f"{'z' * 300} {dado} {'z' * (n % 70)} seja bem-vindo {'z' * n} {dado} {'z' * 300}"
+        resultado = ResultadoConversa("teste", 1, (Turno("cliente", fala),), "satisfeito", {})
+        sinais = verificar(cenario, resultado.turnos)
+        protegido, _ = proteger(cenario, replace(resultado, simulador_invalido=sinais), [])
+        (sinal, *_) = protegido.simulador_invalido
+        assert "seja bem-vindo" in sinal.trecho
+        assert len(sinais[0].trecho) <= LIMITE_TRECHO
+        sem_pedaco(sinal.trecho.replace("seja bem-vindo", ""), tipo, dado)
+
+
+def test_fim_de_frase_no_meio_do_dado_nao_deixa_pedaco():
+    partido = formatar("###.###.###-\n##", cpf())
+    turnos = (Turno("cliente", f"sou {partido} seja bem-vindo"),)
+    sinais = verificar(criar_cenario(), turnos)
+    resultado = ResultadoConversa("teste", 1, turnos, "satisfeito", {}, None, sinais)
+    protegido, _ = proteger(criar_cenario(), resultado, [])
+    assert [s.trecho for s in protegido.simulador_invalido] == ["[CPF] seja bem-vindo", "sou [CPF]"]
 
 
 def test_proteger_conversa_com_muitos_dados_termina_rapido():
