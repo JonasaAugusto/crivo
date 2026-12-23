@@ -15,7 +15,8 @@ class ErroBanco(Exception):
     pass
 
 
-def criar_motor(url: str) -> Engine:
+def criar_motor(url: str, *, conexoes: int | None = None) -> Engine:
+    """`conexoes` fixa o máximo de conexões abertas; sem ele, vale o padrão do SQLAlchemy."""
     # As mensagens não encadeiam o erro original para nunca exibir a URL, que contém a senha.
     try:
         endereco = make_url(url)
@@ -23,8 +24,9 @@ def criar_motor(url: str) -> Engine:
         raise ErroBanco("CRIVO_BANCO_URL inválida. Veja o formato em .env.example.") from None
     if endereco.drivername not in ("postgresql", "postgresql+psycopg"):
         raise ErroBanco("CRIVO_BANCO_URL precisa começar com postgresql+psycopg://.")
+    pool = {} if conexoes is None else {"pool_size": conexoes, "max_overflow": 0}
     return create_engine(
-        endereco.set(drivername="postgresql+psycopg"), connect_args={"connect_timeout": 5}
+        endereco.set(drivername="postgresql+psycopg"), connect_args={"connect_timeout": 5}, **pool
     )
 
 

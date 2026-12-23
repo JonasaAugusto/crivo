@@ -4,7 +4,7 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.util import CommandError
 from sqlalchemy import Engine, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, TimeoutError
 from sqlalchemy.orm import Session
 
 from crivo.banco.conexao import (
@@ -270,3 +270,16 @@ def test_config_ausente_orienta_a_copiar_o_exemplo(monkeypatch, tmp_path, valor)
         monkeypatch.setenv("CRIVO_BANCO_URL", valor)
     with pytest.raises(ErroConfiguracao, match=r"\.env\.example"):
         Config.carregar()
+
+
+def test_limite_de_conexoes_do_motor(banco_url):
+    motor = criar_motor(banco_url, conexoes=1)
+    try:
+        with motor.connect():
+            assert motor.pool.size() == 1
+            assert motor.pool.overflow() == 0  # nenhuma além do limite
+            motor.pool._timeout = 0.1
+            with pytest.raises(TimeoutError), motor.connect():
+                pass
+    finally:
+        motor.dispose()
