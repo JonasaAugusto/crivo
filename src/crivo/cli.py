@@ -177,12 +177,10 @@ def rodar(
             repeticoes=repeticoes,
             tempo_turno=tempo_limite,
         )
-        resumo = continuar(
-            motor,
-            criar(motor, cenarios, config),
-            concorrencia=concorrencia,
-            ao_concluir=_mostrar,
-        )
+        execucao_id = criar(motor, cenarios, config)
+        # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
+        _escrever(f"Execução: {execucao_id}")
+        resumo = continuar(motor, execucao_id, concorrencia=concorrencia, ao_concluir=_mostrar)
         if resumo.estado != "concluida":
             raise ErroExecucao(
                 f"A execução {resumo.execucao_id} ficou como {resumo.estado}. {resumo.motivo} "
@@ -193,7 +191,6 @@ def rodar(
         f"Conversas: {resumo.concluidas}. Critérios que passaram: {resumo.criterios_passaram}. "
         f"Critérios que falharam: {resumo.criterios_falharam}."
     )
-    _escrever(f"Execução: {resumo.execucao_id}")
     _escrever(AVISO)
 
 

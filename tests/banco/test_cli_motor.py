@@ -93,6 +93,13 @@ def test_valor_recusado_cita_a_opcao_e_nao_grava(crivo, banco_url, opcao, valor,
     assert quantas_execucoes(banco_url) == antes
 
 
+def test_id_aparece_antes_da_primeira_conversa(crivo, banco_proprio, pasta):
+    processo = crivo("rodar", pasta, url=banco_proprio)
+    saiu(processo, 0)
+    primeira = processo.stdout.splitlines()[0]
+    assert primeira == f"Execução: {id_mostrado(processo)}"
+
+
 def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):
     referencia = agente("print('RUÍDO'); time.sleep(60 * ('caso 2' in mensagem)); return 'ok'")
     processo = crivo("rodar", pasta, "--agente", referencia, "--tempo-limite", 1, url=banco_proprio)
