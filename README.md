@@ -248,6 +248,13 @@ uv run pytest                  # tudo; exige o banco ligado
 
 Os testes de banco criam bancos temporários e apagam só os que criaram.
 
+Para conferir o projeto em um clone novo, com banco e porta próprios, que são removidos no final:
+
+```bash
+uv run python ferramentas/clone_limpo.py
+uv run python ferramentas/clone_limpo.py --linux   # também roda a suíte em um contêiner Linux
+```
+
 ## Limites
 
 - O teto depende do que você declara e do que o agente informa. Se uma chamada custar mais que o máximo declarado, o gasto real pode passar do teto; o Crivo registra o valor e para. Chamadas que o agente faz e não informa em `Uso` não aparecem.
@@ -258,7 +265,7 @@ Os testes de banco criam bancos temporários e apagam só os que criaram.
 - O modo simulado prova que a plataforma funciona. Ele não mede a qualidade de um LLM.
 - Cinco cenários não sustentam conclusão estatística.
 - O repositório usa só dados fictícios.
-- Testado no Windows 11. Linux e macOS ainda não foram verificados.
+- Testado no Windows 11 e em Linux x86-64, em um contêiner Debian. O macOS ainda não foi verificado.
 
 ## Planejado, ainda não existe
 
