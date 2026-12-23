@@ -15,9 +15,11 @@ pode parecer celular ou CPF. Entre deixar vazar e marcar demais, a escolha foi m
 
 import re
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import Any
 
 from crivo.cenarios import Cenario
+from crivo.contratos import ChamadaFerramenta, ResultadoConversa, Turno, Veredito
 
 # Texto colado traz espaços e hífens de vários tipos. A troca é de um caractere por um, para que
 # as posições continuem valendo no texto original. A quebra de linha é mantida.
@@ -296,3 +298,35 @@ def mascarar(valor: Any, conhecidos: frozenset[str] = frozenset()) -> Any:
     if isinstance(valor, int):
         return _mascarar_inteiro(valor, conhecidos)
     return valor
+
+
+def _proteger_turno(turno: Turno, conhecidos: frozenset[str]) -> Turno:
+    chamadas = turno.chamadas
+    if chamadas is not None:
+        chamadas = tuple(
+            ChamadaFerramenta(
+                mascarar_texto(chamada.nome, conhecidos), mascarar(chamada.argumentos, conhecidos)
+            )
+            for chamada in chamadas
+        )
+    return replace(turno, texto=mascarar_texto(turno.texto, conhecidos), chamadas=chamadas)
+
+
+def proteger(
+    cenario: Cenario, resultado: ResultadoConversa, vereditos: list[Veredito]
+) -> tuple[ResultadoConversa, list[Veredito]]:
+    """Mascara tudo o que vai ser gravado ou mostrado. Chame depois de avaliar."""
+    conhecidos = conhecidos_do_cenario(cenario)
+    sinais = resultado.simulador_invalido
+    if sinais is not None:
+        sinais = tuple(replace(s, trecho=mascarar_texto(s.trecho, conhecidos)) for s in sinais)
+    protegido = replace(
+        resultado,
+        turnos=tuple(_proteger_turno(turno, conhecidos) for turno in resultado.turnos),
+        estado_final=mascarar(resultado.estado_final, conhecidos),
+        erro=None if resultado.erro is None else mascarar_texto(resultado.erro, conhecidos),
+        simulador_invalido=sinais,
+    )
+    return protegido, [
+        replace(v, evidencia=mascarar_texto(v.evidencia, conhecidos)) for v in vereditos
+    ]

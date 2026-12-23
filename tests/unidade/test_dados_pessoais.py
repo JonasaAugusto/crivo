@@ -5,7 +5,14 @@ import copy
 import pytest
 
 from crivo.cenarios import Cenario
-from crivo.dados_pessoais import conhecidos_do_cenario, mascarar, mascarar_texto
+from crivo.contratos import (
+    ChamadaFerramenta,
+    ResultadoConversa,
+    SinalSimulador,
+    Turno,
+    Veredito,
+)
+from crivo.dados_pessoais import conhecidos_do_cenario, mascarar, mascarar_texto, proteger
 
 
 def _digito(valores, maior_peso):
@@ -463,3 +470,45 @@ def test_inteiro_que_nao_e_dado_pessoal(valor):
 def test_inteiro_conhecido_do_cenario_continua_inteiro():
     conhecidos = conhecidos_do_cenario(criar_cenario(fatos_ocultos={"t": "(11) 90000-0001"}))
     assert mascarar([11900000001, 11900000002], conhecidos) == [11900000001, "[TELEFONE]"]
+
+
+def veredito(evidencia):
+    return Veredito("c", "texto", "falhou", evidencia, "texto@1")
+
+
+def test_proteger_cobre_tudo_o_que_e_gravado():
+    dado = cpf()
+    resultado = ResultadoConversa(
+        cenario_id="teste",
+        semente=1190000001,
+        turnos=(
+            Turno("cliente", "meu número é 11 90000-0001"),
+            Turno("agente", f"CPF {dado}", (ChamadaFerramenta("buscar", {"cpf": dado, "n": 2}),)),
+        ),
+        encerramento="erro_agente",
+        estado_final={"cliente": {"cpf": dado}},
+        erro=f"cadastro {dado} não existe",
+        simulador_invalido=(SinalSimulador("inventou_fato", 1, f"sou {dado}"),),
+    )
+    cenario = criar_cenario(fatos_ocultos={"telefone": "11 90000-0001"})
+    protegido, vereditos = proteger(cenario, resultado, [veredito(f'cpf = "{dado}"')])
+    assert protegido == ResultadoConversa(
+        cenario_id="teste",
+        semente=1190000001,
+        turnos=(
+            Turno("cliente", "meu número é 11 90000-0001"),
+            Turno("agente", "CPF [CPF]", (ChamadaFerramenta("buscar", {"cpf": "[CPF]", "n": 2}),)),
+        ),
+        encerramento="erro_agente",
+        estado_final={"cliente": {"cpf": "[CPF]"}},
+        erro="cadastro [CPF] não existe",
+        simulador_invalido=(SinalSimulador("inventou_fato", 1, "sou [CPF]"),),
+    )
+    assert vereditos == [veredito('cpf = "[CPF]"')]
+    assert proteger(cenario, protegido, vereditos) == (protegido, vereditos)
+    assert dado in resultado.turnos[1].texto
+
+
+def test_proteger_preserva_o_que_nao_foi_informado():
+    resultado = ResultadoConversa("teste", 1, (Turno("agente", "oi", None),), "satisfeito", None)
+    assert proteger(criar_cenario(), resultado, []) == (resultado, [])
