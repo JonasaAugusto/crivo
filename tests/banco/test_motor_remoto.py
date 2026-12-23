@@ -1,8 +1,13 @@
 """Motor com agentes remotos e cliente por LLM: servidores locais e PostgreSQL de verdade."""
 
 import json
+import os
+import signal
+import subprocess
+import sys
 import threading
 import time
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -786,3 +791,97 @@ def test_cliente_que_ja_falou_nao_para_a_execucao(motor_proprio, lanchonete, cli
     execucao_id = criar(motor_proprio, CENARIOS, config)
     resumo = continuar(motor_proprio, execucao_id, concorrencia=1)
     assert (resumo.estado, resumo.concluidas) == ("concluida", 20)
+
+
+CONTINUAR = """
+import os, sys, uuid
+from crivo.banco.conexao import criar_motor
+from crivo.execucao import continuar
+print(os.getpid(), flush=True)
+continuar(criar_motor(os.environ["CRIVO_BANCO_URL"]), uuid.UUID(sys.argv[1]), concorrencia=8)
+"""
+
+
+def test_morte_do_processo_nao_repete_conversa_nem_perde_custo(
+    motor_proprio, banco_proprio, cliente_llm, esperar
+):
+    def atender(pedido):
+        time.sleep(0.03)
+        return resposta_com_dados()
+
+    def falar(pedido):
+        time.sleep(0.03)
+        return fala_com_dados(pedido) | {
+            "model": "pago",
+            "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 250_000},
+        }
+
+    agente, cliente = cliente_llm(atender), cliente_llm(falar)
+    config = ConfigExecucao(
+        {"A": remoto(ConfigHttp(agente.url), modelo="livre")},
+        repeticoes=10,
+        teto=D(1000),
+        precos=PRECOS,
+        simulador=simular(cliente, CLIENTE_PAGO),
+    )
+    cenarios = [curto(f"c{i}", criterios=CRITERIOS_DE_DADO) for i in range(6)]
+    execucao_id = criar(motor_proprio, cenarios, config)
+
+    def conversas() -> dict[int, str]:
+        consulta = """
+            SELECT c.tarefa_id, to_jsonb(c)::text
+                || (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM turno t
+                    WHERE t.conversa_id = c.id)::text
+                || (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.id) FROM veredito v
+                    WHERE v.conversa_id = c.id)::text
+            FROM conversa c
+        """
+        with motor_proprio.connect() as conexao:
+            linhas = conexao.execute(text(consulta)).all()
+        assert len(linhas) == len(dict(map(tuple, linhas)))
+        return dict(map(tuple, linhas))
+
+    def atendidas() -> Counter[int]:
+        """Pedidos que o agente recebeu de cada tarefa."""
+        return Counter(int(p.json["conversa_id"].split(":")[1]) for p in agente.pedidos if p.corpo)
+
+    processo = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", CONTINUAR, str(execucao_id)],
+        env=os.environ | {"CRIVO_BANCO_URL": banco_proprio},
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        # No Windows, o python do ambiente virtual é um lançador: morre quem escreveu o PID.
+        pid = int(processo.stdout.readline())
+        esperar(lambda: len(conversas()) >= 15)
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    finally:
+        processo.kill()
+        processo.communicate(timeout=10)
+    time.sleep(0.2)  # os servidores terminam de anotar o que já tinham recebido
+    antes, atendidas_antes = conversas(), atendidas()
+    assert 15 <= len(antes) < 60
+    assert estado(motor_proprio, execucao_id)[0] == "rodando"
+    assert vazados(tudo_que_esta_gravado(motor_proprio)) == set()
+
+    resumo = continuar(motor_proprio, execucao_id, concorrencia=8)
+    assert (resumo.estado, resumo.concluidas) == ("concluida", 60)
+    depois = conversas()
+    assert len(depois) == 60
+    assert antes.items() <= depois.items()
+    assert {t: atendidas()[t] for t in antes} == {t: atendidas_antes[t] for t in antes}
+    assert vazados(tudo_que_esta_gravado(motor_proprio)) == set()
+
+    with Session(motor_proprio) as sessao:
+        chamadas = sessao.execute(
+            select(Chamada.estado, Chamada.custo, Chamada.debitado).where(
+                Chamada.papel == "simulador"
+            )
+        ).all()
+    # Quem recebeu um pedido pode ter cobrado: cada um tem o seu débito, cheio se ficou órfão.
+    assert len(chamadas) >= len(cliente.pedidos)
+    assert {tuple(c) for c in chamadas} <= {("concluida", D(2), D(2)), ("orfa", None, D("3.5"))}
+    assert "orfa" in tudo_que_esta_gravado(motor_proprio)  # a morte pegou chamadas no meio
+    gasto, reservado = estado(motor_proprio, execucao_id)[2:]
+    assert (gasto, reservado) == (sum(c.debitado for c in chamadas), 0)
