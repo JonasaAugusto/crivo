@@ -290,3 +290,70 @@ def test_o_que_nao_e_cartao():
         formatar("## ## ## ## ## ## ## ##", certo),
     ):
         assert mascarar_texto(texto) == texto
+
+
+@pytest.mark.parametrize("ddd", ["11", "21", "55", "85", "99"])
+@pytest.mark.parametrize(
+    "modelo",
+    [
+        "(##) 90000-0001",
+        "(##)90000-0001",
+        "(##) 9 0000-0001",
+        "( ## ) 90000-0001",
+        "## 90000-0001",
+        "## 90000 0001",
+        "## 9 0000 0001",
+        "## 900 000 001",
+        "##-90000-0001",
+        "##.90000.0001",
+        "##900000001",
+        "0## 90000-0001",
+        "(0##) 90000-0001",
+        "(0xx##) 90000-0001",
+        "0 15 ## 90000-0001",
+        "+55 ## 90000-0001",
+        "+55 (##) 90000-0001",
+        "+55##900000001",
+        "55##900000001",
+        "+55 ## 90000\u20110001",
+        "+55\u00a0##\u00a090000\u20130001",
+        "(##)\n90000-0001",
+        "(##) 90000\n0001",
+        "(##) 90000-\r\n0001",
+        "(##) 3000-0001",
+        "## 3000-0001",
+        "## 3000 0001",
+        "##30000001",
+        "+55 ## 3000-0001",
+        "55##30000001",
+    ],
+)
+def test_telefone(modelo, ddd):
+    confere(formatar(modelo, ddd), "[TELEFONE]")
+
+
+def test_telefone_em_enderecos_da_internet():
+    assert mascarar_texto("https://wa.me/5511900000001?text=oi") == (
+        "https://wa.me/[TELEFONE]?text=oi"
+    )
+    assert mascarar_texto("tel:+5511900000001") == "tel:[TELEFONE]"
+    # Celular copiado do WhatsApp vem entre marcas invisíveis de direção do texto.
+    assert mascarar_texto("\u202a+55 11 90000\u20110001\u202c") == "\u202a[TELEFONE]\u202c"
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "90000-0001",  # sem DDD
+        "(20) 90000-0001",  # DDD que não existe
+        "(11) 80000-0001",
+        "0800 000 0001",
+        "+1 (212) 555-0100",
+        "0,11900000001",
+        "x-salada 22\n2200\n2600",
+        "1190000000100",
+        "1766500000",  # horário em segundos
+    ],
+)
+def test_o_que_nao_e_telefone(texto):
+    assert mascarar_texto(texto) == texto

@@ -62,9 +62,25 @@ _UUID_SEM_HIFEN = re.compile(
 # códigos de barras, que começam por 789, e horários em milissegundos.
 _COMECO_DE_CARTAO = re.compile(r"(?<!\d)(?=[3-6]\d{3}|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)")
 _GRUPO_DE_CARTAO = re.compile(r"[ \n.-]{0,4}(\d{1,19})(?!\d)")
+# Abaixo de 16 dígitos só há Visa antigo (4), Diners e Amex (3). Sem isto, um telefone com 55 na
+# frente passaria por cartão.
+_TAMANHO_MINIMO = {"4": 13, "3": 14}
 # Fora estes, todo grupo tem quatro dígitos ou mais. Sem a regra, uma lista de quantidades
 # passaria por cartão uma vez a cada dez.
 _GRUPOS_CURTOS = {(4, 4, 4, 1), (4, 3, 3, 3), (4, 4, 4, 4, 3)}
+_DDD = r"(?:1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9])"
+# O parêntese só faz parte do telefone se fechar logo depois do DDD.
+_ABRE = r"(?:\((?=[ \dx]{2,8}\)) ?)?"
+# +55, zero e código da operadora são opcionais. O celular começa por 9 e pode ter uma quebra de
+# linha no meio; o fixo não, porque uma lista de preços em linhas teria o mesmo desenho.
+_TELEFONE = re.compile(
+    r"(?<!\d)(?<!\b0[.,])(?:(?:\+ ?|00 ?)?55[ .-]{0,3})?"
+    rf"{_ABRE}(?:0[ .-]?(?:(?:xx|\d\d)[ .-]?)?)?{_ABRE}{_DDD}(?:"
+    r"[ \n]?\)?[ \n.-]{0,3}9(?:[ .-]?\d{4}[ \n.-]{0,3}\d{4}|\d\d[ .-]{1,3}\d{3}[ .-]{1,3}\d{3})"
+    r"| ?\)?[ .-]{0,3}[2-5]\d{3}[ .-]{0,3}\d{4}"
+    r")(?!\d)",
+    re.IGNORECASE,
+)
 # Do arroba em diante. O nome antes dele é lido de trás para a frente, para não varrer o texto
 # inteiro a cada letra.
 _DO_ARROBA = re.compile(
@@ -145,7 +161,7 @@ def _cartoes(texto: str) -> Iterator[_Trecho]:
             if len(numero) > 19:
                 break
             desenho = min(tamanhos) >= 4 or tuple(tamanhos) in _GRUPOS_CURTOS
-            if len(numero) >= 13 and desenho and _luhn(numero):
+            if len(numero) >= _TAMANHO_MINIMO.get(numero[0], 16) and desenho and _luhn(numero):
                 fim = posicao
         if fim is not None:
             yield comeco.start(), fim
@@ -182,6 +198,7 @@ _DETECTORES: tuple[tuple[str, _Detector], ...] = (
     ("CNPJ", _procurar(_CNPJ_ALFANUMERICO, _cnpj_valido)),
     ("CARTÃO", _cartoes),
     ("CPF", _procurar(_CPF, _cpf_valido)),
+    ("TELEFONE", _todos(_TELEFONE)),
 )
 
 
