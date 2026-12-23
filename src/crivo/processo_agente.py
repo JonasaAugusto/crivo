@@ -40,6 +40,8 @@ def _separar_protocolo() -> tuple[int, int]:
     os.dup2(nulo, 0)
     os.close(nulo)
     os.dup2(2, 1)
+    # Como na CLI: a página de código local do Windows perderia os acentos.
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     sys.stdout = sys.stderr
     return entrada, saida
 
