@@ -55,8 +55,11 @@ está acima, diga que não sabe.
 
 Responda só com um JSON neste esquema, com "mensagem" de até $limite caracteres:
 $esquema
-"estado" é "continua" enquanto a conversa segue; "satisfeito" só quando o que você quer foi \
-atendido; "desistiu" quando você desiste; "sem_saida" quando não há mais como avançar."""
+"estado" diz se a conversa segue. Com qualquer valor que não seja "continua", ela acaba na hora \
+e o atendente não responde mais. Por isso, use "continua" sempre que esperar uma resposta, até \
+quando aceita, confirma ou pede para cancelar. Use "satisfeito" só depois que o atendente \
+avisar que está tudo concluído; "desistiu" só depois que ele responder ao cancelamento, ou se \
+você vai embora sem esperar resposta; "sem_saida" quando não há mais como avançar."""
 _FATO = "- $nome: $valor"
 _FATO_COM_REGRA = "- $nome: $valor (só conte depois que o atendente falar em: $trechos)"
 _SEM_FATOS = "- Nada além do que está acima."
