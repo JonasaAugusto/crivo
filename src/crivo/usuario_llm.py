@@ -70,6 +70,10 @@ VERSAO_PROMPT = _calcular_versao(
 )
 
 
+class ConversaNaoCabe(FalaInvalida):
+    """O pedido passaria do contexto e não foi enviado. Tentar de novo daria no mesmo."""
+
+
 class _Resposta(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -144,6 +148,10 @@ class UsuarioLLM:
         try:
             resposta = self._cliente.completar(mensagens, semente=semente, esquema=ESQUEMA)
         except ErroLLM as erro:
+            if erro.uso is None:
+                # Só o pedido recusado antes do envio vem sem uso: aqui o zero é conhecido.
+                nada = Uso(tokens_entrada=0, tokens_saida=0)
+                raise ConversaNaoCabe(f"O cliente simulado parou: {erro}", nada) from None
             raise FalaInvalida(f"O cliente simulado falhou: {erro}", erro.uso) from None
         return _ler_fala(resposta.texto, resposta.uso)
 

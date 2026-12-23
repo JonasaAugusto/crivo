@@ -10,7 +10,7 @@ from crivo.cenarios import Cenario
 from crivo.contratos import FalaCliente, FalaInvalida, Turno, Uso
 from crivo.llm import ClienteLLM, ParametrosLLM
 from crivo.rede import Politica
-from crivo.usuario_llm import ESQUEMA, VERSAO_PROMPT, UsuarioLLM
+from crivo.usuario_llm import ESQUEMA, VERSAO_PROMPT, ConversaNaoCabe, UsuarioLLM
 
 LOCAL = Politica()
 HISTORICO = (Turno("cliente", "Oi, quero pizza"), Turno("agente", "Qual o endereço?"))
@@ -254,3 +254,21 @@ def test_fala_que_nao_serve_leva_o_uso_e_nao_repete_o_texto(ligar, resposta, tre
 def test_fala_no_limite_de_caracteres_e_aceita(ligar):
     _, usuario = ligar(dizer("é" * 500))
     assert usuario.falar(()).texto == "é" * 500
+
+
+@pytest.mark.parametrize("limites", [{"max_entrada": 1500}, {"contexto": 1800}])
+def test_conversa_que_nao_cabe_nem_e_enviada(ligar, limites):
+    servidor, usuario = ligar(dizer(), **limites)
+    usuario.falar(HISTORICO)
+    with pytest.raises(ConversaNaoCabe, match="max_entrada|contexto") as erro:
+        usuario.falar((HISTORICO[0], Turno("agente", "a" * 3000)))
+    assert len(servidor.pedidos) == 1
+    assert erro.value.uso == Uso(None, 0, 0)  # nada saiu, então nada foi cobrado
+
+
+def test_resposta_sem_uso_continua_com_custo_desconhecido(ligar):
+    _, usuario = ligar(corpo("solto") | {"usage": None})
+    with pytest.raises(FalaInvalida) as erro:
+        usuario.falar(())
+    assert not isinstance(erro.value, ConversaNaoCabe)
+    assert erro.value.uso == Uso("m", None, None)
