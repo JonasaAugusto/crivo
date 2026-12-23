@@ -11,6 +11,7 @@ from crivo.banco.modelos import Conversa, Execucao
 
 CENARIOS = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 SIMPLES = CENARIOS / "pedido-simples.yaml"
+TOTAL = len(list(CENARIOS.glob("*.yaml")))
 
 
 def erro_claro(processo) -> str:
@@ -32,7 +33,7 @@ def test_validar_nao_precisa_de_banco(crivo):
     processo = crivo("validar", CENARIOS)
     assert processo.returncode == 0, processo.stderr
     assert "pedido-simples: válido" in processo.stdout
-    assert "Cenários válidos: 5" in processo.stdout
+    assert processo.stdout.splitlines()[-1] == f"Cenários válidos: {TOTAL}"
 
 
 def test_ajuda_redirecionada_mantem_acentos(crivo):
@@ -74,9 +75,10 @@ def test_agente_local_com_erro_em_um_cenario_nao_para_os_demais(crivo, banco_pro
     motor = criar_motor(banco_proprio)
     with Session(motor) as sessao:
         assert sessao.scalars(select(Execucao.estado)).all() == ["concluida"]
-        conversas = sessao.scalars(select(Conversa).order_by(Conversa.ordem)).all()
-        assert len(conversas) == 5
-        assert conversas[3].estado_final["media"] == {"$numero_nao_finito": "NaN"}
+        conversas = {c.cenario_versao.cenario_id: c for c in sessao.scalars(select(Conversa))}
+        assert len(conversas) == TOTAL
+        estado = conversas["pedido-simples"].estado_final
+        assert estado["media"] == {"$numero_nao_finito": "NaN"}
     motor.dispose()
 
 
