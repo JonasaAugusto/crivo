@@ -19,7 +19,7 @@ from crivo.contratos import (
     Uso,
 )
 from crivo.dados_pessoais import conhecidos_do_cenario, mascarar_texto
-from crivo.llm import MAIOR_INTEIRO, ClienteLLM, ErroLLM
+from crivo.llm import MAIOR_INTEIRO, ClienteLLM, ErroLLM, estimar_entrada
 from crivo.rede import Cortado, ErroRede
 
 LIMITE_FALA = 500  # caracteres
@@ -150,6 +150,7 @@ class UsuarioLLM:
         self._cliente = cliente
         self._turno = -1  # tamanho do histórico no último pedido
         self._tentativa = 0
+        self._tokens_entrada = 0  # da última fala aceita
 
     def falar(self, historico: tuple[Turno, ...]) -> FalaCliente:
         """Pede a próxima fala. Chamar de novo com o mesmo histórico é uma nova tentativa."""
@@ -162,13 +163,31 @@ class UsuarioLLM:
                 # Só o pedido recusado antes do envio vem sem uso: aqui o zero é conhecido.
                 nada = Uso(tokens_entrada=0, tokens_saida=0)
                 raise ConversaNaoCabe(f"O cliente simulado parou: {erro}", nada) from None
+            # A mesma conta do ClienteLLM, que não diz em separado qual foi o problema.
+            lidos = erro.uso.tokens_entrada
+            if lidos is not None and lidos * 8 < estimar_entrada(mensagens, ESQUEMA):
+                raise SimuladorIndisponivel(f"O cliente simulado parou: {erro}") from None
             raise FalaInvalida(f"O cliente simulado falhou: {erro}", erro.uso) from None
         except Cortado:
             raise PararConversa("A execução está sendo interrompida.") from None
         except ErroRede as erro:
             falha = SimuladorInstavel if erro.passageiro else SimuladorIndisponivel
             raise falha(f"O cliente simulado está fora do ar: {erro}") from None
-        return _ler_fala(resposta.texto, resposta.uso)
+        fala = _ler_fala(resposta.texto, resposta.uso)
+        self._conferir_crescimento(resposta.uso.tokens_entrada)
+        return fala
+
+    def _conferir_crescimento(self, tokens: int | None) -> None:
+        """As mensagens só crescem; se a entrada diminuiu, o servidor cortou o início."""
+        if tokens is None:
+            return
+        if tokens < self._tokens_entrada:
+            raise SimuladorIndisponivel(
+                f"O servidor do cliente simulado leu {tokens} tokens, menos que os "
+                f"{self._tokens_entrada} de um turno anterior: ele cortou o início da conversa. "
+                "Aumente o contexto configurado no servidor."
+            )
+        self._tokens_entrada = tokens
 
     def _converter(self, turno: Turno) -> dict[str, str]:
         if turno.papel == "agente":

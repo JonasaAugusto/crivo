@@ -320,3 +320,29 @@ def test_corte_do_motor_nao_culpa_o_provedor(ligar):
         usuario.falar(())
     assert not isinstance(erro.value, SimuladorIndisponivel)
     assert servidor.pedidos == []
+
+
+@pytest.mark.parametrize("texto", ["solto", '{"mensagem": "a", "estado": "continua"}'])
+def test_servidor_que_leu_so_o_fim_do_pedido_para_a_execucao(ligar, texto):
+    _, usuario = ligar(corpo(texto, tokens=20))
+    with pytest.raises(SimuladorIndisponivel, match="cortou a conversa.*contexto"):
+        usuario.falar(())
+
+
+def test_entrada_que_diminui_entre_falas_aceitas_para_a_execucao(ligar):
+    _, usuario = ligar(dizer(tokens=900), dizer(tokens=899))
+    usuario.falar(())
+    with pytest.raises(SimuladorIndisponivel, match="Aumente o contexto"):
+        usuario.falar(HISTORICO)
+
+
+def test_entrada_igual_ausente_ou_de_fala_recusada_nao_conta_como_corte(ligar):
+    sem_uso = dizer() | {"usage": None}
+    _, usuario = ligar(
+        dizer(tokens=900), dizer(tokens=900), sem_uso, corpo("solto", tokens=2000), dizer()
+    )
+    for historico in ((), (), HISTORICO):
+        usuario.falar(historico)
+    with pytest.raises(FalaInvalida):
+        usuario.falar(HISTORICO)
+    assert usuario.falar(HISTORICO).estado == "continua"
