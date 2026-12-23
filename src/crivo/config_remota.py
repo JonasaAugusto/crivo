@@ -1,4 +1,4 @@
-"""Configuração, em YAML, do agente remoto. Não usa rede.
+"""Configuração, em YAML, do agente remoto e do cliente simulado por LLM. Não usa rede.
 
 O que sai daqui é gravado no banco e exibido; por isso, só o nome da variável da chave é aceito.
 """
@@ -37,6 +37,14 @@ class ConfigOpenAI:
     url: str  # base, como http://127.0.0.1:11434/v1
     parametros: ParametrosLLM
     instrucoes: str | None = None
+    chave_env: str | None = None
+
+
+@dataclass(frozen=True)
+class ConfigSimulador:
+    url: str
+    parametros: ParametrosLLM
+    prazo: int = 120  # segundos por fala
     chave_env: str | None = None
 
 
@@ -136,6 +144,14 @@ class _OpenAILida(_LLMLida):
         return ConfigOpenAI(self.url, self.parametros(), self.instrucoes, self.chave_env)
 
 
+class _SimuladorLida(_LLMLida):
+    tipo: Literal["openai"]
+    prazo: Annotated[int, Field(ge=1, le=600)] = ConfigSimulador.prazo
+
+    def montar(self) -> ConfigSimulador:
+        return ConfigSimulador(self.url, self.parametros(), self.prazo, self.chave_env)
+
+
 def _montar(dados: Mapping[Any, Any], modelos: Mapping[str, type[Any]], origem: str) -> Any:
     problemas = [
         f"campo {_mostrar(nome)}: {_USE_CHAVE_ENV}"
@@ -200,3 +216,7 @@ def _carregar(caminho: Path, modelos: Mapping[str, type[Any]]) -> Any:
 
 def carregar_agente_remoto(caminho: Path) -> ConfigAgente:
     return _carregar(caminho, {"http": _HttpLida, "openai": _OpenAILida})
+
+
+def carregar_simulador(caminho: Path) -> ConfigSimulador:
+    return _carregar(caminho, {"openai": _SimuladorLida})

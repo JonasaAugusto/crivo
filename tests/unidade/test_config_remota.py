@@ -1,7 +1,13 @@
 import pytest
 
 from crivo.adaptadores import ErroConfiguracaoAgente
-from crivo.config_remota import ConfigHttp, ConfigOpenAI, carregar_agente_remoto
+from crivo.config_remota import (
+    ConfigHttp,
+    ConfigOpenAI,
+    ConfigSimulador,
+    carregar_agente_remoto,
+    carregar_simulador,
+)
 from crivo.llm import ParametrosLLM
 
 SEGREDO = "sk-ficticio-123456"
@@ -150,3 +156,23 @@ def test_faixas_dos_parametros(recusar, campo, valor, motivo):
 
 def test_soma_no_limite_do_contexto_e_aceita(ler):
     assert ler(OPENAI + "contexto: 3300\n").parametros.contexto == 3300
+
+
+def test_simulador(ler):
+    padrao = ConfigSimulador("http://127.0.0.1:11434/v1", ParametrosLLM("qwen3.5:9b", 3000, 300))
+    assert ler(OPENAI, carregar_simulador) == padrao
+    assert ler(OPENAI + "prazo: 30\n", carregar_simulador).prazo == 30
+
+
+@pytest.mark.parametrize(
+    ("texto", "motivo"),
+    [
+        (HTTP, "campo tipo: deve ser openai"),
+        # As instruções do cliente são do Crivo, montadas a partir do cenário.
+        (OPENAI + "instrucoes: Seja breve.\n", "campo instrucoes: campo desconhecido"),
+        (OPENAI + "prazo: 601\n", "campo prazo: deve ser no máximo 600"),
+        (OPENAI + f"api_key: {SEGREDO}\n", "campo api_key: a chave não pode ficar no arquivo"),
+    ],
+)
+def test_simulador_invalido(recusar, texto, motivo):
+    recusar(texto, motivo, carregar=carregar_simulador)
