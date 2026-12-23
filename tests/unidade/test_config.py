@@ -1,6 +1,6 @@
 import pytest
 
-from crivo.config import ErroConfiguracao, ler_chave
+from crivo.config import Config, ErroConfiguracao, ler_chave
 
 CHAVE = "sk-segredo-de-teste"
 
@@ -52,3 +52,12 @@ def test_arquivo_ilegivel_nao_mostra_o_conteudo(pasta):
     with pytest.raises(ErroConfiguracao, match="UTF-8") as erro:
         ler_chave("CRIVO_CHAVE_TESTE")
     assert erro.value.__context__ is None
+
+
+@pytest.mark.parametrize(("valor", "lido"), [(None, ""), ("", ""), ("a.com:443", "a.com:443")])
+def test_hosts_permitidos_vazio_por_padrao(valor, lido, monkeypatch):
+    monkeypatch.setenv("CRIVO_BANCO_URL", "postgresql://x")
+    monkeypatch.delenv("CRIVO_HOSTS_PERMITIDOS", raising=False)
+    if valor is not None:
+        monkeypatch.setenv("CRIVO_HOSTS_PERMITIDOS", valor)
+    assert Config.carregar().hosts_permitidos == lido
