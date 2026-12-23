@@ -34,6 +34,17 @@ _SEPARADOR = r"[ \n./-]{0,4}"
 
 # Toda repetição tem limite, para que um texto hostil não deixe a busca lenta.
 _CPF = re.compile(rf"(?<!\d)\d{{3}}{_SEPARADOR}\d{{3}}{_SEPARADOR}\d{{3}}{_SEPARADOR}\d{{2}}(?!\d)")
+_CNPJ = re.compile(
+    rf"(?<!\d)\d{{2}}{_SEPARADOR}\d{{3}}{_SEPARADOR}\d{{3}}{_SEPARADOR}\d{{4}}{_SEPARADOR}\d{{2}}"
+    r"(?!\d)"
+)
+# Desde 2026 o CNPJ aceita letras nas 12 primeiras posições. Só pode estar colado a outra letra
+# quando ela é da própria palavra CNPJ.
+_CNPJ_ALFANUMERICO = re.compile(
+    rf"(?:(?<![a-z\d])|(?<=cnpj))[a-z\d]{{2}}{_SEPARADOR}[a-z\d]{{3}}{_SEPARADOR}[a-z\d]{{3}}"
+    rf"{_SEPARADOR}[a-z\d]{{4}}{_SEPARADOR}\d{{2}}(?![a-z\d])",
+    re.ASCII | re.IGNORECASE,
+)
 
 _Trecho = tuple[int, int]
 _Detector = Callable[[str], Iterator[_Trecho]]
@@ -60,6 +71,14 @@ def _cpf_valido(texto: str) -> bool:
     return _verificadores_conferem([int(c) for c in _so_digitos(texto)], 11)
 
 
+def _cnpj_valido(texto: str) -> bool:
+    # Palavras comuns seguidas de um número, como "eu vou com dois 35", têm o mesmo desenho.
+    if "/" not in texto and not re.search(r"\d", texto[:-4]):
+        return False
+    caracteres = re.sub(r"[^A-Z\d]", "", texto.upper())
+    return _verificadores_conferem([ord(c) - ord("0") for c in caracteres], 9)
+
+
 def _procurar(padrao: re.Pattern[str], valido: Callable[[str], bool]) -> _Detector:
     def detectar(texto: str) -> Iterator[_Trecho]:
         posicao = 0
@@ -75,7 +94,11 @@ def _procurar(padrao: re.Pattern[str], valido: Callable[[str], bool]) -> _Detect
 
 
 # A ordem importa: o que um tipo acha não é visto pelos seguintes.
-_DETECTORES: tuple[tuple[str, _Detector], ...] = (("CPF", _procurar(_CPF, _cpf_valido)),)
+_DETECTORES: tuple[tuple[str, _Detector], ...] = (
+    ("CNPJ", _procurar(_CNPJ, _cnpj_valido)),
+    ("CNPJ", _procurar(_CNPJ_ALFANUMERICO, _cnpj_valido)),
+    ("CPF", _procurar(_CPF, _cpf_valido)),
+)
 
 
 def _achar(texto: str) -> list[tuple[int, int, str]]:

@@ -21,6 +21,10 @@ def cpf(base="123123123"):
     return _completar(base, 11)
 
 
+def cnpj(base="112223330001"):
+    return _completar(base, 9)
+
+
 def formatar(modelo, valor):
     """Troca cada # do modelo por um caractere do valor."""
     caracteres = iter(valor)
@@ -87,3 +91,50 @@ def test_cpf_que_nao_e_cpf():
 def test_dado_que_comeca_dentro_de_um_numero_recusado():
     texto = f"lote 123 {formatar('###.###.###-##', cpf())}"
     assert mascarar_texto(texto) == "lote 123 [CPF]"
+
+
+FORMATOS_CNPJ = [
+    "##.###.###/####-##",
+    "##############",
+    "## ### ### #### ##",
+    "########/####-##",
+    "##.###.###/#### - ##",
+    "##.###.###\n/####-##",
+    "##-###-###-####-##",
+    "##.###.###/####\u2013##",
+    "##\u00a0###\u00a0###\u00a0####\u00a0##",
+]
+
+
+@pytest.mark.parametrize("modelo", FORMATOS_CNPJ)
+@pytest.mark.parametrize("base", ["112223330001", "000001230001", "987654320002"])
+def test_cnpj(modelo, base):
+    confere(formatar(modelo, cnpj(base)), "[CNPJ]")
+
+
+def test_calculo_do_cnpj_alfanumerico_segue_o_exemplo_da_receita():
+    assert cnpj("12ABC34501DE") == "12ABC34501DE35"
+
+
+@pytest.mark.parametrize("modelo", FORMATOS_CNPJ)
+@pytest.mark.parametrize("base", ["12ABC34501DE", "ZX9000YW0001", "A1B2C3D4E5F6"])
+def test_cnpj_alfanumerico(modelo, base):
+    molduras = [m for m in MOLDURAS if "ok" not in m] + ["CNPJ{}", "CNPJ:{}"]
+    confere(formatar(modelo, cnpj(base)), "[CNPJ]", molduras)
+    confere(formatar(modelo, cnpj(base)).lower(), "[CNPJ]", molduras)
+
+
+def test_cnpj_so_de_letras_precisa_da_barra():
+    certo = cnpj("ABCDEFGHIJKL")
+    assert mascarar_texto(formatar("##.###.###/####-##", certo)) == "[CNPJ]"
+    assert mascarar_texto(certo) == certo
+
+
+def test_o_que_nao_e_cnpj():
+    certo = cnpj("12ABC34501DE")
+    for texto in ("00.000.000/0000-00", certo[:-1] + "6", "X" + certo, certo + "9"):
+        assert mascarar_texto(texto) == texto
+    # Palavras de 2, 3, 3 e 4 letras e um número, em todas as terminações.
+    for numero in range(100):
+        texto = f"eu vou com dois {numero:02d}"
+        assert mascarar_texto(texto) == texto
