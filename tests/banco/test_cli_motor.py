@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from crivo.banco.conexao import criar_motor
-from crivo.banco.modelos import Execucao
+from crivo.banco.modelos import Execucao, ExecucaoLado
 
 LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -48,6 +48,19 @@ def agente(tmp_path):
         return f"{modulo}:f"
 
     return _agente
+
+
+@pytest.fixture
+def precos(tmp_path):
+    """Um milhão de tokens de entrada a 1,50, e um de saída a 2: 3,50 por chamada."""
+    arquivo = tmp_path / "precos.yaml"
+    arquivo.write_text(
+        "moeda: BRL\nmodelos:\n"
+        "  pago: {entrada_por_milhao: 1.5, saida_por_milhao: 2}\n"
+        "  livre: {entrada_por_milhao: 0, saida_por_milhao: 0}\n",
+        encoding="utf-8",
+    )
+    return arquivo
 
 
 def saiu(processo, codigo: int) -> str:
@@ -91,6 +104,33 @@ def test_valor_recusado_cita_a_opcao_e_nao_grava(crivo, banco_url, opcao, valor,
     assert f"valor inválido para '{opcao}'" in mensagem
     assert trecho in mensagem
     assert quantas_execucoes(banco_url) == antes
+
+
+@pytest.mark.parametrize(
+    ("opcoes", "trechos"),
+    [
+        (["--modelo", "novo"], ["modelo novo não tem preço", "--precos"]),
+        (["--modelo", "novo", "--precos", "precos.yaml"], ["modelo novo não", "em precos.yaml"]),
+        (["--modelo", "pago", "--precos", "precos.yaml"], ["o teto", "tokens de entrada, o máx"]),
+        (["--modelo", "livre", "--precos", "nenhum.yaml"], ["nenhum.yaml"]),
+        (["--modelo-b", "livre", "--precos", "precos.yaml"], ["'--modelo-b'", "--agente-b"]),
+        (["--max-saida", 10], ["máximos de tokens exigem", "modelo"]),
+        (["--max-entrada", 0], ["'--max-entrada'", "de 1 a"]),
+    ],
+)
+def test_modelo_sem_o_que_precisa_nao_grava(crivo, banco_url, precos, opcoes, trechos):
+    antes = quantas_execucoes(banco_url)
+    mensagem = saiu(crivo("rodar", LANCHONETE, *opcoes, url=banco_url), 2)
+    for trecho in trechos:
+        assert trecho in mensagem
+    assert quantas_execucoes(banco_url) == antes
+
+
+def test_modelo_b_usa_o_da_primeira_se_nao_for_informado(crivo, banco_proprio, pasta, precos):
+    base = ("rodar", pasta, "--agente-b", "crivo.demo.lanchonete:responder", "--precos", precos)
+    saiu(crivo(*base, "--modelo", "livre", url=banco_proprio), 0)
+    lados = select(func.count()).select_from(ExecucaoLado).where(ExecucaoLado.modelo == "livre")
+    assert consultar(banco_proprio, lados) == [2]
 
 
 def test_id_aparece_antes_da_primeira_conversa(crivo, banco_proprio, pasta):

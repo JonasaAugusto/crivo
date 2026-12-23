@@ -32,6 +32,7 @@ from crivo.execucao import (
     continuar,
     criar,
 )
+from crivo.precos import MAXIMO_TOKENS, ErroPrecos, carregar_precos
 from crivo.texto_resumo import formatar_resumo
 
 AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
@@ -63,7 +64,14 @@ def _erros_claros() -> Iterator[None]:
     """Problema esperado sai com código 2 e instrução, sem traceback."""
     try:
         yield
-    except (ErroCenario, ErroConfiguracao, ErroConfiguracaoAgente, ErroBanco, ErroExecucao) as erro:
+    except (
+        ErroCenario,
+        ErroConfiguracao,
+        ErroConfiguracaoAgente,
+        ErroBanco,
+        ErroExecucao,
+        ErroPrecos,
+    ) as erro:
         mensagem = str(erro)
     except (SQLAlchemyError, CommandError) as erro:
         # Sem o texto original, que pode trazer dados ou detalhes da conexão.
@@ -139,6 +147,22 @@ def _conduzir(motor: Engine, execucao: Resumo, concorrencia: int) -> None:
 Caminho = Annotated[
     Path, typer.Argument(metavar="CAMINHO", help="Arquivo ou pasta com os cenários.")
 ]
+MaxEntrada = Annotated[
+    int | None,
+    typer.Option(
+        metavar="N",
+        parser=_ler_inteiro(1, MAXIMO_TOKENS),
+        help="Máximo de tokens de entrada em uma chamada do agente.",
+    ),
+]
+MaxSaida = Annotated[
+    int | None,
+    typer.Option(
+        metavar="N",
+        parser=_ler_inteiro(1, MAXIMO_TOKENS),
+        help="Máximo de tokens de saída em uma chamada do agente.",
+    ),
+]
 Concorrencia = Annotated[
     int,
     typer.Option(
@@ -206,22 +230,44 @@ def rodar(
             help=f"Segundos para o agente responder a cada turno, de 1 a {TEMPO_TURNO_MAXIMO}.",
         ),
     ] = 60,
+    precos: Annotated[
+        Path | None,
+        typer.Option(metavar="ARQUIVO", help="Preços por modelo, como em precos.exemplo.yaml."),
+    ] = None,
+    modelo: Annotated[
+        str | None,
+        typer.Option(metavar="NOME", help="Modelo que o agente usa. Exige --precos."),
+    ] = None,
+    modelo_b: Annotated[
+        str | None,
+        typer.Option(metavar="NOME", help="Modelo da segunda versão, se for diferente."),
+    ] = None,
+    max_entrada: MaxEntrada = None,
+    max_saida: MaxSaida = None,
 ) -> None:
     """Conversa com o agente em cada cenário, avalia e grava no banco."""
+    if modelo_b is not None and agente_b is None:
+        raise typer.BadParameter("exige também --agente-b", param_hint="'--modelo-b'")
+    if precos is None and (sem_preco := modelo or modelo_b):
+        raise typer.BadParameter(
+            f"o modelo {sem_preco} não tem preço; informe o arquivo de preços com --precos",
+            param_hint="'--modelo'" if modelo else "'--modelo-b'",
+        )
     with _erros_claros():
         # Tudo o que pode ser recusado vem antes da primeira gravação.
         cenarios = carregar_conjunto(caminho)
         motor = criar_motor(Config.carregar().banco_url.get_secret_value())
         exigir_banco_pronto(motor)
-        lados: dict[Lado, LadoConfig] = {"A": LadoConfig(agente)}
+        lados: dict[Lado, LadoConfig] = {"A": LadoConfig(agente, modelo, max_entrada, max_saida)}
         if agente_b is not None:
-            lados["B"] = LadoConfig(agente_b)
+            lados["B"] = LadoConfig(agente_b, modelo_b or modelo, max_entrada, max_saida)
         config = ConfigExecucao(
             lados,
             rotulo=rotulo,
             semente=semente,
             repeticoes=repeticoes,
             tempo_turno=tempo_limite,
+            precos=None if precos is None else carregar_precos(precos),
         )
         execucao_id = criar(motor, cenarios, config)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
