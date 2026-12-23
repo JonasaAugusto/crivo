@@ -157,12 +157,23 @@ def _ler_resumo(motor: Engine, execucao_id: uuid.UUID) -> Resumo:
     return resumo
 
 
-def _conduzir(motor: Engine, execucao: Resumo, concorrencia: int) -> None:
+def _conduzir(
+    motor: Engine,
+    execucao: Resumo,
+    *,
+    concorrencia: int,
+    teto: Decimal | None = None,
+    max_entrada: int | None = None,
+    max_saida: int | None = None,
+) -> None:
     """Faz as conversas que faltam, mostra cada uma e termina com o resumo."""
     final = continuar(
         motor,
         execucao.execucao_id,
         concorrencia=concorrencia,
+        teto=teto,
+        max_entrada=max_entrada,
+        max_saida=max_saida,
         ao_concluir=lambda conversa: _mostrar(conversa, execucao),
     )
     _escrever()
@@ -321,7 +332,31 @@ def rodar(
         execucao_id = criar(motor, cenarios, config)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
         _escrever(f"Execução: {execucao_id}")
-        _conduzir(motor, _ler_resumo(motor, execucao_id), concorrencia)
+        _conduzir(motor, _ler_resumo(motor, execucao_id), concorrencia=concorrencia)
+
+
+@app.command(cls=Comando)
+def retomar(
+    execucao: IdExecucao,
+    concorrencia: Concorrencia = CONCORRENCIA_PADRAO,
+    teto: Teto = None,
+    max_entrada: MaxEntrada = None,
+    max_saida: MaxSaida = None,
+) -> None:
+    """Faz as conversas que faltam em uma execução parada."""
+    with _erros_claros():
+        motor = _conectar()
+        antes = _ler_resumo(motor, execucao)
+        if faltam := antes.total - antes.concluidas:
+            _escrever(f"Conversas já concluídas: {antes.concluidas}. Faltam: {faltam}.")
+        _conduzir(
+            motor,
+            antes,
+            concorrencia=concorrencia,
+            teto=teto,
+            max_entrada=max_entrada,
+            max_saida=max_saida,
+        )
 
 
 @app.command(cls=Comando)

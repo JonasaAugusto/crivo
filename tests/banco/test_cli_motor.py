@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,10 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from crivo.banco.conexao import config_alembic, criar_motor
-from crivo.banco.modelos import Execucao, ExecucaoLado
+from crivo.banco.fila import trava_execucao
+from crivo.banco.modelos import Conversa, Execucao, ExecucaoLado
+from crivo.cenarios import carregar_conjunto
+from crivo.execucao import ConfigExecucao, LadoConfig, criar
 
 LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -99,6 +103,20 @@ def consultar(url: str, *consultas) -> list:
             return [sessao.scalar(consulta) for consulta in consultas]
     finally:
         motor.dispose()
+
+
+# Iguais quando cada tarefa tem uma conversa só.
+CONVERSAS_E_TAREFAS = (
+    select(func.count()).select_from(Conversa),
+    select(func.count(Conversa.tarefa_id.distinct())),
+)
+
+
+def executar_sql(url: str, comando: str) -> None:
+    motor = criar_motor(url)
+    with motor.begin() as conexao:
+        conexao.exec_driver_sql(comando)
+    motor.dispose()
 
 
 def quantas_execucoes(url: str) -> int:
@@ -242,6 +260,45 @@ def test_resumo_recusa_id_malformado_ou_inexistente(crivo, banco_url):
     assert "não é um id de execução" in saiu(crivo("resumo", "abc", url=banco_url), 2)
     ausente = "00000000-0000-0000-0000-000000000009"
     assert "não existe" in saiu(crivo("resumo", ausente, url=banco_url), 2)
+
+
+def test_retomar_termina_sem_os_arquivos_dos_cenarios(crivo, banco_proprio, pasta, agente):
+    # Uma restrição real no banco recusa a terceira conversa.
+    executar_sql(banco_proprio, "ALTER TABLE conversa ADD CONSTRAINT teste CHECK (ordem < 2)")
+    opcoes = ("--agente", agente("return 'ok'"), "--concorrencia", 1)
+    parada = crivo("rodar", pasta, *opcoes, url=banco_proprio)
+    saiu(parada, 2)
+    execucao = id_mostrado(parada)
+    executar_sql(banco_proprio, "ALTER TABLE conversa DROP CONSTRAINT teste")
+    shutil.rmtree(pasta)
+
+    processo = crivo("retomar", execucao, url=banco_proprio)
+    saiu(processo, 0)
+    assert processo.stdout.startswith("Conversas já concluídas: 2. Faltam: 3.\n")
+    assert processo.stdout.count("encerramento: satisfeito") == 3
+    assert "Estado: concluída\nConversas: 5 de 5\n" in processo.stdout
+    assert consultar(banco_proprio, *CONVERSAS_E_TAREFAS) == [5, 5]
+
+    mensagem = saiu(crivo("retomar", execucao, url=banco_proprio), 2)
+    assert "já está concluída" in mensagem
+
+
+def test_retomar_recusa_id_malformado_inexistente_ou_em_uso(crivo, banco_url):
+    assert "não é um id de execução" in saiu(crivo("retomar", "abc", url=banco_url), 2)
+    ausente = "00000000-0000-0000-0000-000000000009"
+    assert "não existe" in saiu(crivo("retomar", ausente, url=banco_url), 2)
+    motor = criar_motor(banco_url)
+    config = ConfigExecucao({"A": LadoConfig("crivo.demo.lanchonete:responder")})
+    execucao = criar(motor, carregar_conjunto(LANCHONETE), config)
+    with trava_execucao(motor, execucao):
+        mensagem = saiu(crivo("retomar", execucao, url=banco_url), 2)
+        assert "já está rodando em outro processo" in mensagem
+        assert f"crivo resumo {execucao}" in mensagem
+        # O resumo não disputa a trava.
+        processo = crivo("resumo", execucao, url=banco_url)
+        saiu(processo, 0)
+        assert "Resultado parcial: 0 de 5 conversas" in processo.stdout
+    motor.dispose()
 
 
 def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):

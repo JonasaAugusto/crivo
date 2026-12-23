@@ -574,6 +574,6 @@ def continuar(
                 fabrica=fabrica,
             ).rodar(concorrencia)
     except ExecucaoEmUso as erro:
-        raise ErroExecucao(str(erro)) from erro
+        raise ErroExecucao(f"{erro} Acompanhe com `crivo resumo {execucao_id}`.") from erro
     finally:
         proprio.dispose()
