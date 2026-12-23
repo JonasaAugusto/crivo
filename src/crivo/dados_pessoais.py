@@ -65,8 +65,9 @@ _UUID_SEM_HIFEN = re.compile(
 )
 # Cartões em uso no Brasil começam por 3 a 6 ou pela faixa 2221-2720. Exigir isso deixa de fora
 # códigos de barras, que começam por 789, e horários em milissegundos.
-_COMECO_DE_CARTAO = re.compile(r"(?<!\d)(?=[3-6]\d{3}|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)")
-_GRUPO_DE_CARTAO = re.compile(r"[ \n.-]{0,4}(\d{1,19})(?!\d)")
+_COMECO_DE_CARTAO = re.compile(r"[3-6]\d{3}|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720")
+_DIGITOS = re.compile(r"\d+")
+_ENTRE_GRUPOS = re.compile(r"[ \n.-]{1,4}")
 # Abaixo de 16 dígitos só há Visa antigo (4), Diners e Amex (3). Sem isto, um telefone com 55 na
 # frente passaria por cartão.
 _TAMANHO_MINIMO = {"4": 13, "3": 14}
@@ -153,25 +154,31 @@ def _luhn(numero: str) -> bool:
 
 
 def _cartoes(texto: str) -> Iterator[_Trecho]:
+    grupos = [achado.span() for achado in _DIGITOS.finditer(texto)]
     livre = 0
-    for comeco in _COMECO_DE_CARTAO.finditer(texto):
-        if comeco.start() < livre:
+    for i, (inicio, _) in enumerate(grupos):
+        if inicio < livre or not _COMECO_DE_CARTAO.match(texto, inicio):
             continue
-        numero, tamanhos, posicao, fim = "", [], comeco.start(), None
+        total, tamanhos, melhor = 0, (), None
         # O número pode vir seguido da validade ou de outro dado; por isso cada fim de grupo é
         # uma chance, e vale a mais longa.
-        while grupo := _GRUPO_DE_CARTAO.match(texto, posicao):
-            numero += grupo[1]
-            tamanhos.append(len(grupo[1]))
-            posicao = grupo.end()
-            if len(numero) > 19:
+        for j in range(i, min(i + 5, len(grupos))):
+            comeco, fim = grupos[j]
+            if j > i and not _ENTRE_GRUPOS.fullmatch(texto, grupos[j - 1][1], comeco):
                 break
-            desenho = min(tamanhos) >= 4 or tuple(tamanhos) in _GRUPOS_CURTOS
-            if len(numero) >= _TAMANHO_MINIMO.get(numero[0], 16) and desenho and _luhn(numero):
-                fim = posicao
-        if fim is not None:
-            yield comeco.start(), fim
-            livre = fim
+            total += fim - comeco
+            tamanhos += (fim - comeco,)
+            if total > 19:
+                break
+            if total < _TAMANHO_MINIMO.get(texto[inicio], 16):
+                continue
+            if min(tamanhos) < 4 and tamanhos not in _GRUPOS_CURTOS:
+                continue
+            if _luhn("".join(texto[a:b] for a, b in grupos[i : j + 1])):
+                melhor = fim
+        if melhor is not None:
+            yield inicio, melhor
+            livre = melhor
 
 
 def _todos(padrao: re.Pattern[str]) -> _Detector:
