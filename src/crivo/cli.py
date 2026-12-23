@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
+from crivo.banco.leitura import ErroLeitura, gravar, ler_respostas, preparar
 from crivo.banco.modelos import Lado
 from crivo.banco.resumo import Resumo, resumir
 from crivo.cenarios import ErroCenario, carregar_conjunto
@@ -57,6 +58,8 @@ AVISO_LLM = (
 )
 CONCORRENCIA_PADRAO = 4
 PASTA_PADRAO = Path("cenarios/lanchonete")
+PASTA_LEITURAS = Path("leituras")  # ignorada pelo git
+LEITURA_MAXIMA = 1000
 AGENTE_PADRAO = "crivo.demo.lanchonete:responder"
 # Começos usados por provedores conhecidos. Em sk-, o número evita recusar um nome comum.
 _CHAVE_CERTA = re.compile(
@@ -84,6 +87,13 @@ banco = typer.Typer(
     cls=Grupo, help="Prepara o PostgreSQL.", no_args_is_help=True, rich_markup_mode=None
 )
 app.add_typer(banco, name="banco")
+leitura = typer.Typer(
+    cls=Grupo,
+    help="Leitura do cliente simulado por uma pessoa.",
+    no_args_is_help=True,
+    rich_markup_mode=None,
+)
+app.add_typer(leitura, name="leitura")
 
 
 def _escrever(texto: str = "", *, erro: bool = False) -> None:
@@ -105,6 +115,7 @@ def _erros_claros(continuar_com: str | None = None) -> Iterator[None]:
         ErroConfiguracaoAgente,
         ErroBanco,
         ErroExecucao,
+        ErroLeitura,
         ErroPrecos,
     ) as erro:
         mensagem = str(erro)
@@ -535,6 +546,74 @@ def resumo(execucao: IdExecucao) -> None:
     # Sem obter a trava: serve também com a execução em andamento.
     with _erros_claros():
         _escrever(formatar_resumo(_ler_resumo(_conectar(), execucao)))
+
+
+def _criar_arquivos(conteudos: dict[Path, str]) -> None:
+    """Cria todos ou nenhum, sem nunca trocar um que já existe."""
+    criados: list[Path] = []
+    try:
+        for caminho, conteudo in conteudos.items():
+            caminho.parent.mkdir(parents=True, exist_ok=True)
+            with caminho.open("x", encoding="utf-8", newline="\n") as arquivo:
+                criados.append(caminho)
+                arquivo.write(conteudo)
+    except OSError as erro:
+        for criado in criados:
+            criado.unlink(missing_ok=True)
+        if isinstance(erro, FileExistsError):
+            mensagem = (
+                f"{caminho} já existe e pode ter respostas. Nada foi alterado. "
+                "Use outra pasta com --pasta ou mude o nome do arquivo."
+            )
+        else:
+            mensagem = f"Não foi possível gravar {caminho} ({type(erro).__name__})."
+        raise ErroLeitura(mensagem) from None
+
+
+@leitura.command("preparar", cls=Comando)
+def leitura_preparar(
+    execucao: IdExecucao,
+    quantidade: Annotated[
+        int,
+        typer.Option(
+            metavar="N",
+            parser=_ler_inteiro(1, LEITURA_MAXIMA),
+            help=f"Máximo de conversas, de 1 a {LEITURA_MAXIMA}.",
+        ),
+    ] = 20,
+    pasta: Annotated[
+        Path, typer.Option(metavar="PASTA", help="Onde criar os dois arquivos.")
+    ] = PASTA_LEITURAS,
+) -> None:
+    """Sorteia conversas e cria o arquivo para ler e o de respostas."""
+    with _erros_claros():
+        with Session(_conectar()) as sessao:
+            material = preparar(sessao, execucao, quantidade)
+        base = pasta / f"leitura-{str(execucao)[:8]}"
+        texto, respostas = base.with_suffix(".md"), base.with_suffix(".yaml")
+        _criar_arquivos({texto: material.texto, respostas: material.respostas})
+    _escrever(f"Conversas escolhidas: {material.quantidade}.")
+    if material.quantidade < quantidade:
+        _escrever("A execução não tem outras que possam ser lidas.")
+    _escrever(f"Leia: {texto}\nPreencha: {respostas}")
+    _escrever(f'Depois, grave com:\n  crivo leitura gravar "{respostas}"')
+
+
+@leitura.command("gravar", cls=Comando)
+def leitura_gravar(
+    arquivo: Annotated[
+        Path,
+        typer.Argument(
+            metavar="ARQUIVO", help="Arquivo de respostas já preenchido.", show_default=False
+        ),
+    ],
+) -> None:
+    """Grava as respostas da leitura, todas ou nenhuma."""
+    with _erros_claros():
+        execucao_id, respostas = ler_respostas(arquivo)
+        with Session(_conectar()) as sessao, sessao.begin():
+            quantas = gravar(sessao, execucao_id, respostas)
+    _escrever(f"Respostas gravadas: {quantas}.\nPara comparar:\n  crivo resumo {execucao_id}")
 
 
 def principal() -> None:

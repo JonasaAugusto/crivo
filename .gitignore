@@ -20,5 +20,8 @@ dist/
 .env.*
 !.env.example
 
+# Transcrições preparadas por `crivo leitura preparar`
+leituras/
+
 # Planejamento interno
 .planning/

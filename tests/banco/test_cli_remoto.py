@@ -436,3 +436,70 @@ def test_instrucoes_de_exemplo_nao_sao_recusadas(capsys):
     for arquivo in sorted((RAIZ / "exemplos").glob("*.yaml")):
         _conferir_segredo(arquivo.read_text(encoding="utf-8"), arquivo.name)
     assert capsys.readouterr() == ("", "")
+
+
+@pytest.fixture
+def lida(aqui, exemplo, yaml, llm):
+    """Execução de três conversas com cliente por LLM, pronta para ler."""
+    simulador = yaml("s.yaml", "openai", f"{llm().url}/v1")
+    agente = exemplo("lanchonete-http.yaml")
+    opcoes = ("--simulador", simulador, "--precos", "precos.yaml", "--repeticoes", 3)
+    codigo, saida, erro = aqui("rodar", SIMPLES, "--agente", agente, *opcoes)
+    assert codigo == 0, erro
+    return id_em(saida)
+
+
+def test_leitura_do_preparo_ao_resumo(aqui, lida, tmp_path):
+    codigo, saida, erro = aqui("leitura", "preparar", lida)
+    assert codigo == 0, erro
+    material, respostas = (
+        Path("leituras") / f"leitura-{lida[:8]}{fim}" for fim in (".md", ".yaml")
+    )
+    assert "Conversas escolhidas: 3.\nA execução não tem outras" in saida
+    assert f"Leia: {material}\nPreencha: {respostas}\n" in saida
+    assert "Quero dois x-salada." in material.read_text(encoding="utf-8")
+    em_branco = respostas.read_text(encoding="utf-8")
+
+    codigo, saida, erro = aqui("leitura", "gravar", respostas)
+    assert (codigo, saida) == (2, "")
+    assert "Nada foi gravado.\nConversa 1: falta preencher simulador_invalido." in erro
+    assert "leitura do autor: ainda não feita" in aqui("resumo", lida)[1]
+
+    campo = "simulador_invalido:"
+    preenchido = em_branco.replace(campo, f"{campo} true", 1).replace(
+        f"{campo}\n", f"{campo} false\n"
+    )
+    respostas.write_text(preenchido, encoding="utf-8")
+    codigo, saida, erro = aqui("leitura", "gravar", respostas)
+    assert codigo == 0, erro
+    assert saida == f"Respostas gravadas: 3.\nPara comparar:\n  crivo resumo {lida}\n"
+    resumo = aqui("resumo", lida)[1]
+    assert "Simulador inválido: 0 de 3 conversas verificadas" in resumo
+    assert "leitura do autor: 1 de 3 inválidas" in resumo
+
+    # Preparar de novo não pode apagar o que a pessoa preencheu, mesmo sem o outro arquivo.
+    material.unlink()
+    codigo, saida, erro = aqui("leitura", "preparar", lida)
+    assert (codigo, saida) == (2, "")
+    assert f"{respostas} já existe" in erro
+    assert respostas.read_text(encoding="utf-8") == preenchido
+    assert not material.exists()
+
+
+def test_leitura_em_outra_pasta_e_com_menos_conversas(aqui, lida, tmp_path):
+    pasta = tmp_path / "minhas leituras"
+    codigo, saida, erro = aqui("leitura", "preparar", lida, "--quantidade", 2, "--pasta", pasta)
+    assert codigo == 0, erro
+    assert saida.startswith("Conversas escolhidas: 2.\nLeia: ")
+    respostas = pasta / f"leitura-{lida[:8]}.yaml"
+    assert f'crivo leitura gravar "{respostas}"' in saida
+    assert respostas.read_text(encoding="utf-8").count("simulador_invalido:") == 2
+
+
+def test_execucao_por_roteiro_nao_tem_leitura(aqui, tmp_path):
+    codigo, saida, _ = aqui("rodar", SIMPLES)
+    assert codigo == 0
+    codigo, saida, erro = aqui("leitura", "preparar", id_em(saida))
+    assert (codigo, saida) == (2, "")
+    assert "o cliente segue um roteiro" in erro
+    assert not (tmp_path / "leituras").exists()
