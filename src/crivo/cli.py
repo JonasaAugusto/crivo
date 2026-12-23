@@ -1,7 +1,8 @@
 """Linha de comando. Só lê argumentos, chama o restante do Crivo e imprime."""
 
+import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
@@ -16,6 +17,9 @@ from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
 from crivo.execucao import (
+    CONCORRENCIA_MAXIMA,
+    REPETICOES_MAXIMAS,
+    TEMPO_TURNO_MAXIMO,
     ConfigExecucao,
     ConversaConcluida,
     ErroExecucao,
@@ -25,6 +29,7 @@ from crivo.execucao import (
 )
 
 AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
+CONCORRENCIA_PADRAO = 4
 PASTA_PADRAO = Path("cenarios/lanchonete")
 AGENTE_PADRAO = "crivo.demo.lanchonete:responder"
 _ROTULOS = {"passou": "PASSOU", "falhou": "FALHOU", "nao_avaliavel": "NÃO AVALIÁVEL"}
@@ -73,6 +78,16 @@ def _ler_semente(valor: str) -> int:
         raise typer.BadParameter("a semente precisa ser um número inteiro") from None
 
 
+def _ler_inteiro(minimo: int, maximo: int) -> Callable[[object], int]:
+    def ler(valor: object) -> int:
+        # Sem espaços, sublinhados nem algarismos de outros alfabetos, que int() aceitaria.
+        if re.fullmatch("-?[0-9]{1,18}", str(valor)) and minimo <= int(str(valor)) <= maximo:
+            return int(str(valor))
+        raise typer.BadParameter(f"use um número inteiro de {minimo} a {maximo}")
+
+    return ler
+
+
 def _mostrar(conversa: ConversaConcluida) -> None:
     resultado = conversa.resultado
     _escrever(
@@ -86,6 +101,14 @@ def _mostrar(conversa: ConversaConcluida) -> None:
 
 Caminho = Annotated[
     Path, typer.Argument(metavar="CAMINHO", help="Arquivo ou pasta com os cenários.")
+]
+Concorrencia = Annotated[
+    int,
+    typer.Option(
+        metavar="N",
+        parser=_ler_inteiro(1, CONCORRENCIA_MAXIMA),
+        help=f"Conversas ao mesmo tempo, de 1 a {CONCORRENCIA_MAXIMA}.",
+    ),
 ]
 
 
@@ -123,6 +146,23 @@ def rodar(
     rotulo: Annotated[
         str | None, typer.Option(metavar="TEXTO", help="Nome para achar a execução depois.")
     ] = None,
+    repeticoes: Annotated[
+        int,
+        typer.Option(
+            metavar="N",
+            parser=_ler_inteiro(1, REPETICOES_MAXIMAS),
+            help=f"Conversas por cenário, de 1 a {REPETICOES_MAXIMAS}.",
+        ),
+    ] = 1,
+    concorrencia: Concorrencia = CONCORRENCIA_PADRAO,
+    tempo_limite: Annotated[
+        int,
+        typer.Option(
+            metavar="S",
+            parser=_ler_inteiro(1, TEMPO_TURNO_MAXIMO),
+            help=f"Segundos para o agente responder a cada turno, de 1 a {TEMPO_TURNO_MAXIMO}.",
+        ),
+    ] = 60,
 ) -> None:
     """Conversa com o agente em cada cenário, avalia e grava no banco."""
     with _erros_claros():
@@ -130,8 +170,19 @@ def rodar(
         cenarios = carregar_conjunto(caminho)
         motor = criar_motor(Config.carregar().banco_url.get_secret_value())
         exigir_banco_pronto(motor)
-        config = ConfigExecucao({"A": LadoConfig(agente)}, rotulo=rotulo, semente=semente)
-        resumo = continuar(motor, criar(motor, cenarios, config), ao_concluir=_mostrar)
+        config = ConfigExecucao(
+            {"A": LadoConfig(agente)},
+            rotulo=rotulo,
+            semente=semente,
+            repeticoes=repeticoes,
+            tempo_turno=tempo_limite,
+        )
+        resumo = continuar(
+            motor,
+            criar(motor, cenarios, config),
+            concorrencia=concorrencia,
+            ao_concluir=_mostrar,
+        )
         if resumo.estado != "concluida":
             raise ErroExecucao(
                 f"A execução {resumo.execucao_id} ficou como {resumo.estado}. {resumo.motivo} "

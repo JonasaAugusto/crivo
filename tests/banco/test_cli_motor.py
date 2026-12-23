@@ -1,0 +1,103 @@
+"""Opções do motor, retomada e resumo, pelo comando real em processos separados."""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from crivo.banco.conexao import criar_motor
+from crivo.banco.modelos import Execucao
+
+LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
+ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+
+
+@pytest.fixture
+def pasta(tmp_path):
+    """Cinco cenários curtos: o cliente fala `caso N` e aceita a primeira resposta."""
+    pasta = tmp_path / "cenarios"
+    pasta.mkdir()
+    for n in range(5):
+        dados = {
+            "id": f"c{n}",
+            "persona": {"nome": "Pessoa Fictícia", "descricao": "Direta."},
+            "objetivo": "Receber uma resposta.",
+            "limite_turnos": 3,
+            "criterios": [{"id": "respondeu", "tipo": "texto", "contem": "ok"}],
+            "roteiro": {
+                "abertura": [f"caso {n}"],
+                "respostas": [{"quando": ["ok"], "falas": ["valeu"], "encerra": "satisfeito"}],
+            },
+        }
+        # Todo JSON simples também é YAML.
+        (pasta / f"c{n}.yaml").write_text(json.dumps(dados), encoding="utf-8")
+    return pasta
+
+
+@pytest.fixture
+def agente(tmp_path):
+    """Grava uma função `f` em um módulo ao lado de onde o comando roda."""
+
+    def _agente(corpo: str, modulo: str = "agente_teste") -> str:
+        codigo = "import time\nfrom crivo.contratos import RespostaAgente, Uso\n"
+        codigo += f"def f(mensagem, contexto):\n    {corpo}\n"
+        (tmp_path / f"{modulo}.py").write_text(codigo, encoding="utf-8")
+        return f"{modulo}:f"
+
+    return _agente
+
+
+def saiu(processo, codigo: int) -> str:
+    """Confere o código de saída e devolve a saída de erro."""
+    assert processo.returncode == codigo, processo.stdout + processo.stderr
+    assert "Traceback" not in processo.stderr
+    return processo.stderr
+
+
+def id_mostrado(processo) -> str:
+    return re.search(rf"^Execução: ({ID})$", processo.stdout, re.M)[1]
+
+
+def consultar(url: str, *consultas) -> list:
+    motor = criar_motor(url)
+    try:
+        with Session(motor) as sessao:
+            return [sessao.scalar(consulta) for consulta in consultas]
+    finally:
+        motor.dispose()
+
+
+def quantas_execucoes(url: str) -> int:
+    return consultar(url, select(func.count()).select_from(Execucao))[0]
+
+
+@pytest.mark.parametrize(
+    ("opcao", "valor", "trecho"),
+    [
+        ("--concorrencia", "0", "de 1 a 16"),
+        ("--concorrencia", "17", "de 1 a 16"),
+        ("--tempo-limite", "0", "de 1 a 600"),
+        ("--tempo-limite", "1.5", "de 1 a 600"),
+        ("--repeticoes", "0", "de 1 a 50"),
+        ("--repeticoes", "1_0", "de 1 a 50"),
+    ],
+)
+def test_valor_recusado_cita_a_opcao_e_nao_grava(crivo, banco_url, opcao, valor, trecho):
+    antes = quantas_execucoes(banco_url)
+    mensagem = saiu(crivo("rodar", LANCHONETE, opcao, valor, url=banco_url), 2)
+    assert f"valor inválido para '{opcao}'" in mensagem
+    assert trecho in mensagem
+    assert quantas_execucoes(banco_url) == antes
+
+
+def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):
+    referencia = agente("print('RUÍDO'); time.sleep(60 * ('caso 2' in mensagem)); return 'ok'")
+    processo = crivo("rodar", pasta, "--agente", referencia, "--tempo-limite", 1, url=banco_proprio)
+    saiu(processo, 0)
+    assert "c2 (versão 1), encerramento: erro_agente" in processo.stdout
+    assert processo.stdout.count("encerramento: satisfeito") == 4
+    assert "RUÍDO" not in processo.stdout
+    assert "RUÍDO" in processo.stderr
