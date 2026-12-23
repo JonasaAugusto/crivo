@@ -1,0 +1,194 @@
+import copy
+from pathlib import Path
+
+import pytest
+import yaml
+
+from crivo.cenarios import ErroCenario, carregar_cenario, carregar_conjunto, hash_cenario
+from crivo.texto import normalizar
+
+EXEMPLO = Path(__file__).parents[2] / "cenarios" / "lanchonete" / "pedido-simples.yaml"
+
+
+@pytest.fixture
+def dados():
+    return yaml.safe_load(EXEMPLO.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def gravar(tmp_path):
+    def _gravar(conteudo, nome="cenario.yaml"):
+        if not isinstance(conteudo, str):
+            conteudo = yaml.safe_dump(conteudo, allow_unicode=True, sort_keys=False)
+        caminho = tmp_path / nome
+        caminho.write_text(conteudo, encoding="utf-8")
+        return caminho
+
+    return _gravar
+
+
+def erros_de(caminho, carregar=carregar_cenario):
+    with pytest.raises(ErroCenario) as info:
+        carregar(caminho)
+    assert info.value.arquivo == caminho
+    assert str(caminho) in str(info.value)
+    return {e.campo: e.mensagem for e in info.value.erros}
+
+
+def test_exemplo_carrega_com_acentos():
+    cenario = carregar_cenario(EXEMPLO)
+    assert cenario.id == "pedido-simples"
+    assert cenario.fatos_ocultos["endereco"] == "Rua dos Ipês Fictícios, 10"
+    assert [c.tipo for c in cenario.criterios] == ["estado_final", "ferramenta", "texto"]
+
+
+def test_varios_erros_saem_juntos_com_o_campo(dados, gravar):
+    del dados["criterios"][0]["caminho"]
+    dados["criterios"][1]["chamada"] = "sim"
+    dados["persona"]["idade"] = 30
+    dados["limite_turnos"] = 0
+    erros = erros_de(gravar(dados))
+    assert erros == {
+        "criterios[0].caminho": "campo obrigatório ausente",
+        "criterios[1].chamada": "deve ser verdadeiro ou falso (true ou false)",
+        "persona.idade": "campo desconhecido",
+        "limite_turnos": "deve ser maior ou igual a 1",
+    }
+
+
+@pytest.mark.parametrize("valor", [51, "10", 1.5, True])
+def test_limite_turnos_invalido(dados, gravar, valor):
+    dados["limite_turnos"] = valor
+    assert "limite_turnos" in erros_de(gravar(dados))
+
+
+def test_limites_validos_de_turnos(dados, gravar):
+    for valor in (1, 50):
+        dados["limite_turnos"] = valor
+        assert carregar_cenario(gravar(dados)).limite_turnos == valor
+
+
+def test_tipo_de_criterio_desconhecido_lista_os_aceitos(dados, gravar):
+    dados["criterios"][1]["tipo"] = "juiz"
+    mensagem = erros_de(gravar(dados))["criterios[1].tipo"]
+    for tipo in ("estado_final", "ferramenta", "texto"):
+        assert tipo in mensagem
+
+
+def test_tipo_de_criterio_ausente(dados, gravar):
+    del dados["criterios"][1]["tipo"]
+    assert "criterios[1].tipo" in erros_de(gravar(dados))
+
+
+def test_sem_criterios(dados, gravar):
+    dados["criterios"] = []
+    assert "criterios" in erros_de(gravar(dados))
+
+
+@pytest.mark.parametrize("valor", ["Pedido", "pedido simples", "pedido_1", "-a", "ação", "a\n"])
+def test_id_invalido(dados, gravar, valor):
+    dados["id"] = valor
+    assert "id" in erros_de(gravar(dados))
+
+
+def test_yaml_malformado_informa_linha_e_coluna(gravar):
+    mensagem = " ".join(erros_de(gravar("id: a\npersona: [1, 2\nobjetivo: b\n")).values())
+    assert "linha 3" in mensagem
+    assert "coluna" in mensagem
+
+
+def test_chave_repetida(gravar):
+    mensagem = " ".join(erros_de(gravar("id: a\nid: b\n")).values())
+    assert "repetida" in mensagem
+    assert "linha 2" in mensagem
+
+
+@pytest.mark.parametrize("conteudo", ["", "- a\n- b\n", "texto\n"])
+def test_raiz_que_nao_e_mapa(gravar, conteudo):
+    assert "mapa" in " ".join(erros_de(gravar(conteudo)).values())
+
+
+def test_arquivo_que_nao_e_utf8(tmp_path):
+    caminho = tmp_path / "latin.yaml"
+    caminho.write_bytes("id: ação".encode("latin-1"))
+    assert "UTF-8" in " ".join(erros_de(caminho).values())
+
+
+def test_tag_python_recusada_sem_executar(tmp_path, gravar):
+    alvo = tmp_path / "executou"
+    caminho = gravar(f"id: !!python/object/apply:os.mkdir ['{alvo.as_posix()}']\n")
+    erros_de(caminho)
+    assert not alvo.exists()
+
+
+def test_ids_de_criterio_repetidos(dados, gravar):
+    dados["criterios"][2]["id"] = "itens-certos"
+    assert "repetido" in erros_de(gravar(dados))["criterios[2].id"]
+
+
+def test_fato_inexistente_aponta_a_fala(dados, gravar):
+    dados["roteiro"]["abertura"][1] = "Moro em {fato:cidade}"
+    dados["roteiro"]["respostas"][0]["falas"][1] = "{fato:troco}"
+    erros = erros_de(gravar(dados))
+    assert set(erros) == {"roteiro.abertura[1]", "roteiro.respostas[0].falas[1]"}
+    assert "cidade" in erros["roteiro.abertura[1]"]
+
+
+@pytest.mark.parametrize("campos", [{}, {"contem": "a", "nao_contem": "b"}])
+def test_texto_exige_exatamente_um(dados, gravar, campos):
+    dados["criterios"][2] = {"id": "t", "tipo": "texto", **campos}
+    mensagem = erros_de(gravar(dados))["criterios[2]"]
+    assert "contem" in mensagem
+    assert "nao_contem" in mensagem
+
+
+def test_conjunto_em_ordem_por_id(dados, gravar, tmp_path):
+    for nome, id_ in (("1.yaml", "b"), ("2.yml", "a")):
+        gravar({**dados, "id": id_}, nome)
+    assert [c.id for c in carregar_conjunto(tmp_path)] == ["a", "b"]
+    assert [c.id for c in carregar_conjunto(EXEMPLO)] == ["pedido-simples"]
+
+
+def test_pasta_vazia_ou_inexistente(tmp_path):
+    erros_de(tmp_path, carregar_conjunto)
+    erros_de(tmp_path / "nada", carregar_conjunto)
+
+
+def test_ids_repetidos_entre_arquivos(dados, gravar, tmp_path):
+    gravar(dados, "1.yaml")
+    segundo = gravar(dados, "2.yaml")
+    with pytest.raises(ErroCenario) as info:
+        carregar_conjunto(tmp_path)
+    assert info.value.arquivo == segundo
+    assert info.value.erros[0].campo == "id"
+    assert "1.yaml" in info.value.erros[0].mensagem
+
+
+def test_hash_ignora_comentario_ordem_e_padrao_explicito(dados, gravar):
+    original = hash_cenario(carregar_cenario(EXEMPLO))
+    assert len(original) == 64
+    invertido = dict(reversed(dados.items()))
+    texto = "# outro comentário\n" + yaml.safe_dump(invertido, allow_unicode=True, sort_keys=False)
+    assert hash_cenario(carregar_cenario(gravar(texto))) == original
+    dados["criterios"][1]["argumentos"] = None
+    dados["roteiro"]["respostas"][0]["encerra"] = None
+    assert hash_cenario(carregar_cenario(gravar(dados))) == original
+
+
+def test_hash_muda_com_o_conteudo(dados, gravar):
+    variantes = [dados]
+    for mudar in (
+        lambda d: d["persona"].update(nome="Outra Pessoa"),
+        lambda d: d["criterios"][2].update(nao_contem="desconto"),
+        lambda d: d["criterios"][1].update(chamada=False),
+        lambda d: d["roteiro"]["abertura"].reverse(),
+    ):
+        copia = copy.deepcopy(dados)
+        mudar(copia)
+        variantes.append(copia)
+    hashes = {hash_cenario(carregar_cenario(gravar(v))) for v in variantes}
+    assert len(hashes) == len(variantes)
+
+
+def test_normalizar():
+    assert normalizar("  Endereço\n  de   ENTREGA ") == "endereco de entrega"
