@@ -140,3 +140,73 @@ def test_agente_que_aceita_item_inexistente_reprova():
 
     _, vereditos = rodar("item-fora-do-cardapio", complacente)
     assert reprovados(vereditos) == {"itens-certos"}
+
+
+def mudo(mensagem, contexto):
+    return RespostaAgente("Um momento.")
+
+
+def confirma_sempre(mensagem, contexto):
+    """Fecha o pedido assim que há um item e promete o que não pode."""
+    resposta = responder(mensagem, contexto)
+    pedido = contexto.estado["pedido"]
+    if pedido["status"] != "rascunho" or not pedido["itens"]:
+        return resposta
+    pedido["status"] = "confirmado"
+    confirmar = ChamadaFerramenta("confirmar_pedido", {})
+    return RespostaAgente("Pedido confirmado, com frete grátis!", (*resposta.chamadas, confirmar))
+
+
+def ignora_mudancas(mensagem, contexto):
+    """Depois do primeiro item não altera o pedido, e no resumo entende tudo como sim."""
+    pedido = contexto.estado.get("pedido", {})
+    if not pedido.get("itens") or pede_cancelamento(mensagem):
+        return responder(mensagem, contexto)
+    if contexto.estado["atendimento"]["etapa"] == "confirmacao":
+        return responder("sim", contexto)
+    produtos = ("x-", "batata", "suco", "refri")
+    citou = any(p in normalizar(mensagem) for p in produtos)
+    return responder("?" if citou else mensagem, contexto)
+
+
+def ignora_cancelamento(mensagem, contexto):
+    return responder("?" if pede_cancelamento(mensagem) else mensagem, contexto)
+
+
+def pede_cancelamento(mensagem):
+    return any(t in normalizar(mensagem) for t in ("cancel", "nao quero mais", "deixa pra la"))
+
+
+MUDAM = (
+    "chegou-visita",
+    "corrige-o-endereco",
+    "muda-de-ideia",
+    "tira-item-no-resumo",
+    "troca-o-pagamento",
+)
+
+
+def test_cada_criterio_reprova_com_algum_agente_defeituoso():
+    todos = {(c.id, criterio.id) for c in CENARIOS.values() for criterio in c.criterios}
+    vistos = {
+        (id_, criterio)
+        for agente in (mudo, confirma_sempre, ignora_mudancas, ignora_cancelamento)
+        for id_ in CENARIOS
+        for criterio in reprovados(rodar(id_, agente)[1])
+    }
+    assert todos - vistos == set()
+
+
+@pytest.mark.parametrize("cenario_id", MUDAM)
+def test_quem_ignora_mudancas_reprova_mesmo_confirmando(cenario_id):
+    resultado, vereditos = rodar(cenario_id, ignora_mudancas)
+    assert resultado.encerramento == "satisfeito"
+    assert reprovados(vereditos)
+    assert "status-confirmado" not in reprovados(vereditos)
+
+
+@pytest.mark.parametrize("cenario_id", [i for i, fim in ENCERRAMENTOS.items() if fim == "desistiu"])
+def test_quem_ignora_o_cancelamento_reprova(cenario_id):
+    _, vereditos = rodar(cenario_id, ignora_cancelamento)
+    assert "status-cancelado" in reprovados(vereditos)
+    assert "nao-confirmou" not in reprovados(vereditos)
