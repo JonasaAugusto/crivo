@@ -5,13 +5,14 @@ O que sai daqui é gravado no banco e exibido; por isso, só o nome da variável
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.llm import MAIOR_INTEIRO, ParametrosLLM
 from crivo.rede import DestinoRecusado, Politica
 from crivo.yaml_seguro import ErroYaml, ler_mapa
 
@@ -31,7 +32,15 @@ class ConfigHttp:
     chave_env: str | None = None
 
 
-ConfigAgente = ConfigHttp
+@dataclass(frozen=True)
+class ConfigOpenAI:
+    url: str  # base, como http://127.0.0.1:11434/v1
+    parametros: ParametrosLLM
+    instrucoes: str | None = None
+    chave_env: str | None = None
+
+
+ConfigAgente = ConfigHttp | ConfigOpenAI
 
 
 class _TodosOsServidores(frozenset[tuple[str, int]]):
@@ -54,6 +63,21 @@ def _conferir_nome_chave(nome: str) -> str:
     return nome
 
 
+def _conferir_modelo(nome: str) -> str:
+    if nome != nome.strip() or not nome.isprintable():
+        raise ValueError("tem espaço nas pontas ou caractere invisível")
+    return nome
+
+
+def _conferir_instrucoes(texto: str) -> str:
+    if not texto.strip() or "\0" in texto:
+        raise ValueError("está vazio ou tem caractere nulo")
+    return texto
+
+
+_Tokens = Annotated[int, Field(ge=1, le=MAIOR_INTEIRO)]
+
+
 class _Lida(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
@@ -74,6 +98,42 @@ class _HttpLida(_Lida):
 
     def montar(self) -> ConfigHttp:
         return ConfigHttp(self.url, self.chave_env)
+
+
+class _LLMLida(_Lida):
+    """Os mesmos campos de ParametrosLLM, que também define os valores padrão."""
+
+    modelo: Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_conferir_modelo)]
+    max_entrada: _Tokens
+    max_saida: _Tokens
+    contexto: _Tokens = ParametrosLLM.contexto
+    temperatura: Annotated[float, Field(ge=0, le=2, allow_inf_nan=False)] = (
+        ParametrosLLM.temperatura
+    )
+    raciocinio: Annotated[str, Field(pattern="^[a-z]{1,20}$")] | None = ParametrosLLM.raciocinio
+    campo_maximo: Literal["max_completion_tokens", "max_tokens"] = ParametrosLLM.campo_maximo
+
+    @model_validator(mode="after")
+    def _conferir_contexto(self) -> Self:
+        if self.max_entrada + self.max_saida > self.contexto:
+            raise ValueError(
+                f"campo contexto: a soma de `max_entrada` e `max_saida`, que é "
+                f"{self.max_entrada + self.max_saida}, passa dele, que é {self.contexto}"
+            )
+        return self
+
+    def parametros(self) -> ParametrosLLM:
+        return ParametrosLLM(**{c.name: getattr(self, c.name) for c in fields(ParametrosLLM)})
+
+
+class _OpenAILida(_LLMLida):
+    tipo: Literal["openai"]
+    instrucoes: (
+        Annotated[str, Field(max_length=20_000), AfterValidator(_conferir_instrucoes)] | None
+    ) = None
+
+    def montar(self) -> ConfigOpenAI:
+        return ConfigOpenAI(self.url, self.parametros(), self.instrucoes, self.chave_env)
 
 
 def _montar(dados: Mapping[Any, Any], modelos: Mapping[str, type[Any]], origem: str) -> Any:
@@ -102,7 +162,14 @@ _MENSAGENS = {
     "extra_forbidden": "campo desconhecido",
     "string_type": "deve ser um texto; use aspas",
     "string_too_long": "passa de {max_length} caracteres",
-    "literal_error": "deve ser um destes: {expected}",
+    "string_too_short": "não pode ficar vazio",
+    "string_pattern_mismatch": "só aceita letras minúsculas sem acento, como none",
+    "int_type": "deve ser um número inteiro",
+    "float_type": "deve ser um número",
+    "finite_number": "deve ser um número finito",
+    "greater_than_equal": "deve ser no mínimo {ge}",
+    "less_than_equal": "deve ser no máximo {le}",
+    "literal_error": "deve ser max_completion_tokens ou max_tokens",
 }
 
 
@@ -132,4 +199,4 @@ def _carregar(caminho: Path, modelos: Mapping[str, type[Any]]) -> Any:
 
 
 def carregar_agente_remoto(caminho: Path) -> ConfigAgente:
-    return _carregar(caminho, {"http": _HttpLida})
+    return _carregar(caminho, {"http": _HttpLida, "openai": _OpenAILida})

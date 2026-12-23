@@ -1,10 +1,18 @@
 import pytest
 
 from crivo.adaptadores import ErroConfiguracaoAgente
-from crivo.config_remota import ConfigHttp, carregar_agente_remoto
+from crivo.config_remota import ConfigHttp, ConfigOpenAI, carregar_agente_remoto
+from crivo.llm import ParametrosLLM
 
 SEGREDO = "sk-ficticio-123456"
 HTTP = "tipo: http\nurl: http://127.0.0.1:8010/responder\n"
+
+OPENAI = """tipo: openai
+url: http://127.0.0.1:11434/v1
+modelo: qwen3.5:9b
+max_entrada: 3000
+max_saida: 300
+"""
 
 
 @pytest.fixture
@@ -47,7 +55,7 @@ def test_agente_http(ler):
 @pytest.mark.parametrize(
     ("texto", "esperado"),
     [
-        ("url: http://127.0.0.1:1\n", "campo tipo: deve ser http"),
+        ("url: http://127.0.0.1:1\n", "campo tipo: deve ser http ou openai"),
         ("tipo: grpc\nurl: http://127.0.0.1:1\n", "campo tipo"),
         ("tipo: [http]\n", "campo tipo"),
         ("tipo: http\n", "campo url: campo obrigatório ausente"),
@@ -94,3 +102,51 @@ def test_chave_so_vai_para_fora_da_maquina_por_https(ler, recusar):
     recusar(fora.format("http"), "campo url", "https://")
     # A lista de servidores permitidos é conferida ao conectar, e não na leitura.
     assert ler(fora.format("https")).url == "https://bot.exemplo.com/x"
+
+
+def test_agente_openai(ler):
+    url = "http://127.0.0.1:11434/v1"
+    assert ler(OPENAI) == ConfigOpenAI(url, ParametrosLLM("qwen3.5:9b", 3000, 300))
+    completo = """contexto: 8192
+temperatura: 0
+raciocinio: none
+campo_maximo: max_tokens
+instrucoes: |
+  Você é o atendente.
+  Seja breve.
+chave_env: CRIVO_CHAVE_BOT
+"""
+    assert ler(OPENAI + completo) == ConfigOpenAI(
+        url,
+        ParametrosLLM("qwen3.5:9b", 3000, 300, 8192, 0.0, "none", "max_tokens"),
+        "Você é o atendente.\nSeja breve.\n",
+        "CRIVO_CHAVE_BOT",
+    )
+
+
+@pytest.mark.parametrize(
+    ("campo", "valor", "motivo"),
+    [
+        ("max_entrada", "0", "no mínimo 1"),
+        ("max_saida", "3000000000", "no máximo 2147483647"),
+        ("max_saida", "'300'", "número inteiro"),
+        ("contexto", "true", "número inteiro"),
+        ("contexto", "3299", "`max_entrada` e `max_saida`, que é 3300"),
+        ("temperatura", "2.5", "no máximo 2"),
+        ("temperatura", ".nan", "campo temperatura"),
+        ("raciocinio", "Nenhum", "letras minúsculas"),
+        ("campo_maximo", "max", "max_completion_tokens ou max_tokens"),
+        ("modelo", "''", "vazio"),
+        ("modelo", "'x '", "espaço"),
+        ("instrucoes", "' '", "vazio"),
+        ("instrucoes", '"a\\0b"', "caractere nulo"),
+        ("prazo", "10", "campo desconhecido"),
+    ],
+)
+def test_faixas_dos_parametros(recusar, campo, valor, motivo):
+    linhas = [linha for linha in OPENAI.splitlines() if not linha.startswith(f"{campo}:")]
+    recusar("\n".join([*linhas, f"{campo}: {valor}"]), f"campo {campo}", motivo)
+
+
+def test_soma_no_limite_do_contexto_e_aceita(ler):
+    assert ler(OPENAI + "contexto: 3300\n").parametros.contexto == 3300
