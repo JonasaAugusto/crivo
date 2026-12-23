@@ -25,6 +25,7 @@ from crivo.contratos import (
     UsuarioSimulado,
 )
 from crivo.usuario_llm import ConversaNaoCabe
+from crivo.verificador_simulador import verificar
 
 if TYPE_CHECKING:
     from crivo.banco.modelos import PapelChamada
@@ -48,6 +49,7 @@ def conversar(
     semente: int,
     medidor: Medidor | None = None,
     esperar: Callable[[float], object] = time.sleep,
+    verificar_cliente: bool = False,
 ) -> ResultadoConversa:
     """Conversa até o cliente encerrar, o agente falhar ou acabar o limite de respostas.
 
@@ -57,6 +59,7 @@ def conversar(
     avisa que a conversa não pode continuar. Nos dois casos a sessão do agente não é encerrada.
 
     `esperar` pode voltar antes da hora: quem interrompe a execução é o medidor.
+    `verificar_cliente` marca se o cliente saiu do papel, menos em `erro_simulador`.
     """
 
     def medir[T: ComUso](papel: "PapelChamada", turno: int, chamada: Callable[[], T]) -> T:
@@ -127,4 +130,9 @@ def conversar(
         encerramento=encerramento,
         estado_final=estado_final,
         erro=erro,
+        simulador_invalido=(
+            verificar(cenario, tuple(turnos))
+            if verificar_cliente and encerramento != "erro_simulador"
+            else None
+        ),
     )

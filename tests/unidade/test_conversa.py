@@ -548,3 +548,38 @@ def test_parar_durante_a_espera_impede_a_proxima_tentativa():
             esperar=lambda segundos: parar.set(),
         )
     assert len(medidor.papeis) == 1
+
+
+ATENDENTE = FalaCliente("Olá! Como posso ajudar?", "continua")
+
+
+def motivos(resultado):
+    return [(sinal.motivo, sinal.turno) for sinal in resultado.simulador_invalido]
+
+
+def test_cliente_que_sai_do_papel_e_marcado_so_quando_pedido():
+    assert rodar_programado(ATENDENTE, FIM)[0].simulador_invalido is None
+    marcado, *_ = rodar_programado(ATENDENTE, FIM, verificar_cliente=True)
+    assert motivos(marcado) == [("fala_como_atendente", 1)]
+    valido, *_ = rodar_programado(OI, FIM, verificar_cliente=True)
+    assert valido.simulador_invalido == ()
+
+
+def test_verificacao_vale_tambem_em_erro_do_agente():
+    agente = AgenteProgramado(ValueError("quebrou"))
+    resultado, *_ = rodar_programado(ATENDENTE, FIM, agente=agente, verificar_cliente=True)
+    assert resultado.encerramento == "erro_agente"
+    assert motivos(resultado) == [("fala_como_atendente", 1)]
+
+
+def test_erro_do_simulador_nao_e_verificado():
+    resultado, *_ = rodar_programado(ATENDENTE, *[INVALIDA] * 3, verificar_cliente=True)
+    assert resultado.encerramento == "erro_simulador"
+    assert resultado.simulador_invalido is None
+
+
+def test_estado_e_chamadas_nao_informados_chegam_ao_resultado():
+    agente = AgenteProgramado(None, RespostaAgente("siga", None))
+    resultado, *_ = rodar_programado(OI, FIM, agente=agente)
+    assert resultado.estado_final is None
+    assert resultado.turnos[1].chamadas is None
