@@ -3,6 +3,7 @@
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import pytest
@@ -15,9 +16,17 @@ from crivo.banco.modelos import CenarioVersao, Chamada, Conversa, Execucao, Tare
 from crivo.banco.repositorio import mudar_estado
 from crivo.cenarios import Cenario
 from crivo.contratos import RespostaAgente, Uso
-from crivo.execucao import ConfigExecucao, ErroExecucao, LadoConfig, continuar, criar
+from crivo.execucao import (
+    ConfigExecucao,
+    ErroExecucao,
+    LadoConfig,
+    ResumoExecucao,
+    continuar,
+    criar,
+)
 from crivo.isolamento import AgenteIsolado
 from crivo.precos import ErroPrecos, Preco, TabelaPrecos
+from crivo.usuario_simulado import UsuarioRoteirizado
 
 D = Decimal
 LANCHONETE = "crivo.demo.lanchonete:responder"
@@ -456,3 +465,147 @@ def test_pausa_deixa_terminar_a_conversa_em_andamento(motor_proprio):
     assert gravadas(motor_proprio, execucao_id)[0][3] == "satisfeito"
     assert saldo(motor_proprio, execucao_id) == (D("3.5"), 0)
     conferir_parada(motor_proprio, execucao_id)
+
+
+def parar_apos(motor, execucao_id, concluidas, concorrencia) -> ResumoExecucao:
+    """Aciona `parar` depois de tantas conclusões."""
+    parar, contagem = threading.Event(), []
+
+    def contar_conclusao(conversa):
+        contagem.append(conversa)
+        if len(contagem) == concluidas:
+            parar.set()
+
+    return continuar(
+        motor,
+        execucao_id,
+        concorrencia=concorrencia,
+        ao_concluir=contar_conclusao,
+        parar=parar,
+        fabrica=usar(),
+    )
+
+
+@pytest.mark.parametrize("concorrencia", [1, 4, 16])
+def test_parada_deixa_no_maximo_um_par_incompleto_por_thread(motor_proprio, concorrencia):
+    execucao_id = nova(motor_proprio, 30, lados="AB", repeticoes=2)
+    paradas = 0
+    # Várias paradas seguidas na mesma execução: o limite também vale depois de retomar.
+    for ponto in (1, 2, 7, 12, 5):
+        resumo = parar_apos(motor_proprio, execucao_id, ponto, concorrencia)
+        assert (resumo.estado, resumo.motivo) == ("interrompida", "Interrompida pelo usuário.")
+        assert pares_incompletos(motor_proprio, execucao_id) <= concorrencia
+        conferir_parada(motor_proprio, execucao_id)
+        paradas += 1
+    assert paradas == 5
+    antes = gravadas(motor_proprio, execucao_id)
+    assert continuar(motor_proprio, execucao_id, fabrica=usar()).concluidas == 120
+    conferir_completa(motor_proprio, execucao_id, 120)
+    depois = {conversa[0]: conversa for conversa in gravadas(motor_proprio, execucao_id)}
+    assert all(depois[conversa[0]] == conversa for conversa in antes)
+
+
+def test_parar_corta_agentes_bloqueados(motor_proprio, isolados):
+    lado, processos, fabrica = isolados
+    conjunto = [cenario(f"trava-{i}", "trava") for i in range(6)]
+    execucao_id = criar(motor_proprio, conjunto, ConfigExecucao({"A": lado}))
+    parar, acionado = threading.Event(), []
+
+    def acionar():
+        limite = time.monotonic() + 30
+        while len(set(processos)) < 4 and time.monotonic() < limite:
+            time.sleep(0.05)
+        time.sleep(0.5)  # os agentes já estão no meio da resposta
+        acionado.append(time.monotonic())
+        parar.set()
+
+    thread = threading.Thread(target=acionar)
+    thread.start()
+    resumo = continuar(motor_proprio, execucao_id, parar=parar, fabrica=fabrica)
+    assert time.monotonic() - acionado[0] < 5
+    thread.join()
+    assert (resumo.estado, resumo.concluidas) == ("interrompida", 0)
+    assert len(set(processos)) == 4  # `abrir` também passa por `iniciar`
+    assert all(processo.poll() is not None for processo in processos)
+    assert gravadas(motor_proprio, execucao_id) == []  # nenhum erro_agente falso
+    conferir_parada(motor_proprio, execucao_id)
+    assert continuar(motor_proprio, execucao_id, fabrica=usar()).estado == "concluida"
+    conferir_completa(motor_proprio, execucao_id, 6)
+
+
+def test_parar_ja_acionado_nao_comeca_nenhuma(motor_proprio):
+    execucao_id = nova(motor_proprio, 2)
+    parar = threading.Event()
+    parar.set()
+    resumo = continuar(motor_proprio, execucao_id, parar=parar, fabrica=usar())
+    assert (resumo.estado, resumo.motivo) == ("interrompida", "Interrompida pelo usuário.")
+    with Session(motor_proprio) as sessao:
+        assert sessao.scalar(select(func.sum(Tarefa.tentativa))) == 0
+
+
+def test_custo_acima_do_maximo_declarado_interrompe(motor_proprio):
+    execucao_id = nova(motor_proprio, 6, lado=LADO_PAGO, teto=D(100), precos=PRECOS)
+    acima = cobrar(entrada=2_000_000)  # custa 5,00, e o declarado era 3,50
+    resumo = continuar(motor_proprio, execucao_id, concorrencia=2, fabrica=usar(acima))
+    assert (resumo.estado, resumo.concluidas) == ("interrompida", 0)
+    assert "acima do pior caso declarado" in resumo.motivo
+    conferir_parada(motor_proprio, execucao_id)
+
+    # O que foi gasto continua contado.
+    gasto = saldo(motor_proprio, execucao_id)[0]
+    assert gasto in (D(5), D(10))
+    resumo = continuar(motor_proprio, execucao_id, max_entrada=2_000_000, fabrica=usar(acima))
+    assert resumo.estado == "concluida"
+    conferir_completa(motor_proprio, execucao_id, 6)
+    assert saldo(motor_proprio, execucao_id) == (gasto + 30, 0)
+
+
+def test_maximo_novo_sem_modelo_declarado_e_recusado(motor_proprio):
+    execucao_id = nova(motor_proprio, 1)
+    with pytest.raises(ErroPrecos, match="exigem declarar o modelo"):
+        continuar(motor_proprio, execucao_id, max_saida=5, fabrica=usar())
+
+
+def test_agente_que_deixa_de_iniciar_interrompe_com_motivo(motor_proprio):
+    class SemInicio(Agente):
+        def iniciar(self):
+            raise ErroConfiguracaoAgente("Módulo do agente não encontrado: sumiu")
+
+    execucao_id = nova(motor_proprio, 3)
+    resumo = continuar(motor_proprio, execucao_id, fabrica=lambda *_: SemInicio())
+    assert resumo.estado == "interrompida"
+    assert resumo.motivo == "O agente não iniciou. Módulo do agente não encontrado: sumiu"
+    assert gravadas(motor_proprio, execucao_id) == []
+
+
+def test_erro_do_cliente_simulado_interrompe_sem_culpar_o_agente(motor_proprio, monkeypatch):
+    def quebrar(self, historico):
+        raise LookupError("conteúdo que não deve ser gravado")
+
+    execucao_id = nova(motor_proprio, 3)
+    with monkeypatch.context() as troca:
+        troca.setattr(UsuarioRoteirizado, "falar", quebrar)
+        resumo = continuar(motor_proprio, execucao_id, fabrica=usar())
+    assert (resumo.estado, resumo.motivo) == ("interrompida", "Erro no Crivo: LookupError.")
+    assert continuar(motor_proprio, execucao_id, fabrica=usar()).concluidas == 3
+
+
+def test_segundo_continuar_ao_mesmo_tempo_e_recusado(motor_proprio):
+    execucao_id = nova(motor_proprio, 1)
+    ocupado, liberar = threading.Event(), threading.Event()
+
+    def esperar(mensagem, agente):
+        ocupado.set()
+        assert liberar.wait(20)
+        return "ok"
+
+    with ThreadPoolExecutor(1) as outra:
+        primeira = outra.submit(continuar, motor_proprio, execucao_id, fabrica=usar(esperar))
+        try:
+            assert ocupado.wait(20)
+            with pytest.raises(ErroExecucao, match="já está rodando em outro processo"):
+                continuar(motor_proprio, execucao_id, fabrica=usar())
+        finally:
+            liberar.set()
+        assert primeira.result(timeout=20).estado == "concluida"
+    conferir_completa(motor_proprio, execucao_id, 1)
