@@ -1,7 +1,11 @@
 """Tipos compartilhados por conversa, avaliadores e banco."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+if TYPE_CHECKING:
+    from crivo.banco.modelos import PapelChamada
 
 Papel = Literal["cliente", "agente"]
 EstadoFala = Literal["continua", "satisfeito", "desistiu", "sem_saida"]
@@ -45,6 +49,7 @@ class Turno:
 class FalaCliente:
     texto: str
     estado: EstadoFala
+    uso: Uso | None = None
 
 
 @dataclass(frozen=True)
@@ -88,3 +93,22 @@ class AgenteTestado(Protocol):
 
 class UsuarioSimulado(Protocol):
     def falar(self, historico: tuple[Turno, ...]) -> FalaCliente: ...
+
+
+class PararConversa(Exception):
+    """A conversa não pode continuar por um motivo do Crivo. Nunca é erro do agente."""
+
+
+class ComUso(Protocol):
+    @property
+    def uso(self) -> Uso | None: ...
+
+
+class Medidor(Protocol):
+    def medir[T: ComUso](self, papel: "PapelChamada", turno: int, chamada: Callable[[], T]) -> T:
+        """Executa a chamada uma vez, com reserva e registro próprios.
+
+        Uma nova tentativa é outra chamada a `medir`. O erro da chamada se propaga como veio; o
+        do próprio medidor é sempre PararConversa.
+        """
+        ...

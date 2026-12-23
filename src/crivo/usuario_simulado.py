@@ -4,9 +4,11 @@ import random
 import re
 
 from crivo.cenarios import Cenario
-from crivo.contratos import FalaCliente, Turno
+from crivo.contratos import MODELO_ROTEIRO, EstadoFala, FalaCliente, Turno, Uso
 from crivo.texto import normalizar
 
+# Não há LLM: o uso é zero de verdade, e não desconhecido.
+_USO = Uso(MODELO_ROTEIRO, 0, 0)
 FALA_SEM_SAIDA = "Não consegui resolver, vou deixar para depois."
 _FATO = re.compile(r"\{fato:([^{}]*)\}")
 
@@ -29,7 +31,7 @@ class UsuarioRoteirizado:
 
     def falar(self, historico: tuple[Turno, ...]) -> FalaCliente:
         if not historico:
-            return FalaCliente(self._sortear(self._roteiro.abertura), "continua")
+            return self._dizer(self._roteiro.abertura, "continua")
         ultima = next((t.texto for t in reversed(historico) if t.papel == "agente"), "")
         ultima = normalizar(ultima)
         for indice, regra in enumerate(self._roteiro.respostas):
@@ -37,9 +39,9 @@ class UsuarioRoteirizado:
                 continue
             if any(normalizar(trecho) in ultima for trecho in regra.quando):
                 self._usadas.add(indice)
-                return FalaCliente(self._sortear(regra.falas), regra.encerra or "continua")
-        return FalaCliente(FALA_SEM_SAIDA, "sem_saida")
+                return self._dizer(regra.falas, regra.encerra or "continua")
+        return FalaCliente(FALA_SEM_SAIDA, "sem_saida", _USO)
 
-    def _sortear(self, falas: list[str]) -> str:
+    def _dizer(self, falas: list[str], estado: EstadoFala) -> FalaCliente:
         fala = self._sorteio.choice(falas)
-        return _FATO.sub(lambda achado: self._fatos[achado[1]], fala)
+        return FalaCliente(_FATO.sub(lambda achado: self._fatos[achado[1]], fala), estado, _USO)

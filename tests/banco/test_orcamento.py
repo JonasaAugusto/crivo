@@ -9,8 +9,10 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from crivo.adaptadores import AgenteFuncao
 from crivo.banco.fila import (
     TarefaPerdida,
     TarefaRetirada,
@@ -27,7 +29,14 @@ from crivo.banco.orcamento import (
     reservar,
 )
 from crivo.banco.repositorio import DadosLado, criar_execucao
-from crivo.contratos import Uso
+from crivo.banco.resumo import resumir
+from crivo.cenarios import Cenario
+from crivo.contratos import PararConversa, RespostaAgente, Uso
+from crivo.conversa import conversar
+from crivo.medidor import FalhaDoMotor, LimiteDeclaradoExcedido, MedidorBanco, TetoAtingido
+from crivo.precos import PERFIL_ROTEIRO, ErroPrecos, PerfilChamada, Preco, TabelaPrecos
+from crivo.texto_resumo import formatar_resumo
+from crivo.usuario_simulado import UsuarioRoteirizado
 
 D = Decimal
 
@@ -203,3 +212,270 @@ def test_tentativa_antiga_nao_reserva_mas_acerta_o_que_gastou(motor):
     acertar(motor, tarefa, reserva, "0.1")
     assert saldo(motor, tarefa) == (D("0.1"), 0)
     assert pedir(motor, nova, "0.1") is not None
+
+
+# Medidor
+
+TABELA = TabelaPrecos("USD", {"pago": Preco(D(1000), D(2000)), "caro": Preco(D(10**5), D(10**5))})
+# Pior caso: 100 x 0,001 + 100 x 0,002 = 0,3.
+PAGO = PerfilChamada("pago", TABELA.modelos["pago"], 100, 100)
+
+
+def medidor_de(motor, tarefa, agente=PAGO, parar=None, tabela=TABELA) -> MedidorBanco:
+    perfis = {"agente": agente, "simulador": PERFIL_ROTEIRO, "juiz": PAGO}
+    return MedidorBanco(motor, tarefa, perfis, tabela, parar or threading.Event())
+
+
+def responder(uso: Uso | None):
+    return lambda: RespostaAgente("oi", (), uso)
+
+
+@pytest.mark.parametrize(
+    ("perfil", "uso", "custo", "debitado"),
+    [
+        pytest.param(PAGO, Uso("pago", 10, 20), "0.05", "0.05", id="informado"),
+        pytest.param(PAGO, Uso(None, 10, 20), "0.05", "0.05", id="modelo-omitido"),
+        pytest.param(PAGO, Uso("pago", 0, 0), "0", "0", id="zero-informado"),
+        pytest.param(PAGO, None, None, "0.3", id="ausente"),
+        pytest.param(PAGO, Uso("pago", 10, None), None, "0.3", id="incompleto"),
+        pytest.param(PAGO, Uso("outro", 10, 20), None, "0.3", id="modelo-sem-preco"),
+        pytest.param(PerfilChamada(), None, None, "0", id="nao-declarado"),
+        pytest.param(PerfilChamada(), Uso("pago", 10, 20), "0.05", "0.05", id="so-informado"),
+        pytest.param(PerfilChamada(), Uso("roteiro", 0, 0), None, "0", id="agente-diz-roteiro"),
+    ],
+)
+def test_custo_e_debito_de_cada_situacao(motor, perfil, uso, custo, debitado):
+    (tarefa,) = preparar(motor, teto=None)
+    medidor_de(motor, tarefa, perfil).medir("agente", 1, responder(uso))
+    (chamada,) = chamadas(motor, tarefa)
+    assert chamada.estado == "concluida"
+    assert chamada.custo == (None if custo is None else D(custo))
+    assert chamada.debitado == D(debitado)
+    assert saldo(motor, tarefa) == (D(debitado), 0)
+
+
+def test_chamada_que_falha_debita_a_reserva_e_cada_tentativa_reserva_de_novo(motor):
+    (tarefa,) = preparar(motor)
+    medidor = medidor_de(motor, tarefa)
+    reservas_vistas = []
+
+    def instavel():
+        reservas_vistas.append(saldo(motor, tarefa))
+        if len(reservas_vistas) < 3:
+            raise ConnectionError("fora do ar")
+        return RespostaAgente("oi", (), Uso("pago", 10, 20))
+
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            medidor.medir("juiz", 1, instavel)
+    medidor.medir("juiz", 1, instavel)
+    # A reserva já está gravada, e visível para outra conexão, durante a chamada.
+    assert reservas_vistas == [(0, D("0.3")), (D("0.3"), D("0.3")), (D("0.6"), D("0.3"))]
+    gravadas = [(c.papel, c.estado, c.custo, c.debitado) for c in chamadas(motor, tarefa)]
+    assert gravadas == [
+        ("juiz", "falhou", None, D("0.3")),
+        ("juiz", "falhou", None, D("0.3")),
+        ("juiz", "concluida", D("0.05"), D("0.05")),
+    ]
+
+
+def test_teto_definitivo_nao_chama(motor):
+    (tarefa,) = preparar(motor, teto="0.29")
+    with pytest.raises(TetoAtingido, match="0.3"):
+        medidor_de(motor, tarefa).medir("agente", 1, lambda: pytest.fail("não podia chamar"))
+    assert chamadas(motor, tarefa) == []
+
+
+def test_espera_o_espaco_ocupado_por_outra_reserva(motor):
+    primeira, segunda = preparar(motor, teto="0.5", tarefas=2)
+    ocupada = pedir(motor, primeira, "0.4")
+    with ThreadPoolExecutor(1) as threads:
+        medidor = medidor_de(motor, segunda)
+        futura = threads.submit(medidor.medir, "agente", 1, responder(Uso("pago", 10, 20)))
+        time.sleep(0.2)
+        assert not futura.done()
+        acertar(motor, primeira, ocupada, "0.1")
+        assert futura.result(timeout=5).texto == "oi"
+    assert saldo(motor, primeira) == (D("0.15"), 0)
+
+
+def test_quem_espera_sai_logo_quando_parar_e_acionado(motor):
+    primeira, segunda = preparar(motor, teto="0.5", tarefas=2)
+    pedir(motor, primeira, "0.4")
+    parar = threading.Event()
+    with ThreadPoolExecutor(1) as threads:
+        medidor = medidor_de(motor, segunda, parar=parar)
+        futura = threads.submit(medidor.medir, "agente", 1, responder(None))
+        time.sleep(0.2)
+        assert not futura.done()
+        parar.set()
+        with pytest.raises(PararConversa, match="interrompida"):
+            futura.result(timeout=1)
+    assert len(chamadas(motor, primeira)) == 1
+
+
+@pytest.mark.parametrize("uso", [Uso("pago", 100, 101), Uso("caro", 100, 100)])
+def test_custo_acima_do_declarado_e_gravado_e_para(motor, uso):
+    (tarefa,) = preparar(motor)
+    with pytest.raises(LimiteDeclaradoExcedido, match="acima do pior caso"):
+        medidor_de(motor, tarefa).medir("agente", 1, responder(uso))
+    (chamada,) = chamadas(motor, tarefa)
+    assert chamada.custo == chamada.debitado > D("0.3")
+    assert saldo(motor, tarefa) == (chamada.custo, 0)
+
+
+def test_ctrl_c_debita_a_reserva_e_se_propaga(motor):
+    (tarefa,) = preparar(motor)
+
+    def interromper():
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        medidor_de(motor, tarefa).medir("agente", 1, interromper)
+    assert chamadas(motor, tarefa)[0].estado == "falhou"
+    assert saldo(motor, tarefa) == (D("0.3"), 0)
+
+
+def test_perfil_ausente_ou_incompleto(motor):
+    (tarefa,) = preparar(motor)
+    medidor = MedidorBanco(motor, tarefa, {}, TABELA, threading.Event())
+    with pytest.raises(FalhaDoMotor, match="juiz"):
+        medidor.medir("juiz", 1, responder(None))
+    with pytest.raises(ErroPrecos, match="máximos"):
+        medidor_de(motor, tarefa, PerfilChamada("pago", TABELA.modelos["pago"]))
+
+
+# Conversa inteira
+
+
+def cenario_de_dois_turnos() -> Cenario:
+    return Cenario.model_validate(
+        {
+            "id": "medida",
+            "persona": {"nome": "Cliente Exemplo", "descricao": "Fictício."},
+            "objetivo": "Testar.",
+            "limite_turnos": 5,
+            "criterios": [{"id": "c", "tipo": "texto", "contem": "x"}],
+            "roteiro": {
+                "abertura": ["oi"],
+                "respostas": [
+                    {"quando": ["siga"], "falas": ["segui"]},
+                    {"quando": ["tchau"], "falas": ["Até!"], "encerra": "satisfeito"},
+                ],
+            },
+        }
+    )
+
+
+def conversar_medido(motor, tarefa, funcao, **opcoes):
+    cenario = cenario_de_dois_turnos()
+    return conversar(
+        cenario,
+        AgenteFuncao(funcao),
+        UsuarioRoteirizado(cenario, 1),
+        conversa_id="c",
+        semente=1,
+        medidor=medidor_de(motor, tarefa, **opcoes),
+    )
+
+
+def agente_que_informa(mensagem, contexto):
+    time.sleep(0.02)
+    return RespostaAgente("siga" if mensagem == "oi" else "tchau", (), Uso("pago", 10, 20))
+
+
+def test_conversa_medida_e_lida_pelo_resumo(motor):
+    (tarefa,) = preparar(motor)
+    assert conversar_medido(motor, tarefa, agente_que_informa).encerramento == "satisfeito"
+    gravadas = chamadas(motor, tarefa)
+    assert [(c.papel, c.turno) for c in gravadas] == [
+        ("simulador", 1),
+        ("agente", 1),
+        ("simulador", 2),
+        ("agente", 2),
+        ("simulador", 3),
+    ]
+    assert all((c.modelo, c.custo, c.debitado) == ("roteiro", 0, 0) for c in gravadas[::2])
+    assert all(c.latencia_ms >= 15 for c in gravadas[1::2])
+
+    with Session(motor) as sessao:
+        resumo = resumir(sessao, tarefa.execucao_id)
+    assert (resumo.gasto, resumo.reservado, resumo.teto) == (D("0.1"), 0, 1)
+    agente, simulador = resumo.papeis
+    assert (agente.papel, agente.modelos, agente.chamadas) == ("agente", ("pago",), 2)
+    assert (agente.custo, agente.sem_custo) == (D("0.1"), 0)
+    assert (agente.tokens_entrada, agente.tokens_saida, agente.sem_tokens) == (20, 40, 0)
+    assert agente.latencia_mediana_ms >= 15
+    assert (simulador.modelos, simulador.chamadas, simulador.custo) == (("roteiro",), 3, 0)
+    assert "roteiro, sem LLM" in formatar_resumo(resumo)
+
+
+def test_resumo_mostra_nao_informado_quando_o_agente_nao_declara_nada(motor):
+    (tarefa,) = preparar(motor, teto=None)
+    conversar_medido(motor, tarefa, lambda m, c: "tchau", agente=PerfilChamada())
+    with Session(motor) as sessao:
+        resumo = resumir(sessao, tarefa.execucao_id)
+    agente = resumo.papeis[0]
+    assert (agente.custo, agente.sem_custo, agente.debitado_sem_confirmacao) == (None, 1, 0)
+    assert (agente.tokens_entrada, agente.sem_tokens) == (None, 1)
+    assert "não informado" in formatar_resumo(resumo)
+
+
+def test_agente_que_falha_continua_sendo_erro_do_agente(motor):
+    (tarefa,) = preparar(motor)
+    resultado = conversar_medido(motor, tarefa, lambda m, c: 1 / 0)
+    assert resultado.encerramento == "erro_agente"
+    assert "ZeroDivisionError" in resultado.erro
+    chamada = chamadas(motor, tarefa)[-1]
+    assert (chamada.estado, chamada.custo, chamada.debitado) == ("falhou", None, D("0.3"))
+    assert chamada.latencia_ms is not None
+
+
+def test_teto_no_meio_da_conversa_nao_vira_erro_do_agente(motor):
+    (tarefa,) = preparar(motor, teto="0.32")
+    with pytest.raises(TetoAtingido):
+        conversar_medido(motor, tarefa, agente_que_informa)
+    assert saldo(motor, tarefa) == (D("0.05"), 0)
+
+
+def test_posse_perdida_nao_vira_erro_do_agente(motor):
+    (tarefa,) = preparar(motor)
+    with Session(motor) as sessao, sessao.begin():
+        devolver_tarefa(sessao, tarefa)
+    with pytest.raises(FalhaDoMotor, match="não vale mais"):
+        conversar_medido(motor, tarefa, agente_que_informa)
+
+
+def test_conexao_derrubada_no_acerto_deixa_a_reserva_para_a_retomada(motor):
+    (tarefa,) = preparar(motor)
+    # Uma conexão só: a do acerto é a mesma da reserva, que o agente derruba no meio.
+    fragil = create_engine(motor.url, pool_size=1, max_overflow=0)
+    with fragil.connect() as conexao:
+        pid = conexao.scalar(select(func.pg_backend_pid()))
+
+    def derrubar(mensagem, contexto):
+        with motor.connect() as conexao:
+            conexao.execute(select(func.pg_terminate_backend(pid)))
+        return "tchau"
+
+    with pytest.raises(FalhaDoMotor) as erro:
+        conversar_medido(fragil, tarefa, derrubar)
+    fragil.dispose()
+    assert str(erro.value) == "O banco falhou ao registrar o custo da chamada (OperationalError)."
+    assert chamadas(motor, tarefa)[-1].estado == "reservada"
+    assert saldo(motor, tarefa) == (0, D("0.3"))
+    assert absorver(motor, tarefa) == 1
+    assert saldo(motor, tarefa) == (D("0.3"), 0)
+
+
+def test_banco_fora_do_ar_na_reserva_nao_vira_erro_do_agente_nem_mostra_a_conexao(motor):
+    (tarefa,) = preparar(motor)
+
+    def recusar():
+        raise OperationalError("postgresql://crivo:segredo@host", {}, Exception("segredo"))
+
+    fora = create_engine("postgresql+psycopg://", creator=recusar)
+    with pytest.raises(FalhaDoMotor) as erro:
+        conversar_medido(fora, tarefa, agente_que_informa)
+    assert "segredo" not in str(erro.value)
+    assert erro.value.__suppress_context__

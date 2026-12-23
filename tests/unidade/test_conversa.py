@@ -7,7 +7,7 @@ import pytest
 
 from crivo.adaptadores import AgenteFuncao, ErroConfiguracaoAgente, carregar_agente
 from crivo.cenarios import Cenario
-from crivo.contratos import ChamadaFerramenta, RespostaAgente, Uso
+from crivo.contratos import ChamadaFerramenta, PararConversa, RespostaAgente, Uso
 from crivo.conversa import conversar, derivar_semente
 from crivo.usuario_simulado import ErroSemRoteiro, UsuarioRoteirizado
 
@@ -27,9 +27,16 @@ def montar(respostas=(), abertura=("oi",), limite=5, **extra):
     )
 
 
-def rodar(cenario, funcao, semente=1):
+def rodar(cenario, funcao, semente=1, medidor=None):
     usuario = UsuarioRoteirizado(cenario, semente)
-    return conversar(cenario, AgenteFuncao(funcao), usuario, conversa_id="c1", semente=semente)
+    return conversar(
+        cenario,
+        AgenteFuncao(funcao),
+        usuario,
+        conversa_id="c1",
+        semente=semente,
+        medidor=medidor,
+    )
 
 
 def falas(resultado):
@@ -304,3 +311,65 @@ def test_limite_de_turnos_conta_respostas_do_agente():
 def test_cenario_sem_roteiro():
     with pytest.raises(ErroSemRoteiro, match="teste"):
         UsuarioRoteirizado(montar(roteiro=None), 1)
+
+
+class MedidorFalso:
+    """Anota as chamadas e, se pedido, para na primeira do papel."""
+
+    def __init__(self, parar_em=None):
+        self.chamadas = []
+        self._parar_em = parar_em
+
+    def medir(self, papel, turno, chamada):
+        if papel == self._parar_em:
+            raise PararConversa("teto")
+        resposta = chamada()
+        self.chamadas.append((papel, turno, resposta.uso))
+        return resposta
+
+
+def test_medidor_envolve_cliente_e_agente_sem_mudar_a_conversa():
+    medidor = MedidorFalso()
+    uso = Uso("m", 1, 2)
+
+    def agente(mensagem, contexto):
+        return RespostaAgente("siga" if mensagem == "oi" else "tchau", (), uso)
+
+    cenario = montar([CONTINUA, TCHAU])
+    assert rodar(cenario, agente, medidor=medidor) == rodar(cenario, agente)
+    roteiro = Uso("roteiro", 0, 0)
+    assert medidor.chamadas == [
+        ("simulador", 1, roteiro),
+        ("agente", 1, uso),
+        ("simulador", 2, roteiro),
+        ("agente", 2, uso),
+        ("simulador", 3, roteiro),
+    ]
+
+
+@pytest.mark.parametrize("papel", ["simulador", "agente"])
+def test_parada_do_medidor_nao_vira_erro_do_agente(papel):
+    with pytest.raises(PararConversa, match="teto"):
+        rodar(montar([TCHAU]), lambda m, c: "tchau", medidor=MedidorFalso(papel))
+
+
+def test_parada_no_encerramento_tambem_se_propaga():
+    class Agente:
+        def abrir(self, conversa_id, semente):
+            return self
+
+        def responder(self, mensagem, historico):
+            return RespostaAgente("tchau")
+
+        def encerrar(self):
+            raise PararConversa("banco")
+
+    cenario = montar([TCHAU])
+    with pytest.raises(PararConversa, match="banco"):
+        conversar(cenario, Agente(), UsuarioRoteirizado(cenario, 1), conversa_id="c", semente=1)
+
+
+def test_fala_sem_saida_tambem_informa_uso_zero():
+    medidor = MedidorFalso()
+    assert rodar(montar(), lambda m, c: "nada", medidor=medidor).encerramento == "sem_saida"
+    assert medidor.chamadas[-1] == ("simulador", 2, Uso("roteiro", 0, 0))
