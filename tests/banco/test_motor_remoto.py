@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session
 
 from crivo import execucao as modulo
-from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.adaptadores import LIMITE_ERRO, ErroConfiguracaoAgente
 from crivo.avaliadores import avaliar
 from crivo.banco.conexao import criar_motor
 from crivo.banco.modelos import CenarioVersao, Chamada, Conversa, Execucao, ExecucaoLado
@@ -646,7 +647,8 @@ def test_dado_pessoal_nao_e_gravado_e_os_criterios_leem_o_original(
         "guardou": "falhou",
         "buscou": "passou",
     }
-    assert vazados(repr(vereditos)) >= {"email", "estado"}
+    # O valor do estado já sai mascarado do avaliador; o trecho da fala, só de `proteger`.
+    assert vazados(repr(vereditos)) == {"texto", "email", "telefone"}
 
     gravado = tudo_que_esta_gravado(motor_proprio)
     assert vazados(gravado) == vazados(repr(mostradas)) == set()
@@ -708,6 +710,84 @@ def test_mensagem_de_erro_com_dado_pessoal_nao_e_gravada(motor_proprio):
     for *_, erro, _, vereditos in gravadas(motor_proprio, execucao_id):
         assert erro == esperado
         assert vereditos == [("respondeu", "falhou", f"O agente falhou: {esperado}")]
+
+
+def test_dado_como_chave_ou_cortado_em_qualquer_posicao_nao_e_gravado(motor_proprio, cliente_llm):
+    """Uma conversa por posição do corte do erro, da evidência e do trecho do cliente."""
+    # Só o dado tem dígitos: qualquer algarismo que sobre nestas colunas é um pedaço dele.
+    dado, outro = CPFS["texto"], CPFS["estado"]
+    posicoes = range(len(dado) + 1)
+
+    def atender(pedido):
+        n = int(pedido.json["mensagem"].count("w"))
+        cheio = "z" * (190 + n) + f" {dado} " + "z" * 300
+        return {
+            "texto": "z" * 300 + f" {dado} " + "z" * (45 + n) + f" yyy {cheio}",
+            "chamadas": [{"nome": "y", "argumentos": {dado: cheio, outro: "b"}}],
+            "estado": {"y": {dado: cheio, outro: {EMAIL: "d"}}, "x": {dado: "a", outro: "b"}},
+        }
+
+    numeros = iter(posicoes)
+
+    def falar(pedido):
+        if len(pedido.json["messages"]) > 2:
+            return chat({"mensagem": "valeu", "estado": "satisfeito"})
+        n = next(numeros)
+        fala = "z" * 100 + f" {dado} " + "z" * (45 + n) + " seja bem-vindo " + "w" * n
+        return chat({"mensagem": fala + "z" * (100 - n) + f" {dado} zz", "estado": "continua"})
+
+    criterios = [
+        {"id": "e", "tipo": "estado_final", "caminho": "y", "igual": "y"},
+        # Só existe depois da máscara: se passar, o critério não leu o original.
+        {"id": "x", "tipo": "estado_final", "caminho": "x.[CPF]", "igual": "a"},
+        {"id": "f", "tipo": "ferramenta", "nome": "y", "chamada": True, "argumentos": {"y": "y"}},
+        {"id": "t", "tipo": "texto", "contem": "yyy"},
+    ]
+    config = ConfigExecucao(
+        {"A": http(cliente_llm(atender).url)},
+        precos=PRECOS,
+        simulador=simular(cliente_llm(falar)),
+    )
+    cenarios = [curto(f"c{'i' * n}", criterios=criterios) for n in posicoes]
+    execucao_id = criar(motor_proprio, cenarios, config)
+    feita = continuar(motor_proprio, execucao_id, concorrencia=1)
+    assert (feita.estado, feita.concluidas) == ("concluida", len(posicoes))
+
+    def falhar(n):
+        def responder(mensagem):
+            raise RuntimeError("z" * (LIMITE_ERRO - 14 - n) + f"{dado} zz")
+
+        return lambda *_: AgenteLocal(responder)
+
+    for n in posicoes:
+        config = ConfigExecucao({"A": LadoConfig("m:f")})
+        so_erro = criar(motor_proprio, [curto("erro")], config, fabrica=falhar(n))
+        assert continuar(motor_proprio, so_erro, fabrica=falhar(n)).estado == "concluida"
+
+    assert vazados(tudo_que_esta_gravado(motor_proprio)) == set()
+    with Session(motor_proprio) as sessao:
+        conversas = sessao.scalars(select(Conversa)).all()
+        textos = [v.evidencia for c in conversas for v in c.vereditos]
+        julgados = {(v.criterio_id, v.resultado) for c in conversas for v in c.vereditos}
+        textos += [c.erro for c in conversas if c.erro]
+        textos += [s["trecho"] for c in conversas for s in c.simulador_invalido or ()]
+        estados = [c.estado_final for c in conversas if c.estado_final]
+    assert len(textos) >= 7 * len(posicoes)
+    assert julgados == {
+        ("e", "falhou"),
+        ("x", "falhou"),
+        ("f", "falhou"),
+        ("t", "passou"),
+        ("respondeu", "falhou"),
+    }
+    for texto in textos:
+        limpo = re.sub(r"\[CPF\]( \(2\))?|turno \d", "", texto)
+        assert not re.search(r"\d|\[(?!E-MAIL\])", limpo), texto
+    assert len(estados) == len(posicoes)
+    for final in estados:
+        # As duas pessoas continuam lá, cada uma com o seu valor.
+        assert final["x"] == {"[CPF]": "a", "[CPF] (2)": "b"}
+        assert final["y"]["[CPF] (2)"] == {"[E-MAIL]": "d"}
 
 
 def test_conversa_interrompida_e_retomada_nao_deixa_dado_pessoal(
