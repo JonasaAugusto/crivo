@@ -172,6 +172,26 @@ def test_turnos_voltam_na_ordem_com_acentos_e_chamadas(sessao):
     ]
 
 
+def test_nao_informado_e_null_e_vazio_continua_vazio(sessao):
+    turnos = (TurnoConversa("agente", "Oi", None), TurnoConversa("agente", "Oi", ()))
+    versao = registrar_versao(sessao, novo_cenario())
+    execucao = nova_execucao(sessao)
+    ausente = gravar(
+        sessao, execucao, versao, resultado=resultado(turnos=turnos, estado_final=None)
+    )
+    nulos = (Conversa.id == ausente.id, Conversa.estado_final.is_(None))
+    assert total(sessao, Conversa, *nulos) == 1
+    nulos = (Turno.conversa_id == ausente.id, Turno.chamadas.is_(None))
+    assert total(sessao, Turno, *nulos) == 1
+
+    vazio = gravar(
+        sessao, nova_execucao(sessao), versao, resultado=resultado(turnos=turnos, estado_final={})
+    )
+    sessao.expire_all()
+    assert [t.chamadas for t in ausente.turnos] == [None, []]
+    assert (ausente.estado_final, vazio.estado_final) == (None, {})
+
+
 def test_pedido_e_consultavel_por_jsonb(sessao):
     execucao = nova_execucao(sessao)
     gravada = gravar(sessao, execucao, registrar_versao(sessao, novo_cenario()))

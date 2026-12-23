@@ -66,6 +66,11 @@ def _gravavel(valor: Any) -> Any:
     return valor
 
 
+def _json_gravavel(valor: Any) -> Any:
+    """Valor pronto para uma coluna JSONB. None continua None, que vira NULL."""
+    return _gravavel(marcar_nao_finitos(valor))
+
+
 def registrar_versao(sessao: Session, cenario: Cenario) -> CenarioVersao:
     """Devolve a versão com este conteúdo ou cria a próxima.
 
@@ -147,20 +152,16 @@ def gravar_conversa(
         ordem=tarefa.ordem,
         semente=resultado.semente,
         encerramento=resultado.encerramento,
-        estado_final=_gravavel(marcar_nao_finitos(resultado.estado_final)),
+        estado_final=_json_gravavel(resultado.estado_final),
         erro=_gravavel(resultado.erro),
         turnos=[
             Turno(
                 ordem=i,
                 papel=turno.papel,
                 texto=_gravavel(turno.texto),
-                chamadas=[
-                    {
-                        "nome": _gravavel(c.nome),
-                        "argumentos": _gravavel(marcar_nao_finitos(c.argumentos)),
-                    }
-                    for c in turno.chamadas
-                ],
+                chamadas=None
+                if turno.chamadas is None
+                else [_json_gravavel(vars(chamada)) for chamada in turno.chamadas],
             )
             for i, turno in enumerate(resultado.turnos)
         ],
