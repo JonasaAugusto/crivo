@@ -235,12 +235,31 @@ def rodar_cenarios(contexto: Contexto) -> None:
         raise FalhaEtapa("A saída de `crivo rodar` não tem `Conversas: 5`.", saida)
 
 
+def comparar_e_retomar(contexto: Contexto) -> None:
+    """A x B que para no teto e termina depois, com teto maior."""
+    comando = ("uv", "run", "crivo")
+    agente = "crivo.demo.lanchonete:responder"
+    # O agente não informa o uso: cada chamada debita o máximo declarado, 0,50 neste preço.
+    pausada = contexto.tentar(
+        *(*comando, "rodar", "--agente", agente, "--agente-b", agente),
+        *("--precos", "precos.exemplo.yaml", "--modelo", "modelo-ficticio-pequeno"),
+        *("--max-entrada", "1000000", "--max-saida", "1000000", "--teto", "15"),
+    )
+    execucao = re.search(r"^Execução: ([0-9a-f-]{36})\s*$", pausada.saida, re.MULTILINE)
+    if pausada.codigo != 2 or "pausada por teto" not in pausada.saida or execucao is None:
+        raise FalhaEtapa("A execução A x B não pausou no teto.", pausada.saida)
+    saida = contexto.rodar(*comando, "retomar", execucao[1], "--teto", "100")
+    if "Conversas: 10 de 10" not in saida or "Pares completos: 5 de 5" not in saida:
+        raise FalhaEtapa("A execução retomada não ficou completa.", saida)
+
+
 ETAPAS: tuple[tuple[str, Callable[[Contexto], None]], ...] = (
     ("Clonar o commit atual", clonar),
     ("Subir o PostgreSQL", subir_banco),
     ("Instalar as dependências", instalar),
     ("Migrar o banco", migrar),
     ("Rodar os cenários", rodar_cenarios),
+    ("Pausar e retomar A x B", comparar_e_retomar),
 )
 
 

@@ -16,6 +16,8 @@ _spec.loader.exec_module(limpo)
 
 EXEMPLO = (RAIZ / ".env.example").read_text(encoding="utf-8")
 OK = limpo.Resultado(0, "")
+EXECUCAO = "00000000-0000-0000-0000-000000000001"
+PAUSADA = f"Execução: {EXECUCAO}\nErro: A execução ficou como pausada por teto."
 
 
 class ExecutorFalso:
@@ -51,6 +53,10 @@ class ExecutorFalso:
             return limpo.Resultado(0, "id-em-uso inicio\n")
         if texto.endswith("crivo rodar"):
             return limpo.Resultado(0, "Conversas: 5. Critérios que passaram: 23.")
+        if " --teto 15" in texto:
+            return limpo.Resultado(2, PAUSADA)
+        if f" retomar {EXECUCAO} " in texto:
+            return limpo.Resultado(0, "Conversas: 10 de 10\nPares completos: 5 de 5")
         return OK
 
     def quantos(self, trecho):
@@ -146,6 +152,18 @@ def test_interrupcao_ainda_limpa():
 
 def test_quantidade_errada_de_conversas_falha():
     assert verificar(ExecutorFalso(crivo_rodar=limpo.Resultado(0, "Conversas: 50."))) == 1
+
+
+@pytest.mark.parametrize(
+    ("trecho", "codigo", "saida"),
+    [
+        ("--teto_15", 0, PAUSADA),
+        ("--teto_15", 2, "Erro: o banco não respondeu"),
+        ("retomar", 0, "Conversas: 9 de 10\nPares completos: 4 de 5"),
+    ],
+)
+def test_comparacao_que_nao_pausa_ou_nao_termina_falha(trecho, codigo, saida):
+    assert verificar(ExecutorFalso(**{trecho: limpo.Resultado(codigo, saida)})) == 1
 
 
 def test_porta_ocupada_tenta_outra():
