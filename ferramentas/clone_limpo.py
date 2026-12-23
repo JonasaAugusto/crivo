@@ -1,6 +1,6 @@
 """Prova que o README funciona em um clone limpo, com banco, porta e volume próprios.
 
-Uso: uv run --no-sync python ferramentas/clone_limpo.py [--manter]
+Uso: uv run --no-sync python ferramentas/clone_limpo.py [--manter] [--linux]
 """
 
 import argparse
@@ -24,7 +24,19 @@ RAIZ = Path(__file__).resolve().parents[1]
 CONTEINER_EM_USO = "crivo-postgres-1"
 PREFIXO = "crivo-limpo-"
 TENTATIVAS_DE_PORTA = 3
-LIMITE_SEGUNDOS = 600
+LIMITE_SEGUNDOS = 1200
+# Imagem oficial do uv, com versão fixa.
+IMAGEM_LINUX = "ghcr.io/astral-sh/uv:0.12.23-python3.12-trixie-slim"
+# O clone é somente leitura: a suíte roda em uma cópia, sem o ambiente virtual do Windows e sem o
+# .env, que aponta para a porta de fora do Docker.
+TESTAR_NO_LINUX = """set -e
+mkdir /crivo
+tar -C /origem --exclude=./.venv --exclude=./.env -cf - . | tar -C /crivo -xf -
+cd /crivo
+uname -srm
+uv sync --locked --quiet
+exec uv run --no-sync pytest -q
+"""
 
 # Sem isso, os comandos do clone usariam o banco, o ambiente virtual ou o git de quem chamou.
 PREFIXOS_REMOVIDOS = ("CRIVO_", "COMPOSE_")
@@ -124,11 +136,20 @@ def novo_projeto() -> str:
     return PREFIXO + secrets.token_hex(6)
 
 
-def comando_compose(projeto: str, *argumentos: str) -> tuple[str, ...]:
-    """Monta o comando só para projetos deste script: `down -v` em outro apagaria dados."""
+def _conferir_projeto(projeto: str) -> None:
+    """Só projetos deste script: remover contêiner ou volume de outro apagaria dados."""
     if not re.fullmatch(re.escape(PREFIXO) + r"[0-9a-f]{12}", projeto):
         raise ValueError(f"Nome de projeto recusado: {projeto!r}.")
+
+
+def comando_compose(projeto: str, *argumentos: str) -> tuple[str, ...]:
+    _conferir_projeto(projeto)
     return ("docker", "compose", "-p", projeto, *argumentos)
+
+
+def conteiner_linux(projeto: str) -> str:
+    _conferir_projeto(projeto)
+    return f"{projeto}-linux"
 
 
 def ambiente_limpo(origem: Mapping[str, str]) -> dict[str, str]:
@@ -263,7 +284,29 @@ ETAPAS: tuple[tuple[str, Callable[[Contexto], None]], ...] = (
 )
 
 
+def testar_no_linux(contexto: Contexto) -> None:
+    saida = contexto.rodar(
+        *("docker", "run", "--rm", "--name", conteiner_linux(contexto.projeto)),
+        "--init",  # recolhe os processos que os testes deixam órfãos de propósito
+        *("--network", f"{contexto.projeto}_default"),
+        *("--mount", f"type=bind,source={contexto.clone},target=/origem,readonly"),
+        *("--env", "CRIVO_BANCO_URL=postgresql+psycopg://crivo:crivo@postgres:5432/crivo"),
+        *(IMAGEM_LINUX, "sh", "-c", TESTAR_NO_LINUX),
+    )
+    resumo = re.findall(r"^(?:Linux .+|.*\b\d+ passed\b.*)$", saida, re.MULTILINE)
+    if len(resumo) != 2:
+        raise FalhaEtapa("A suíte no Linux terminou sem o resumo do pytest.", saida)
+    print("\n".join(resumo))
+
+
+ETAPA_LINUX = ("Rodar a suíte completa no Linux", testar_no_linux)
+
+
 def derrubar_banco(contexto: Contexto) -> None:
+    # Só existe aqui se o comando que o criou foi interrompido; com ele, a rede não sairia.
+    conteiner = conteiner_linux(contexto.projeto)
+    if contexto.rodar("docker", "ps", "-aq", "--filter", f"name=^{conteiner}$").strip():
+        contexto.rodar("docker", "rm", "--force", conteiner)
     contexto.rodar(*comando_compose(contexto.projeto, "down", "-v"))
     filtro = f"label=com.docker.compose.project={contexto.projeto}"
     for tipo, listar in (
@@ -380,12 +423,18 @@ def principal() -> int:
     analisador.add_argument(
         "--manter", action="store_true", help="não remove a pasta nem o banco temporários"
     )
+    analisador.add_argument(
+        "--linux",
+        action="store_true",
+        help="também roda a suíte completa em um contêiner Linux; demora alguns minutos",
+    )
     opcoes = analisador.parse_args()
     for saida in (sys.stdout, sys.stderr):
         saida.reconfigure(errors="replace", line_buffering=True)
     # Um encerramento pedido pelo sistema também precisa passar pela limpeza.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    return verificar(manter=opcoes.manter)
+    etapas = (*ETAPAS, ETAPA_LINUX) if opcoes.linux else ETAPAS
+    return verificar(manter=opcoes.manter, etapas=etapas)
 
 
 if __name__ == "__main__":

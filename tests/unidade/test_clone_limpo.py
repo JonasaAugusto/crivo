@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -85,6 +86,8 @@ def test_recusa_projeto_que_nao_e_do_script(nome, tmp_path):
     contexto = limpo.Contexto(RAIZ, tmp_path, nome, {}, executor)
     with pytest.raises(ValueError, match="recusado"):
         limpo.derrubar_banco(contexto)
+    with pytest.raises(ValueError, match="recusado"):
+        limpo.testar_no_linux(contexto)
     assert executor.comandos == []
 
 
@@ -164,6 +167,36 @@ def test_quantidade_errada_de_conversas_falha():
 )
 def test_comparacao_que_nao_pausa_ou_nao_termina_falha(trecho, codigo, saida):
     assert verificar(ExecutorFalso(**{trecho: limpo.Resultado(codigo, saida)})) == 1
+
+
+LINUX = (*limpo.ETAPAS, limpo.ETAPA_LINUX)
+
+
+def test_linux_usa_a_rede_do_projeto_e_o_clone_somente_leitura(capsys):
+    executor = ExecutorFalso(docker_run=limpo.Resultado(0, "Linux 6 x86_64\n....\n9 passed in 1s"))
+    assert verificar(executor, etapas=LINUX) == 0
+    assert "9 passed in 1s" in capsys.readouterr().out
+    (comando,) = [c for c in executor.comandos if c.startswith("docker run ")]
+    projeto = re.search(r"--name (crivo-limpo-[0-9a-f]{12})-linux ", comando)[1]
+    assert f" --network {projeto}_default " in comando
+    assert f"source={executor.pasta / 'clone'},target=/origem,readonly " in comando
+    # Terminou sozinho: não há contêiner para remover.
+    assert executor.quantos("docker rm") == 0
+
+
+@pytest.mark.parametrize(
+    "resultado",
+    [limpo.Resultado(1, "Linux 6\n1 failed, 8 passed in 1s"), OK, KeyboardInterrupt()],
+)
+def test_linux_com_falha_reprova_e_remove_o_conteiner(resultado):
+    executor = ExecutorFalso(docker_run=resultado, **{"-linux$": limpo.Resultado(0, "abc\n")})
+    assert verificar(executor, etapas=LINUX) != 0
+    (removido,) = [c for c in executor.comandos if c.startswith("docker rm ")]
+    assert re.fullmatch(r"docker rm --force crivo-limpo-[0-9a-f]{12}-linux", removido)
+    # A rede só sai depois do contêiner.
+    assert executor.comandos.index(removido) < next(
+        i for i, c in enumerate(executor.comandos) if " down -v" in c
+    )
 
 
 def test_porta_ocupada_tenta_outra():
