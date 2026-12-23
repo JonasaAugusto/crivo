@@ -8,9 +8,19 @@ from typing import Annotated, Any, get_args
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from crivo.cenarios import Cenario
-from crivo.contratos import EstadoFala, FalaCliente, FalaInvalida, Turno, Uso
+from crivo.contratos import (
+    EstadoFala,
+    FalaCliente,
+    FalaInvalida,
+    PararConversa,
+    SimuladorIndisponivel,
+    SimuladorInstavel,
+    Turno,
+    Uso,
+)
 from crivo.dados_pessoais import conhecidos_do_cenario, mascarar_texto
 from crivo.llm import MAIOR_INTEIRO, ClienteLLM, ErroLLM
+from crivo.rede import Cortado, ErroRede
 
 LIMITE_FALA = 500  # caracteres
 
@@ -153,6 +163,11 @@ class UsuarioLLM:
                 nada = Uso(tokens_entrada=0, tokens_saida=0)
                 raise ConversaNaoCabe(f"O cliente simulado parou: {erro}", nada) from None
             raise FalaInvalida(f"O cliente simulado falhou: {erro}", erro.uso) from None
+        except Cortado:
+            raise PararConversa("A execução está sendo interrompida.") from None
+        except ErroRede as erro:
+            falha = SimuladorInstavel if erro.passageiro else SimuladorIndisponivel
+            raise falha(f"O cliente simulado está fora do ar: {erro}") from None
         return _ler_fala(resposta.texto, resposta.uso)
 
     def _converter(self, turno: Turno) -> dict[str, str]:

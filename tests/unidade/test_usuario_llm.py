@@ -1,13 +1,22 @@
 import importlib.util
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
 
 from crivo import usuario_llm
 from crivo.cenarios import Cenario
-from crivo.contratos import FalaCliente, FalaInvalida, Turno, Uso
+from crivo.contratos import (
+    FalaCliente,
+    FalaInvalida,
+    PararConversa,
+    SimuladorIndisponivel,
+    SimuladorInstavel,
+    Turno,
+    Uso,
+)
 from crivo.llm import ClienteLLM, ParametrosLLM
 from crivo.rede import Politica
 from crivo.usuario_llm import ESQUEMA, VERSAO_PROMPT, ConversaNaoCabe, UsuarioLLM
@@ -272,3 +281,42 @@ def test_resposta_sem_uso_continua_com_custo_desconhecido(ligar):
         usuario.falar(())
     assert not isinstance(erro.value, ConversaNaoCabe)
     assert erro.value.uso == Uso("m", None, None)
+
+
+def responder_status(status):
+    return lambda conexao: conexao.responder({"erro": "SEGREDO"}, status=status)
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
+def test_falha_passageira_do_provedor_e_instabilidade(ligar, status):
+    _, usuario = ligar(responder_status(status))
+    with pytest.raises(SimuladorInstavel, match=str(status)) as erro:
+        usuario.falar(())
+    assert "SEGREDO" not in str(erro.value)
+
+
+def test_provedor_desligado_ou_mudo_e_instabilidade(ligar):
+    servidor, desligado = ligar(dizer())
+    servidor.encerrar()
+    with pytest.raises(SimuladorInstavel, match="ligado"):
+        desligado.falar(())
+    _, mudo = ligar(lambda conexao: conexao.esperar_fim(), prazo=0.3)
+    with pytest.raises(SimuladorInstavel, match="não terminou"):
+        mudo.falar(())
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 404])
+def test_falha_que_nao_passa_para_a_execucao(ligar, status):
+    _, usuario = ligar(responder_status(status))
+    with pytest.raises(SimuladorIndisponivel, match=str(status)):
+        usuario.falar(())
+
+
+def test_corte_do_motor_nao_culpa_o_provedor(ligar):
+    corte = threading.Event()
+    corte.set()
+    servidor, usuario = ligar(dizer(), corte=corte)
+    with pytest.raises(PararConversa, match="interrompida") as erro:
+        usuario.falar(())
+    assert not isinstance(erro.value, SimuladorIndisponivel)
+    assert servidor.pedidos == []
