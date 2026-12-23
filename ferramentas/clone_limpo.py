@@ -250,27 +250,40 @@ def migrar(contexto: Contexto) -> None:
     contexto.rodar("uv", "run", "crivo", "banco", "migrar")
 
 
+def contar_cenarios(contexto: Contexto) -> int:
+    return len(list((contexto.clone / "cenarios" / "lanchonete").glob("*.yaml")))
+
+
 def rodar_cenarios(contexto: Contexto) -> None:
+    total = contar_cenarios(contexto)
     saida = contexto.rodar("uv", "run", "crivo", "rodar")
-    if not re.search(r"\bConversas: 5\b", saida):
-        raise FalhaEtapa("A saída de `crivo rodar` não tem `Conversas: 5`.", saida)
+    if not total or not re.search(rf"\bConversas: {total}\b", saida):
+        raise FalhaEtapa(f"A saída de `crivo rodar` não tem `Conversas: {total}`.", saida)
 
 
 def comparar_e_retomar(contexto: Contexto) -> None:
     """A x B que para no teto e termina depois, com teto maior."""
     comando = ("uv", "run", "crivo")
     agente = "crivo.demo.lanchonete:responder"
-    # O agente não informa o uso: cada chamada debita o máximo declarado, 0,50 neste preço.
+    cenarios = contar_cenarios(contexto)
+    # O agente não informa o uso: cada chamada debita o máximo declarado, 0,50 neste preço. Com os
+    # dois lados, cada resposta por conversa custa 1 por cenário. Em média são mais de 3, o que
+    # pausa no primeiro teto; o segundo cobre 50, o maior `limite_turnos` aceito.
+    pausa, folga = 3 * cenarios, 50 * cenarios
     pausada = contexto.tentar(
         *(*comando, "rodar", "--agente", agente, "--agente-b", agente),
         *("--precos", "precos.exemplo.yaml", "--modelo", "modelo-ficticio-pequeno"),
-        *("--max-entrada", "1000000", "--max-saida", "1000000", "--teto", "15"),
+        *("--max-entrada", "1000000", "--max-saida", "1000000", "--teto", str(pausa)),
     )
     execucao = re.search(r"^Execução: ([0-9a-f-]{36})\s*$", pausada.saida, re.MULTILINE)
     if pausada.codigo != 2 or "pausada por teto" not in pausada.saida or execucao is None:
         raise FalhaEtapa("A execução A x B não pausou no teto.", pausada.saida)
-    saida = contexto.rodar(*comando, "retomar", execucao[1], "--teto", "100")
-    if "Conversas: 10 de 10" not in saida or "Pares completos: 5 de 5" not in saida:
+    saida = contexto.rodar(*comando, "retomar", execucao[1], "--teto", str(folga))
+    esperado = (
+        rf"\bConversas: {2 * cenarios} de {2 * cenarios}\b",
+        rf"\bPares completos: {cenarios} de {cenarios}\b",
+    )
+    if not all(re.search(trecho, saida) for trecho in esperado):
         raise FalhaEtapa("A execução retomada não ficou completa.", saida)
 
 
