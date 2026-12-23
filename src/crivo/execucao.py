@@ -3,6 +3,8 @@
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
+from typing import Protocol
 
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,18 +20,62 @@ from crivo.banco.fila import (
     retirar_tarefa,
     trava_execucao,
 )
+from crivo.banco.modelos import Lado
 from crivo.banco.repositorio import DadosLado, criar_execucao, mudar_estado, registrar_versao
 from crivo.cenarios import Cenario
 from crivo.contratos import AgenteTestado, ResultadoConversa, Veredito
 from crivo.conversa import conversar
+from crivo.isolamento import AgenteIsolado
+from crivo.precos import TabelaPrecos, conferir_declaracao
 from crivo.usuario_simulado import UsuarioRoteirizado
 
 # A coluna é BIGINT com sinal.
 SEMENTE_MINIMA, SEMENTE_MAXIMA = -(2**63), 2**63 - 1
+REPETICOES_MAXIMAS = 50
+TEMPO_TURNO_MAXIMO = 600
 
 
 class ErroExecucao(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class LadoConfig:
+    """Uma versão do agente e o que foi declarado sobre as chamadas dela."""
+
+    agente: str
+    modelo: str | None = None
+    max_entrada: int | None = None
+    max_saida: int | None = None
+
+
+@dataclass(frozen=True)
+class ConfigExecucao:
+    lados: dict[Lado, LadoConfig]  # só A, ou A e B
+    rotulo: str | None = None
+    semente: int = 42
+    repeticoes: int = 1
+    tempo_turno: int = 60
+    teto: Decimal | None = None
+    precos: TabelaPrecos | None = None
+
+
+class AgenteGerenciado(AgenteTestado, Protocol):
+    def iniciar(self) -> None: ...
+
+    def matar(self) -> None:
+        """Corta o que estiver em andamento. É o único método chamado de outra thread."""
+        ...
+
+    def fechar(self) -> None: ...
+
+
+# Recebe a referência e o tempo limite por turno, em segundos.
+FabricaAgente = Callable[[str, int], AgenteGerenciado]
+
+
+def agente_isolado(referencia: str, tempo_turno: int) -> AgenteGerenciado:
+    return AgenteIsolado(referencia, tempo_turno=tempo_turno)
 
 
 @dataclass(frozen=True)
@@ -47,9 +93,12 @@ class ResumoExecucao:
     criterios_falharam: int
 
 
-def _conferir(cenarios: list[Cenario], semente: int) -> None:
-    if not SEMENTE_MINIMA <= semente <= SEMENTE_MAXIMA:
-        raise ErroExecucao(f"A semente precisa estar entre {SEMENTE_MINIMA} e {SEMENTE_MAXIMA}.")
+def _conferir_faixa(nome: str, valor: int, minimo: int, maximo: int) -> None:
+    if not minimo <= valor <= maximo:
+        raise ErroExecucao(f"{nome} precisa ficar entre {minimo} e {maximo}.")
+
+
+def _conferir_cenarios(cenarios: list[Cenario]) -> None:
     if not cenarios:
         raise ErroExecucao("Nenhum cenário para rodar.")
     sem_roteiro = [c.id for c in cenarios if c.roteiro is None]
@@ -57,6 +106,74 @@ def _conferir(cenarios: list[Cenario], semente: int) -> None:
         raise ErroExecucao(
             f"O modo simulado exige o campo roteiro. Falta em: {', '.join(sem_roteiro)}."
         )
+
+
+def _conferir(cenarios: list[Cenario], semente: int) -> None:
+    _conferir_faixa("A semente", semente, SEMENTE_MINIMA, SEMENTE_MAXIMA)
+    _conferir_cenarios(cenarios)
+
+
+def criar(
+    motor: Engine,
+    cenarios: list[Cenario],
+    config: ConfigExecucao,
+    *,
+    fabrica: FabricaAgente = agente_isolado,
+) -> uuid.UUID:
+    """Confere tudo, grava a execução com a fila completa e devolve o id. Não conversa.
+
+    Tudo o que pode ser recusado é recusado antes da primeira gravação, inclusive um agente que
+    não carrega. Lança ErroExecucao, ErroPrecos ou ErroConfiguracaoAgente.
+    """
+    if set(config.lados) not in ({"A"}, {"A", "B"}):
+        raise ErroExecucao("A execução precisa do lado A, sozinho ou com o lado B.")
+    _conferir_faixa("A semente", config.semente, SEMENTE_MINIMA, SEMENTE_MAXIMA)
+    _conferir_faixa("O número de repetições", config.repeticoes, 1, REPETICOES_MAXIMAS)
+    _conferir_faixa("O tempo limite, em segundos,", config.tempo_turno, 1, TEMPO_TURNO_MAXIMO)
+    _conferir_cenarios(cenarios)
+    for lado in config.lados.values():
+        conferir_declaracao(
+            modelo=lado.modelo,
+            max_entrada=lado.max_entrada,
+            max_saida=lado.max_saida,
+            tabela=config.precos,
+            teto=config.teto,
+        )
+    for lado in config.lados.values():
+        agente = fabrica(lado.agente, config.tempo_turno)
+        try:
+            agente.iniciar()
+        finally:
+            agente.fechar()
+
+    precos = config.precos
+    try:
+        with Session(motor) as sessao, sessao.begin():
+            # Em ordem de id, como pede registrar_versao.
+            ordenados = sorted(cenarios, key=lambda c: c.id)
+            versoes = [(c.id, registrar_versao(sessao, c).id) for c in ordenados]
+            execucao_id = criar_execucao(
+                sessao,
+                lados={nome: DadosLado(**vars(lado)) for nome, lado in config.lados.items()},
+                rotulo=config.rotulo,
+                semente=config.semente,
+                repeticoes=config.repeticoes,
+                tempo_turno_s=config.tempo_turno,
+                teto=config.teto,
+                **({} if precos is None else {"moeda": precos.moeda, "precos": precos.para_json()}),
+            ).id
+            planejadas = planejar_tarefas(
+                versoes,
+                semente=config.semente,
+                lados=tuple(sorted(config.lados)),
+                repeticoes=config.repeticoes,
+            )
+            criar_tarefas(sessao, execucao_id, planejadas)
+    except SQLAlchemyError as erro:
+        raise ErroExecucao(
+            f"Falha ao criar a execução no banco ({type(erro).__name__}). Nada foi gravado."
+        ) from erro
+    return execucao_id
 
 
 def _interromper(motor: Engine, execucao_id: uuid.UUID, erro: BaseException) -> bool:
