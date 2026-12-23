@@ -58,6 +58,13 @@ _UUID_SEM_HIFEN = re.compile(
     r"[ \n]{0,3}[\da-f]{12}(?![\da-z])",
     re.ASCII | re.IGNORECASE,
 )
+# Cartões em uso no Brasil começam por 3 a 6 ou pela faixa 2221-2720. Exigir isso deixa de fora
+# códigos de barras, que começam por 789, e horários em milissegundos.
+_COMECO_DE_CARTAO = re.compile(r"(?<!\d)(?=[3-6]\d{3}|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)")
+_GRUPO_DE_CARTAO = re.compile(r"[ \n.-]{0,4}(\d{1,19})(?!\d)")
+# Fora estes, todo grupo tem quatro dígitos ou mais. Sem a regra, uma lista de quantidades
+# passaria por cartão uma vez a cada dez.
+_GRUPOS_CURTOS = {(4, 4, 4, 1), (4, 3, 3, 3), (4, 4, 4, 4, 3)}
 # Do arroba em diante. O nome antes dele é lido de trás para a frente, para não varrer o texto
 # inteiro a cada letra.
 _DO_ARROBA = re.compile(
@@ -115,6 +122,36 @@ def _procurar(padrao: re.Pattern[str], valido: Callable[[str], bool]) -> _Detect
     return detectar
 
 
+def _luhn(numero: str) -> bool:
+    soma = 0
+    for i, c in enumerate(reversed(numero)):
+        valor = int(c) * (1 + i % 2)
+        soma += valor - 9 if valor > 9 else valor
+    return soma % 10 == 0 and len(set(numero)) > 1
+
+
+def _cartoes(texto: str) -> Iterator[_Trecho]:
+    livre = 0
+    for comeco in _COMECO_DE_CARTAO.finditer(texto):
+        if comeco.start() < livre:
+            continue
+        numero, tamanhos, posicao, fim = "", [], comeco.start(), None
+        # O número pode vir seguido da validade ou de outro dado; por isso cada fim de grupo é
+        # uma chance, e vale a mais longa.
+        while grupo := _GRUPO_DE_CARTAO.match(texto, posicao):
+            numero += grupo[1]
+            tamanhos.append(len(grupo[1]))
+            posicao = grupo.end()
+            if len(numero) > 19:
+                break
+            desenho = min(tamanhos) >= 4 or tuple(tamanhos) in _GRUPOS_CURTOS
+            if len(numero) >= 13 and desenho and _luhn(numero):
+                fim = posicao
+        if fim is not None:
+            yield comeco.start(), fim
+            livre = fim
+
+
 def _todos(padrao: re.Pattern[str]) -> _Detector:
     return lambda texto: (achado.span() for achado in padrao.finditer(texto))
 
@@ -143,6 +180,7 @@ _DETECTORES: tuple[tuple[str, _Detector], ...] = (
     ("CHAVE PIX", _todos(_UUID_SEM_HIFEN)),
     ("CNPJ", _procurar(_CNPJ, _cnpj_valido)),
     ("CNPJ", _procurar(_CNPJ_ALFANUMERICO, _cnpj_valido)),
+    ("CARTÃO", _cartoes),
     ("CPF", _procurar(_CPF, _cpf_valido)),
 )
 

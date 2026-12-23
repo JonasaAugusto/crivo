@@ -25,6 +25,16 @@ def cnpj(base="112223330001"):
     return _completar(base, 9)
 
 
+def cartao(prefixo, tamanho=16):
+    """Prefixo, zeros e o dígito de Luhn: tem a forma de um cartão e não é de ninguém."""
+    base = prefixo.ljust(tamanho - 1, "0")
+    soma = 0
+    for i, c in enumerate(reversed(base)):
+        valor = int(c) * (2 - i % 2)
+        soma += valor - 9 if valor > 9 else valor
+    return base + str(-soma % 10)
+
+
 def formatar(modelo, valor):
     """Troca cada # do modelo por um caractere do valor."""
     caracteres = iter(valor)
@@ -220,3 +230,63 @@ def test_chave_pix_colada_em_palavras():
 )
 def test_o_que_nao_e_chave_pix(texto):
     assert mascarar_texto(texto) == texto
+
+
+@pytest.mark.parametrize("prefixo", ["4000", "5100123", "2221", "2720", "36", "6000000001"])
+@pytest.mark.parametrize(
+    "modelo",
+    [
+        "################",
+        "#### #### #### ####",
+        "####-####-####-####",
+        "####.####.####.####",
+        "#### - #### - #### - ####",
+        "######## ########",
+        "############ ####",
+        "#### ####\n#### ####",
+        "####\r\n####\r\n####\r\n####",
+        "####\u00a0####\u00a0####\u00a0####",
+        "####\u2013####\u2013####\u2013####",
+    ],
+)
+def test_cartao(modelo, prefixo):
+    confere(formatar(modelo, cartao(prefixo)), "[CARTÃO]")
+
+
+@pytest.mark.parametrize(
+    ("prefixo", "modelo"),
+    [
+        ("4", "#############"),
+        ("4", "#### #### #### #"),
+        ("4", "#### ### ### ###"),
+        ("30", "#### ###### ####"),
+        ("37", "###############"),
+        ("37", "#### ###### #####"),
+        ("60", "##################"),
+        ("60", "#### #### #### #### ###"),
+    ],
+)
+def test_cartao_de_outros_tamanhos(prefixo, modelo):
+    confere(formatar(modelo, cartao(prefixo, modelo.count("#"))), "[CARTÃO]")
+
+
+def test_cartao_com_validade_e_codigo():
+    numero = formatar("#### #### #### ####", cartao("4000"))
+    assert mascarar_texto(f"{numero} 12/28 123") == "[CARTÃO] 12/28 123"
+    assert mascarar_texto(f"pedido 4321 {numero}") == "pedido 4321 [CARTÃO]"
+
+
+def test_o_que_nao_e_cartao():
+    certo = cartao("4000")
+    trocado = certo[:-1] + str((int(certo[-1]) + 1) % 10)
+    codigo_de_barras = cartao("789", 13)
+    for texto in (
+        trocado,
+        "0" + certo,
+        certo + "0000",
+        codigo_de_barras,
+        cartao("1766500", 13),
+        "4444 4444 4444 4444",
+        formatar("## ## ## ## ## ## ## ##", certo),
+    ):
+        assert mascarar_texto(texto) == texto
