@@ -4,7 +4,7 @@ from uuid import UUID
 
 import pytest
 
-from crivo.banco.resumo import Resumo, UsoPapel
+from crivo.banco.resumo import Resumo, SimuladorLado, UsoPapel
 from crivo.texto_resumo import formatar_resumo
 
 ID = UUID("00000000-0000-0000-0000-000000000001")
@@ -250,3 +250,115 @@ def test_quebra_de_linha_nos_dados_vira_espaco():
     assert f"\nAgente: {limpo}\n" in texto
     assert f"  Agente ({limpo}): 10 chamadas\n" in texto
     assert texto.splitlines().count("Estado: concluída") == 1
+
+
+LADO = SimuladorLado(
+    verificadas=19,
+    invalidas=2,
+    motivos={"fala_como_atendente": 1, "inventou_fato": 1, "revelou_cedo": 0},
+    criterios_invalidas=(4, 3, 0),
+    sem_avaliacao=1,
+    lidas=20,
+    lidas_invalidas=3,
+    lidas_verificadas=20,
+    automaticas_nas_lidas=2,
+    concordam=19,
+)
+SEM_LEITURA = replace(
+    LADO, lidas=0, lidas_invalidas=0, lidas_verificadas=0, automaticas_nas_lidas=0, concordam=0
+)
+
+
+def com_simulador(**lados: SimuladorLado) -> str:
+    return formatar_resumo(
+        replace(
+            RESUMO,
+            modo="llm",
+            criterios=dict.fromkeys(lados, (58, 9, 0)),
+            agentes=dict.fromkeys(lados, "modulo:funcao"),
+            papeis=(),
+            simulador=lados,
+        )
+    ).partition("modulo:funcao\n")[2]
+
+
+def test_simulador_invalido_aparece_ao_lado_da_leitura_do_autor():
+    assert com_simulador(A=LADO) == (
+        "  Critérios: 58 passaram, 9 falharam, 0 não avaliáveis\n"
+        "  Em conversas com simulador inválido, à parte: "
+        "4 passaram, 3 falharam, 0 não avaliáveis\n"
+        "  Simulador inválido: 2 de 19 conversas verificadas (10,5%)\n"
+        "    fala como atendente: 1; inventou fato: 1; revelou cedo: 0\n"
+        "    leitura do autor: 3 de 20 inválidas (15,0%); "
+        "nas mesmas conversas, o automático marcou 2; concordam em 19\n"
+        "  Sem avaliação por erro do cliente simulado: 1 conversa"
+    )
+
+
+def test_cada_versao_tem_a_propria_contagem():
+    limpo = replace(
+        SEM_LEITURA,
+        verificadas=1,
+        invalidas=0,
+        motivos=dict.fromkeys(LADO.motivos, 0),
+        criterios_invalidas=(0, 0, 0),
+        sem_avaliacao=0,
+    )
+    assert com_simulador(A=limpo, B=replace(LADO, sem_avaliacao=1200)) == (
+        "  Critérios: 58 passaram, 9 falharam, 0 não avaliáveis\n"
+        "  Simulador inválido: 0 de 1 conversa verificada (0,0%)\n"
+        "    leitura do autor: ainda não feita\n"
+        "\n"
+        "Versão B: modulo:funcao\n"
+        "  Critérios: 58 passaram, 9 falharam, 0 não avaliáveis\n"
+        "  Em conversas com simulador inválido, à parte: "
+        "4 passaram, 3 falharam, 0 não avaliáveis\n"
+        "  Simulador inválido: 2 de 19 conversas verificadas (10,5%)\n"
+        "    fala como atendente: 1; inventou fato: 1; revelou cedo: 0\n"
+        "    leitura do autor: 3 de 20 inválidas (15,0%); "
+        "nas mesmas conversas, o automático marcou 2; concordam em 19\n"
+        "  Sem avaliação por erro do cliente simulado: 1.200 conversas"
+    )
+
+
+def test_nenhuma_conversa_verificada_nunca_vira_zero_por_cento():
+    nada = SimuladorLado(0, 0, dict.fromkeys(LADO.motivos, 0), (0, 0, 0), 2, 0, 0, 0, 0, 0)
+    assert com_simulador(A=nada) == (
+        "  Critérios: 58 passaram, 9 falharam, 0 não avaliáveis\n"
+        "  Simulador inválido: nenhuma conversa verificada\n"
+        "    leitura do autor: ainda não feita\n"
+        "  Sem avaliação por erro do cliente simulado: 2 conversas"
+    )
+
+
+@pytest.mark.parametrize(
+    ("campos", "esperado"),
+    [
+        (
+            {"lidas": 1, "lidas_invalidas": 1, "lidas_verificadas": 1, "concordam": 0},
+            "1 de 1 inválida (100,0%); na mesma conversa, o automático marcou 0; concordam em 0",
+        ),
+        (
+            {"lidas": 7, "lidas_invalidas": 0, "lidas_verificadas": 7, "concordam": 7},
+            "0 de 7 inválidas (0,0%); nas mesmas conversas, o automático marcou 0; concordam em 7",
+        ),
+        (
+            {"lidas": 7, "lidas_invalidas": 2, "lidas_verificadas": 5, "concordam": 3},
+            "2 de 7 inválidas (28,6%); nas 5 também verificadas, o automático marcou 0; "
+            "concordam em 3",
+        ),
+        (
+            {"lidas": 7, "lidas_invalidas": 2, "lidas_verificadas": 1, "concordam": 1},
+            "2 de 7 inválidas (28,6%); na única também verificada, o automático marcou 0; "
+            "concordam em 1",
+        ),
+        (
+            {"lidas": 2, "lidas_invalidas": 2, "lidas_verificadas": 0, "concordam": 0},
+            "2 de 2 inválidas (100,0%); nenhuma delas foi verificada pelo automático",
+        ),
+    ],
+    ids=["uma", "parcial", "algumas-verificadas", "uma-verificada", "nenhuma-verificada"],
+)
+def test_leitura_parcial_mostra_quantas_foram_lidas(campos, esperado):
+    texto = com_simulador(A=replace(SEM_LEITURA, **campos))
+    assert f"    leitura do autor: {esperado}\n" in texto

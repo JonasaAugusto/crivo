@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from crivo.banco.resumo import Resumo, UsoPapel
+from crivo.banco.resumo import Resumo, SimuladorLado, UsoPapel
 
 _ESTADOS = {
     "rodando": "rodando",
@@ -13,6 +13,11 @@ _ESTADOS = {
 }
 _PAPEIS = {"agente": "Agente", "simulador": "Cliente simulado", "juiz": "Juiz"}
 _ROTEIRO = "roteiro"
+_MOTIVOS = {
+    "fala_como_atendente": "fala como atendente",
+    "inventou_fato": "inventou fato",
+    "revelou_cedo": "revelou cedo",
+}
 
 
 def formatar_resumo(resumo: Resumo) -> str:
@@ -33,7 +38,10 @@ def formatar_resumo(resumo: Resumo) -> str:
         )
     for lado, agente in resumo.agentes.items():
         titulo = f"Versão {lado}" if comparacao else "Agente"
-        linhas += ["", f"{titulo}: {_uma_linha(agente)}", f"  {_criterios(resumo.criterios[lado])}"]
+        linhas += ["", f"{titulo}: {_uma_linha(agente)}"]
+        linhas.append(f"  Critérios: {_criterios(resumo.criterios[lado])}")
+        if lado in resumo.simulador:
+            linhas += [f"  {linha}" for linha in _simulador(resumo.simulador[lado])]
         for uso in resumo.papeis:
             if uso.lado == lado:
                 linhas += [f"  {linha}" for linha in _papel(uso, resumo.moeda)]
@@ -62,12 +70,57 @@ def _gasto(resumo: Resumo) -> str:
 
 def _criterios(contagem: tuple[int, int, int]) -> str:
     if not any(contagem):
-        return "Critérios: nenhum avaliado"
+        return "nenhum avaliado"
     passaram, falharam, nao_avaliaveis = contagem
     return (
-        f"Critérios: {_plural(passaram, 'passou', 'passaram')}, "
+        f"{_plural(passaram, 'passou', 'passaram')}, "
         f"{_plural(falharam, 'falhou', 'falharam')}, "
         f"{_plural(nao_avaliaveis, 'não avaliável', 'não avaliáveis')}"
+    )
+
+
+def _simulador(lado: SimuladorLado) -> list[str]:
+    linhas = []
+    if lado.invalidas:
+        contagem = _criterios(lado.criterios_invalidas)
+        linhas.append(f"Em conversas com simulador inválido, à parte: {contagem}")
+    if lado.verificadas:
+        verificadas = _plural(lado.verificadas, "conversa verificada", "conversas verificadas")
+        linhas.append(
+            f"Simulador inválido: {_inteiro(lado.invalidas)} de {verificadas} "
+            f"({_porcentagem(lado.invalidas, lado.verificadas)})"
+        )
+    else:
+        linhas.append("Simulador inválido: nenhuma conversa verificada")
+    if lado.invalidas:
+        partes = (f"{nome}: {_inteiro(lado.motivos[m])}" for m, nome in _MOTIVOS.items())
+        linhas.append(f"  {'; '.join(partes)}")
+    linhas.append(f"  leitura do autor: {_leitura(lado)}")
+    if lado.sem_avaliacao:
+        perdidas = _conversas(lado.sem_avaliacao)
+        linhas.append(f"Sem avaliação por erro do cliente simulado: {perdidas}")
+    return linhas
+
+
+def _leitura(lado: SimuladorLado) -> str:
+    if not lado.lidas:
+        return "ainda não feita"
+    lidas = (
+        f"{_inteiro(lado.lidas_invalidas)} de {_plural(lado.lidas, 'inválida', 'inválidas')} "
+        f"({_porcentagem(lado.lidas_invalidas, lado.lidas)})"
+    )
+    comparadas = lado.lidas_verificadas
+    if not comparadas:
+        return f"{lidas}; nenhuma delas foi verificada pelo automático"
+    if comparadas == lado.lidas:
+        onde = "na mesma conversa" if comparadas == 1 else "nas mesmas conversas"
+    elif comparadas == 1:
+        onde = "na única também verificada"
+    else:
+        onde = f"nas {_inteiro(comparadas)} também verificadas"
+    return (
+        f"{lidas}; {onde}, o automático marcou {_inteiro(lado.automaticas_nas_lidas)}; "
+        f"concordam em {_inteiro(lado.concordam)}"
     )
 
 
@@ -139,6 +192,10 @@ def _brasileiro(numero: str) -> str:
 
 def _inteiro(valor: int) -> str:
     return _brasileiro(f"{valor:,}")
+
+
+def _porcentagem(parte: int, total: int) -> str:
+    return f"{_brasileiro(f'{100 * parte / total:.1f}')}%"
 
 
 def _dinheiro(valor: Decimal, moeda: str) -> str:
