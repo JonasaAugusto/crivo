@@ -11,6 +11,7 @@ Papel = Literal["cliente", "agente"]
 EstadoFala = Literal["continua", "satisfeito", "desistiu", "sem_saida"]
 Encerramento = Literal["satisfeito", "desistiu", "sem_saida", "limite_turnos", "erro_agente"]
 Resultado = Literal["passou", "falhou", "nao_avaliavel"]
+MotivoInvalido = Literal["fala_como_atendente", "inventou_fato", "revelou_cedo"]
 
 # Modelo informado pelo cliente que segue o roteiro, sem LLM.
 MODELO_ROTEIRO = "roteiro"
@@ -61,6 +62,15 @@ class ContextoAgente:
 
 
 @dataclass(frozen=True)
+class SinalSimulador:
+    """Indício de que o cliente simulado saiu do papel, o que torna a conversa inválida."""
+
+    motivo: MotivoInvalido
+    turno: int  # posição na transcrição, desde 1
+    trecho: str
+
+
+@dataclass(frozen=True)
 class ResultadoConversa:
     cenario_id: str
     semente: int
@@ -68,6 +78,8 @@ class ResultadoConversa:
     encerramento: Encerramento
     estado_final: dict[str, Any]
     erro: str | None = None
+    # None = não verificado; () = verificado e válido.
+    simulador_invalido: tuple[SinalSimulador, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +109,22 @@ class UsuarioSimulado(Protocol):
 
 class PararConversa(Exception):
     """A conversa não pode continuar por um motivo do Crivo. Nunca é erro do agente."""
+
+
+class FalaInvalida(Exception):
+    """O LLM respondeu, mas a fala não serve para o cliente. Pode-se tentar de novo."""
+
+    def __init__(self, mensagem: str, uso: Uso | None = None) -> None:
+        super().__init__(mensagem)
+        self.uso = uso  # a resposta recusada também foi cobrada
+
+
+class SimuladorInstavel(Exception):
+    """Falha passageira do provedor do cliente simulado. Pode-se tentar de novo."""
+
+
+class SimuladorIndisponivel(PararConversa):
+    """Tentar de novo não adianta. A execução para e pode ser retomada depois."""
 
 
 class ComUso(Protocol):
