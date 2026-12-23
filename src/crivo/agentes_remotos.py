@@ -10,8 +10,9 @@ from typing import Any
 from pydantic import SecretStr
 
 from crivo.adaptadores import ErroConfiguracaoAgente, ErroDoAgente, _conferir_resposta
-from crivo.config_remota import ConfigHttp, descrever
+from crivo.config_remota import ConfigAgente, ConfigHttp, ConfigOpenAI, descrever
 from crivo.contratos import ChamadaFerramenta, RespostaAgente, Turno, Uso
+from crivo.llm import ClienteLLM, ErroLLM
 from crivo.rede import Destino, ErroRede, Limites, Politica, conferir_ligacao, enviar_json
 
 VERSAO_PROTOCOLO = 1
@@ -20,12 +21,12 @@ LIMITE_NIVEIS = 50
 LIMITE_MODELO = 200
 
 
-class _AgenteRemoto:
+class _AgenteRemoto[C: ConfigAgente]:
     """Uso por uma única thread; só `matar` pode vir de outra."""
 
     def __init__(
         self,
-        config: ConfigHttp,
+        config: C,
         *,
         politica: Politica,
         tempo_turno: float,
@@ -61,7 +62,7 @@ class _AgenteRemoto:
         """Não há o que soltar: cada pedido abre e fecha a própria conexão."""
 
 
-class AgenteHttp(_AgenteRemoto):
+class AgenteHttp(_AgenteRemoto[ConfigHttp]):
     """Serviço que segue o protocolo HTTP do Crivo: um POST por turno."""
 
     def abrir(self, conversa_id: str, semente: int) -> "_SessaoHttp":
@@ -76,6 +77,24 @@ class AgenteHttp(_AgenteRemoto):
             chave=self._chave,
             corte=self._corte,
         )
+
+
+class AgenteOpenAI(_AgenteRemoto[ConfigOpenAI]):
+    """API de chat compatível com a da OpenAI. O Crivo envia só mensagens, sem ferramentas."""
+
+    def abrir(self, conversa_id: str, semente: int) -> "_SessaoOpenAI":
+        try:
+            cliente = ClienteLLM(
+                self._destino(),
+                self._config.parametros,
+                politica=self._politica,
+                prazo=self._tempo_turno,
+                chave=self._chave,
+                corte=self._corte,
+            )
+        except ErroRede as erro:
+            raise ErroDoAgente(str(erro)) from None
+        return _SessaoOpenAI(cliente, self._config.instrucoes, semente)
 
 
 class _Sessao:
@@ -129,6 +148,35 @@ class _SessaoHttp(_Sessao):
         if not isinstance(dados, dict):
             raise ErroDoAgente("a resposta do agente não é um objeto JSON.")
         return self._receber(dados.get("texto"), dados, _ler_uso(dados.get("uso")))
+
+
+class _SessaoOpenAI(_Sessao):
+    def __init__(self, cliente: ClienteLLM, instrucoes: str | None, semente: int) -> None:
+        super().__init__()
+        self._cliente = cliente
+        self._inicio = [] if instrucoes is None else [{"role": "system", "content": instrucoes}]
+        self._semente = semente
+
+    def responder(self, mensagem: str, historico: tuple[Turno, ...]) -> RespostaAgente:
+        papeis = {"cliente": "user", "agente": "assistant"}
+        mensagens = [
+            *self._inicio,
+            *({"role": papeis[turno.papel], "content": turno.texto} for turno in historico),
+            {"role": "user", "content": mensagem},
+        ]
+        try:
+            resposta = self._cliente.completar(mensagens, semente=self._semente)
+        except (ErroRede, ErroLLM) as erro:
+            raise ErroDoAgente(str(erro)) from None
+        if resposta.pediu_ferramenta:
+            raise ErroDoAgente(
+                "o agente pediu a execução de uma ferramenta, e o Crivo não executa ferramentas "
+                "do agente. Teste o serviço que as executa, e não o modelo direto."
+            )
+        extras = {} if resposta.extensao is None else resposta.extensao
+        if not isinstance(extras, dict):
+            raise ErroDoAgente("`crivo`, na resposta do agente, não é um objeto.")
+        return self._receber(resposta.texto, extras, resposta.uso)
 
 
 def _ler_chamadas(dados: Any) -> tuple[ChamadaFerramenta, ...] | None:

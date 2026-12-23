@@ -4,9 +4,10 @@ import time
 import pytest
 
 from crivo.adaptadores import ErroConfiguracaoAgente, ErroDoAgente
-from crivo.agentes_remotos import LIMITE_NIVEIS, LIMITE_TEXTO, AgenteHttp
-from crivo.config_remota import ConfigHttp
+from crivo.agentes_remotos import LIMITE_NIVEIS, LIMITE_TEXTO, AgenteHttp, AgenteOpenAI
+from crivo.config_remota import ConfigHttp, ConfigOpenAI
 from crivo.contratos import ChamadaFerramenta, RespostaAgente, Turno, Uso
+from crivo.llm import ParametrosLLM
 from crivo.rede import Politica
 
 LOCAL = Politica()
@@ -198,3 +199,95 @@ def test_matar_de_outra_thread_solta_quem_espera_e_vale_para_sempre(http):
     assert "interrompido" in falhar(agente.abrir("d", 1))
     agente.fechar()
     assert servidor.conexoes == 1
+
+
+@pytest.fixture
+def openai(servidor_http):
+    def _criar(atender, *, instrucoes=None, tempo_turno=5, chave=None):
+        servidor = servidor_http(atender)
+        parametros = ParametrosLLM("modelo-local", 3000, 300)
+        config = ConfigOpenAI(f"{servidor.url}/v1", parametros, instrucoes)
+        agente = AgenteOpenAI(config, politica=LOCAL, tempo_turno=tempo_turno, chave=chave)
+        return servidor, agente
+
+    return _criar
+
+
+def completar(texto="Olá!", *, entrada=50, mensagem=None, **extras):
+    return {
+        "model": "modelo-local",
+        "choices": [{"message": {"content": texto} | (mensagem or {}), "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": entrada, "completion_tokens": 4},
+    } | extras
+
+
+def test_openai_envia_os_papeis_e_nenhuma_ferramenta(openai):
+    servidor, agente = openai(sempre(completar()), instrucoes="Seja breve.")
+    sessao = agente.abrir("c", 9)
+    resposta = sessao.responder("Uma batata", HISTORICO)
+    assert resposta == RespostaAgente("Olá!", None, Uso("modelo-local", 50, 4))
+    assert sessao.encerrar() is None
+    (pedido,) = servidor.pedidos
+    assert pedido.caminho == "/v1/chat/completions"
+    assert pedido.json["messages"] == [
+        {"role": "system", "content": "Seja breve."},
+        {"role": "user", "content": "Oi"},
+        {"role": "assistant", "content": "Olá!"},
+        {"role": "user", "content": "Uma batata"},
+    ]
+    assert pedido.json["seed"] == 9
+    assert "tools" not in pedido.json
+
+
+def test_openai_sem_instrucoes_nao_manda_system(openai):
+    servidor, agente = openai(sempre(completar()))
+    agente.abrir("c", 1).responder("Oi", ())
+    assert servidor.pedidos[0].json["messages"] == [{"role": "user", "content": "Oi"}]
+
+
+def test_openai_campo_crivo_informa_chamadas_e_estado(openai):
+    crivo = {"chamadas": [{"nome": "adicionar", "argumentos": {}}], "estado": {"n": 1}}
+    _, agente = openai(sempre(completar(crivo=crivo)))
+    sessao = agente.abrir("c", 1)
+    assert sessao.responder("Oi", ()).chamadas == (ChamadaFerramenta("adicionar", {}),)
+    assert sessao.encerrar() == {"n": 1}
+
+
+FERRAMENTA = [{"id": "1", "type": "function", "function": {"name": CORPO, "arguments": "{}"}}]
+
+
+@pytest.mark.parametrize(
+    ("corpo", "motivo"),
+    [
+        (completar(None, mensagem={"tool_calls": FERRAMENTA}), "não executa ferramentas"),
+        (completar(CORPO, mensagem={"tool_calls": FERRAMENTA}), "não executa ferramentas"),
+        (completar(crivo=[CORPO]), "`crivo`"),
+        (completar(crivo={"chamadas": CORPO}), "`chamadas`"),
+        (completar(crivo={"estado": CORPO}), "`estado`"),
+        (completar(CORPO * LIMITE_TEXTO), "20000 caracteres"),
+        (completar(model=CORPO * 20), "200 caracteres"),
+        (completar(""), "vazia"),
+        ({"choices": CORPO}, "formato"),
+    ],
+)
+def test_openai_resposta_invalida_vira_erro_curto(openai, corpo, motivo):
+    servidor, agente = openai(sempre(corpo))
+    assert motivo in falhar(agente.abrir("c", 1))
+    assert servidor.conexoes == 1
+
+
+def test_openai_codigo_de_erro_nao_e_repetido(openai):
+    servidor, agente = openai(sempre({"error": CORPO}, status=503))
+    assert "503" in falhar(agente.abrir("c", 1))
+    assert servidor.conexoes == 1
+
+
+def test_openai_matar_solta_quem_espera(openai):
+    _, agente = openai(lambda c: (c.ler_pedido(), c.esperar_fim()), tempo_turno=30)
+    sessao = agente.abrir("c", 1)
+    corte = threading.Timer(0.3, agente.matar)
+    corte.start()
+    inicio = time.monotonic()
+    assert "interrompido" in falhar(sessao)
+    assert time.monotonic() - inicio < 1.3
+    corte.join()
