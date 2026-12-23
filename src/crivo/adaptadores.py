@@ -1,0 +1,113 @@
+"""Liga o Crivo ao agente do usuário: uma função Python comum ou async."""
+
+import asyncio
+import importlib
+import inspect
+import json
+from collections.abc import Callable
+from typing import Any
+
+from crivo.contratos import (
+    ChamadaFerramenta,
+    ContextoAgente,
+    RespostaAgente,
+    Turno,
+)
+
+LIMITE_ERRO = 500
+
+
+class ErroConfiguracaoAgente(Exception):
+    """A referência ao agente não aponta para uma função utilizável."""
+
+
+def descrever_erro(erro: BaseException) -> str:
+    """Tipo e mensagem, sem traceback."""
+    try:
+        mensagem = str(erro)
+    except Exception:
+        mensagem = "(mensagem indisponível)"
+    return f"{type(erro).__name__}: {mensagem}"[:LIMITE_ERRO]
+
+
+def _copiar_json(valor: Any, onde: str) -> Any:
+    """Cópia profunda pela forma JSON: tuplas viram listas e chaves viram textos."""
+    try:
+        return json.loads(json.dumps(valor, allow_nan=False))
+    except (TypeError, ValueError, RecursionError) as erro:
+        raise TypeError(f"{onde} não pode ser convertido em JSON ({erro})") from erro
+
+
+def _conferir_resposta(retorno: Any) -> RespostaAgente:
+    if isinstance(retorno, str):
+        return RespostaAgente(retorno)
+    if not isinstance(retorno, RespostaAgente):
+        tipo = type(retorno).__name__
+        raise TypeError(f"o agente deve devolver str ou RespostaAgente, não {tipo}")
+    if not isinstance(retorno.texto, str):
+        raise TypeError("o texto da RespostaAgente deve ser str")
+    chamadas = []
+    for chamada in retorno.chamadas:
+        if not isinstance(chamada, ChamadaFerramenta):
+            raise TypeError("chamadas deve conter só ChamadaFerramenta")
+        if not isinstance(chamada.nome, str) or not isinstance(chamada.argumentos, dict):
+            raise TypeError("ChamadaFerramenta precisa de nome (str) e argumentos (dict)")
+        argumentos = _copiar_json(chamada.argumentos, f"argumentos de {chamada.nome}")
+        chamadas.append(ChamadaFerramenta(chamada.nome, argumentos))
+    return RespostaAgente(retorno.texto, tuple(chamadas))
+
+
+async def _aguardar(retorno: Any) -> Any:
+    return await retorno
+
+
+class _SessaoFuncao:
+    def __init__(self, funcao: Callable[..., Any], conversa_id: str, semente: int) -> None:
+        self._funcao = funcao
+        self._conversa_id = conversa_id
+        self._semente = semente
+        self._estado: dict[str, Any] = {}
+
+    def responder(self, mensagem: str, historico: tuple[Turno, ...]) -> RespostaAgente:
+        contexto = ContextoAgente(self._conversa_id, self._semente, historico, self._estado)
+        retorno = self._funcao(mensagem, contexto)
+        if inspect.isawaitable(retorno):
+            retorno = asyncio.run(_aguardar(retorno))
+        return _conferir_resposta(retorno)
+
+    def encerrar(self) -> dict[str, Any]:
+        return _copiar_json(self._estado, "o estado do agente")
+
+
+class AgenteFuncao:
+    """Agente no formato `responder(mensagem, contexto) -> str | RespostaAgente`."""
+
+    def __init__(self, funcao: Callable[..., Any]) -> None:
+        self._funcao = funcao
+
+    def abrir(self, conversa_id: str, semente: int) -> _SessaoFuncao:
+        return _SessaoFuncao(self._funcao, conversa_id, semente)
+
+
+def carregar_agente(referencia: str) -> AgenteFuncao:
+    """Importa `pacote.modulo:funcao`. Executa o código do módulo indicado."""
+    modulo_nome, _, atributo = referencia.partition(":")
+    if not modulo_nome or not atributo:
+        raise ErroConfiguracaoAgente(
+            f"Agente inválido: {referencia!r}. Use o formato pacote.modulo:funcao"
+        )
+    try:
+        modulo = importlib.import_module(modulo_nome)
+    except Exception as erro:
+        ausente = erro.name if isinstance(erro, ModuleNotFoundError) else None
+        if ausente and (modulo_nome == ausente or modulo_nome.startswith(f"{ausente}.")):
+            mensagem = f"Módulo do agente não encontrado: {modulo_nome}"
+        else:
+            mensagem = f"Falha ao importar {modulo_nome}: {descrever_erro(erro)}"
+        raise ErroConfiguracaoAgente(mensagem) from erro
+    if not hasattr(modulo, atributo):
+        raise ErroConfiguracaoAgente(f"{atributo} não existe no módulo {modulo_nome}")
+    funcao = getattr(modulo, atributo)
+    if not callable(funcao):
+        raise ErroConfiguracaoAgente(f"{referencia} não é uma função")
+    return AgenteFuncao(funcao)

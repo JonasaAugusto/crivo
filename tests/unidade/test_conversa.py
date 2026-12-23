@@ -1,0 +1,229 @@
+import math
+import os
+import subprocess
+import sys
+
+import pytest
+
+from crivo.adaptadores import AgenteFuncao, ErroConfiguracaoAgente, carregar_agente
+from crivo.cenarios import Cenario
+from crivo.contratos import ChamadaFerramenta, RespostaAgente
+from crivo.conversa import conversar, derivar_semente
+from crivo.usuario_simulado import ErroSemRoteiro, UsuarioRoteirizado
+
+
+def montar(respostas=(), abertura=("oi",), limite=5, **extra):
+    return Cenario.model_validate(
+        {
+            "id": "teste",
+            "persona": {"nome": "Cliente Exemplo", "descricao": "Fictício."},
+            "objetivo": "Testar.",
+            "fatos_ocultos": {"rua": "Rua Fictícia, 1", "eco": "{fato:rua}"},
+            "limite_turnos": limite,
+            "criterios": [{"id": "c", "tipo": "texto", "contem": "x"}],
+            "roteiro": {"abertura": list(abertura), "respostas": list(respostas)},
+            **extra,
+        }
+    )
+
+
+def rodar(cenario, funcao, semente=1):
+    usuario = UsuarioRoteirizado(cenario, semente)
+    return conversar(cenario, AgenteFuncao(funcao), usuario, conversa_id="c1", semente=semente)
+
+
+def falas(resultado):
+    return [(t.papel, t.texto) for t in resultado.turnos]
+
+
+TCHAU = {"quando": ["tchau"], "falas": ["Até!"], "encerra": "satisfeito"}
+
+
+def test_funcao_comum_com_str_e_fala_final_nao_vai_ao_agente():
+    recebidas = []
+
+    def agente(mensagem, contexto):
+        recebidas.append((mensagem, len(contexto.historico), contexto.conversa_id))
+        return "TCHÁU"
+
+    resultado = rodar(montar([TCHAU]), agente)
+    assert falas(resultado) == [("cliente", "oi"), ("agente", "TCHÁU"), ("cliente", "Até!")]
+    assert resultado.encerramento == "satisfeito"
+    assert resultado.erro is None
+    assert recebidas == [("oi", 0, "c1")]
+
+
+def test_funcao_async_com_chamadas():
+    chamada = ChamadaFerramenta("anotar", {"n": 1})
+
+    async def agente(mensagem, contexto):
+        contexto.estado["n"] = 1
+        return RespostaAgente("tchau", (chamada,))
+
+    resultado = rodar(montar([TCHAU]), agente)
+    assert resultado.turnos[1].chamadas == (chamada,)
+    assert resultado.estado_final == {"n": 1}
+
+
+def test_estado_nao_vaza_entre_conversas_nem_depois_do_fim():
+    guardados = []
+
+    def agente(mensagem, contexto):
+        contexto.estado.setdefault("lista", []).append(mensagem)
+        guardados.append(contexto.estado)
+        return "tchau"
+
+    primeiro = rodar(montar([TCHAU]), agente)
+    segundo = rodar(montar([TCHAU]), agente)
+    guardados[0]["lista"].append("depois")
+    assert primeiro.estado_final == segundo.estado_final == {"lista": ["oi"]}
+
+
+@pytest.mark.parametrize(
+    ("referencia", "trecho"),
+    [
+        ("crivo.conversa", "pacote.modulo:funcao"),
+        ("crivo.conversa:", "pacote.modulo:funcao"),
+        ("crivo.nao_existe:f", "não encontrado"),
+        ("crivo.conversa:nao_existe", "não existe"),
+        ("crivo.adaptadores:LIMITE_ERRO", "não é uma função"),
+    ],
+)
+def test_referencia_invalida(referencia, trecho):
+    with pytest.raises(ErroConfiguracaoAgente, match=trecho):
+        carregar_agente(referencia)
+
+
+def test_modulo_que_falha_ao_importar(tmp_path, monkeypatch):
+    (tmp_path / "agente_quebrado.py").write_text("1 / 0", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+    with pytest.raises(ErroConfiguracaoAgente, match="ZeroDivisionError"):
+        carregar_agente("agente_quebrado:f")
+
+
+def test_referencia_valida():
+    assert isinstance(carregar_agente("crivo.texto:normalizar"), AgenteFuncao)
+
+
+CONTINUA = {"quando": ["siga"], "falas": ["segui"]}
+
+
+@pytest.mark.parametrize(
+    ("falha", "trecho"),
+    [
+        (lambda c: 1 / 0, "ZeroDivisionError"),
+        (lambda c: None, "NoneType"),
+        (lambda c: RespostaAgente(3), "texto"),
+        (lambda c: RespostaAgente("a", ("b",)), "ChamadaFerramenta"),
+        (lambda c: RespostaAgente("a", (ChamadaFerramenta("f", {"x": {1}}),)), "JSON"),
+    ],
+)
+def test_erro_do_agente_preserva_turnos(falha, trecho):
+    def agente(mensagem, contexto):
+        contexto.estado["vistas"] = len(contexto.historico)
+        return "siga" if mensagem == "oi" else falha(contexto)
+
+    resultado = rodar(montar([CONTINUA]), agente)
+    assert resultado.encerramento == "erro_agente"
+    assert trecho in resultado.erro
+    assert falas(resultado) == [("cliente", "oi"), ("agente", "siga"), ("cliente", "segui")]
+    assert resultado.estado_final == {"vistas": 2}
+
+
+@pytest.mark.parametrize("valor", [{1, 2}, math.nan, object()])
+def test_estado_que_nao_e_json(valor):
+    def agente(mensagem, contexto):
+        contexto.estado["x"] = valor
+        return "tchau"
+
+    resultado = rodar(montar([TCHAU]), agente)
+    assert resultado.encerramento == "erro_agente"
+    assert "JSON" in resultado.erro
+    assert resultado.estado_final == {}
+    assert len(resultado.turnos) == 3
+
+
+def test_erro_longo_e_cortado():
+    def agente(mensagem, contexto):
+        raise ValueError("a" * 2000)
+
+    erro = rodar(montar(), agente).erro
+    assert len(erro) == 500
+    assert erro.startswith("ValueError: a")
+
+
+def test_ctrl_c_nao_e_engolido():
+    def agente(mensagem, contexto):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        rodar(montar(), agente)
+
+
+def test_mesma_semente_mesma_transcricao_e_aberturas_variam():
+    cenario = montar([TCHAU], abertura=["a", "b", "c"])
+
+    def agente(mensagem, contexto):
+        return "tchau"
+
+    assert rodar(cenario, agente, 7) == rodar(cenario, agente, 7)
+    assert {rodar(cenario, agente, s).turnos[0].texto for s in range(30)} == {"a", "b", "c"}
+
+
+def test_semente_derivada_tem_valor_fixo():
+    assert derivar_semente(42, "pedido-simples") == 3045815276832985053
+    assert derivar_semente(42, "outro") != derivar_semente(42, "pedido-simples")
+    assert all(0 <= derivar_semente(s, "x") < 2**63 for s in range(200))
+
+
+def test_transcricao_igual_em_outro_processo():
+    codigo = (
+        "from crivo.usuario_simulado import UsuarioRoteirizado as U\n"
+        "from crivo.cenarios import Cenario\n"
+        "import sys\n"
+        "c = Cenario.model_validate_json(sys.argv[1])\n"
+        "print([U(c, s).falar(()).texto for s in range(20)])"
+    )
+    cenario = montar(abertura=["a", "b", "c"])
+    esperado = str([UsuarioRoteirizado(cenario, s).falar(()).texto for s in range(20)])
+    for hash_seed in ("1", "2"):
+        saida = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", codigo, cenario.model_dump_json()],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "PYTHONHASHSEED": hash_seed},
+        )
+        assert saida.stdout.strip() == esperado
+
+
+def test_regra_nao_se_repete_e_fatos_sao_trocados_uma_vez():
+    regras = [
+        {"quando": ["siga"], "falas": ["moro na {fato:rua}"]},
+        {"quando": ["siga"], "falas": ["{fato:eco}"]},
+    ]
+    resultado = rodar(montar(regras), lambda m, c: "SIGA")
+    assert [t.texto for t in resultado.turnos if t.papel == "cliente"] == [
+        "oi",
+        "moro na Rua Fictícia, 1",
+        "{fato:rua}",
+        "Não consegui resolver, vou deixar para depois.",
+    ]
+    assert resultado.encerramento == "sem_saida"
+
+
+def test_regra_encerra_como_desistiu():
+    regra = {"quando": ["caro"], "falas": ["Deixa"], "encerra": "desistiu"}
+    assert rodar(montar([regra]), lambda m, c: "É caro").encerramento == "desistiu"
+
+
+def test_limite_de_turnos_conta_respostas_do_agente():
+    regras = [CONTINUA] * 10
+    resultado = rodar(montar(regras, limite=3), lambda m, c: "siga")
+    assert resultado.encerramento == "limite_turnos"
+    assert [t.papel for t in resultado.turnos] == ["cliente", "agente"] * 3
+
+
+def test_cenario_sem_roteiro():
+    with pytest.raises(ErroSemRoteiro, match="teste"):
+        UsuarioRoteirizado(montar(roteiro=None), 1)
