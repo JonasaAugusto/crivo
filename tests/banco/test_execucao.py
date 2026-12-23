@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from crivo.adaptadores import carregar_agente
 from crivo.banco.conexao import criar_motor
-from crivo.banco.modelos import CenarioVersao, Conversa, Execucao
+from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, Tarefa
 from crivo.cenarios import Cenario, carregar_conjunto
 from crivo.execucao import ErroExecucao, executar
 
@@ -35,6 +35,16 @@ def id_da_execucao(processo) -> uuid.UUID:
 def ler_conversas(sessao, execucao_id):
     consulta = select(Conversa).where(Conversa.execucao_id == execucao_id).order_by(Conversa.ordem)
     return sessao.scalars(consulta).all()
+
+
+def ler_tarefas(sessao, execucao_id):
+    """Estado e tentativa de cada tarefa, na ordem da fila."""
+    consulta = (
+        select(Tarefa.estado, Tarefa.tentativa)
+        .where(Tarefa.execucao_id == execucao_id)
+        .order_by(Tarefa.ordem)
+    )
+    return [tuple(linha) for linha in sessao.execute(consulta)]
 
 
 def conteudo(conversas):
@@ -68,6 +78,8 @@ def test_roda_o_conjunto_e_repete_igual_com_a_mesma_semente(crivo, banco_proprio
 
     execucao = sessao_propria.get(Execucao, id_da_execucao(primeira))
     assert (execucao.estado, execucao.rotulo, execucao.semente) == ("concluida", "teste", 42)
+    assert [(lado.lado, lado.agente) for lado in execucao.lados] == [("A", AGENTE)]
+    assert ler_tarefas(sessao_propria, execucao.id) == [("concluida", 1)] * len(conjunto)
     conversas = ler_conversas(sessao_propria, execucao.id)
     assert [c.cenario_versao.cenario_id for c in conversas] == [c.id for c in conjunto]
     for conversa, cenario in zip(conversas, conjunto, strict=True):
@@ -111,31 +123,78 @@ def test_falha_ao_gravar_preserva_as_anteriores(crivo, banco_proprio, sessao_pro
     sessao_propria.commit()
     processo = crivo("rodar", CENARIOS, url=banco_proprio)
     assert processo.returncode == 2
-    assert "ficou como falhou" in processo.stderr
+    assert "ficou como interrompida" in processo.stderr
     assert "gravadas: 2 de 5" in processo.stderr
     assert "Traceback" not in processo.stderr
 
     execucao = sessao_propria.scalars(select(Execucao)).one()
-    assert (execucao.estado, execucao.terminada_em is None) == ("falhou", False)
+    assert (execucao.estado, execucao.terminada_em) == ("interrompida", None)
+    assert execucao.motivo == "Erro no Crivo: IntegrityError."
     assert str(execucao.id) in processo.stderr
     assert len(ler_conversas(sessao_propria, execucao.id)) == 2
+    assert ler_tarefas(sessao_propria, execucao.id) == [
+        ("concluida", 1),
+        ("concluida", 1),
+        ("pendente", 1),
+        ("pendente", 0),
+        ("pendente", 0),
+    ]
 
 
-def rodar_direto(motor, cenarios, **extra):
+def rodar_direto(motor, cenarios, agente=None, **extra):
     opcoes = {"referencia": AGENTE, "rotulo": None, "semente": 1} | extra
-    return executar(motor, cenarios, carregar_agente(AGENTE), **opcoes)
+    return executar(motor, cenarios, agente or carregar_agente(AGENTE), **opcoes)
 
 
-def test_ctrl_c_marca_falhou_e_propaga(sessao_propria):
-    def interromper(conversa):
-        raise KeyboardInterrupt
+class AgenteEspiao:
+    """Repassa ao agente real, anota os ids recebidos e pode lançar um erro ao abrir."""
 
-    motor = sessao_propria.get_bind()
+    def __init__(self, erro=None, na_abertura=0):
+        self.original = carregar_agente(AGENTE)
+        self.erro, self.na_abertura = erro, na_abertura
+        self.ids = []
+
+    def abrir(self, conversa_id, semente):
+        self.ids.append(conversa_id)
+        if len(self.ids) == self.na_abertura:
+            raise self.erro
+        return self.original.abrir(conversa_id, semente)
+
+
+def test_ctrl_c_no_meio_da_conversa_devolve_a_tarefa_e_propaga(sessao_propria):
+    agente = AgenteEspiao(KeyboardInterrupt(), na_abertura=2)
     with pytest.raises(KeyboardInterrupt):
-        rodar_direto(motor, carregar_conjunto(CENARIOS), ao_concluir=interromper)
+        rodar_direto(sessao_propria.get_bind(), carregar_conjunto(CENARIOS), agente)
     execucao = sessao_propria.scalars(select(Execucao)).one()
-    assert execucao.estado == "falhou"
+    assert (execucao.estado, execucao.terminada_em) == ("interrompida", None)
+    assert execucao.motivo == "Interrompida pelo usuário."
     assert len(ler_conversas(sessao_propria, execucao.id)) == 1
+    assert ler_tarefas(sessao_propria, execucao.id) == [
+        ("concluida", 1),
+        ("pendente", 1),
+        ("pendente", 0),
+        ("pendente", 0),
+        ("pendente", 0),
+    ]
+
+
+def test_erro_depois_de_gravar_nao_repete_a_conversa(sessao_propria):
+    def quebrar(conversa):
+        raise RuntimeError("tela")
+
+    with pytest.raises(RuntimeError, match="tela"):
+        rodar_direto(sessao_propria.get_bind(), carregar_conjunto(CENARIOS), ao_concluir=quebrar)
+    execucao = sessao_propria.scalars(select(Execucao)).one()
+    assert (execucao.estado, execucao.motivo) == ("interrompida", "Erro no Crivo: RuntimeError.")
+    tarefas = ler_tarefas(sessao_propria, execucao.id)
+    assert tarefas == [("concluida", 1)] + [("pendente", 0)] * 4
+
+
+def test_agente_recebe_execucao_tarefa_e_tentativa(sessao_propria):
+    agente = AgenteEspiao()
+    resumo = rodar_direto(sessao_propria.get_bind(), carregar_conjunto(CENARIOS), agente)
+    conversas = ler_conversas(sessao_propria, resumo.execucao_id)
+    assert agente.ids == [f"{resumo.execucao_id}:{c.tarefa_id}:1" for c in conversas]
 
 
 def test_recusa_antes_de_gravar(sessao_propria):

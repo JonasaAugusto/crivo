@@ -9,15 +9,19 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from crivo.avaliadores import avaliar
-from crivo.banco.repositorio import (
-    criar_execucao,
-    finalizar_execucao,
-    gravar_conversa,
-    registrar_versao,
+from crivo.banco.fila import (
+    ExecucaoEmUso,
+    concluir_tarefa,
+    criar_tarefas,
+    planejar_tarefas,
+    recuperar_tarefas,
+    retirar_tarefa,
+    trava_execucao,
 )
+from crivo.banco.repositorio import DadosLado, criar_execucao, mudar_estado, registrar_versao
 from crivo.cenarios import Cenario
 from crivo.contratos import AgenteTestado, ResultadoConversa, Veredito
-from crivo.conversa import conversar, derivar_semente
+from crivo.conversa import conversar
 from crivo.usuario_simulado import UsuarioRoteirizado
 
 # A coluna é BIGINT com sinal.
@@ -55,10 +59,17 @@ def _conferir(cenarios: list[Cenario], semente: int) -> None:
         )
 
 
-def _marcar_falha(motor: Engine, execucao_id: uuid.UUID) -> bool:
+def _interromper(motor: Engine, execucao_id: uuid.UUID, erro: BaseException) -> bool:
+    """Devolve à fila o que ficou pela metade. Só pode ser usada com a trava da execução."""
+    if isinstance(erro, KeyboardInterrupt):
+        motivo = "Interrompida pelo usuário."
+    else:
+        # Só o tipo: a mensagem pode trazer o SQL com o conteúdo da conversa.
+        motivo = f"Erro no Crivo: {type(erro).__name__}."
     try:
         with Session(motor) as sessao, sessao.begin():
-            finalizar_execucao(sessao, execucao_id, "falhou")
+            recuperar_tarefas(sessao, execucao_id)
+            mudar_estado(sessao, execucao_id, "interrompida", motivo)
     except (SQLAlchemyError, ValueError):
         return False
     return True
@@ -74,7 +85,7 @@ def executar(
     semente: int,
     ao_concluir: Callable[[ConversaConcluida], None] | None = None,
 ) -> ResumoExecucao:
-    """Roda cada cenário uma vez, em ordem de id.
+    """Roda cada cenário uma vez, em ordem de id, tirando as conversas da fila.
 
     Cada conversa tem sua própria transação, aberta só depois da avaliação: uma falha não desfaz
     as anteriores, e nenhuma transação fica aberta enquanto o agente responde.
@@ -83,50 +94,59 @@ def executar(
     cenarios = sorted(cenarios, key=lambda c: c.id)
     try:
         with Session(motor) as sessao, sessao.begin():
-            versoes = [(v.id, v.numero) for v in (registrar_versao(sessao, c) for c in cenarios)]
+            versoes = [(c, registrar_versao(sessao, c)) for c in cenarios]
+            por_versao = {v.id: (c, v.numero) for c, v in versoes}
             execucao_id = criar_execucao(
-                sessao, agente=referencia, rotulo=rotulo, semente=semente
+                sessao, lados={"A": DadosLado(referencia)}, rotulo=rotulo, semente=semente
             ).id
+            planejadas = planejar_tarefas(
+                [(c.id, v.id) for c, v in versoes], semente=semente, lados=("A",), repeticoes=1
+            )
+            criar_tarefas(sessao, execucao_id, planejadas)
     except SQLAlchemyError as erro:
         raise ErroExecucao(
             f"Falha ao criar a execução no banco ({type(erro).__name__}). Nada foi gravado."
         ) from erro
 
     passaram = falharam = gravadas = 0
+    marcada = False
     try:
-        for ordem, (cenario, (versao_id, numero)) in enumerate(zip(cenarios, versoes, strict=True)):
-            semente_cenario = derivar_semente(semente, cenario.id)
-            resultado = conversar(
-                cenario,
-                agente,
-                UsuarioRoteirizado(cenario, semente_cenario),
-                conversa_id=f"{execucao_id}:{cenario.id}",
-                semente=semente_cenario,
-            )
-            vereditos = avaliar(cenario, resultado)
-            with Session(motor) as sessao, sessao.begin():
-                gravar_conversa(
-                    sessao,
-                    execucao_id=execucao_id,
-                    cenario_versao_id=versao_id,
-                    ordem=ordem,
-                    resultado=resultado,
-                    vereditos=vereditos,
-                )
-            gravadas += 1
-            acertos = sum(v.resultado == "passou" for v in vereditos)
-            passaram += acertos
-            falharam += len(vereditos) - acertos
-            if ao_concluir is not None:
-                ao_concluir(ConversaConcluida(numero, resultado, vereditos))
-        with Session(motor) as sessao, sessao.begin():
-            finalizar_execucao(sessao, execucao_id, "concluida")
-    except BaseException as erro:
-        # Inclui Ctrl+C: a execução não pode ficar como se ainda estivesse rodando.
-        marcada = _marcar_falha(motor, execucao_id)
-        if not isinstance(erro, SQLAlchemyError):
-            raise
-        estado = "ficou como falhou" if marcada else "não pôde ser marcada como falhou"
+        with trava_execucao(motor, execucao_id):
+            try:
+                while True:
+                    with Session(motor) as sessao, sessao.begin():
+                        tarefa = retirar_tarefa(sessao, execucao_id)
+                    if tarefa is None:
+                        break
+                    cenario, numero = por_versao[tarefa.cenario_versao_id]
+                    resultado = conversar(
+                        cenario,
+                        agente,
+                        UsuarioRoteirizado(cenario, tarefa.semente),
+                        # Com a tentativa, um agente que guarda estado não mistura duas delas.
+                        conversa_id=f"{execucao_id}:{tarefa.id}:{tarefa.tentativa}",
+                        semente=tarefa.semente,
+                    )
+                    vereditos = avaliar(cenario, resultado)
+                    with Session(motor) as sessao, sessao.begin():
+                        concluir_tarefa(sessao, tarefa, resultado, vereditos)
+                    gravadas += 1
+                    acertos = sum(v.resultado == "passou" for v in vereditos)
+                    passaram += acertos
+                    falharam += len(vereditos) - acertos
+                    if ao_concluir is not None:
+                        ao_concluir(ConversaConcluida(numero, resultado, vereditos))
+                with Session(motor) as sessao, sessao.begin():
+                    mudar_estado(sessao, execucao_id, "concluida")
+            except BaseException as erro:
+                # Inclui Ctrl+C, e acontece antes de soltar a trava: depois, outro processo já
+                # poderia ter retirado tarefas desta execução.
+                marcada = _interromper(motor, execucao_id, erro)
+                raise
+    except ExecucaoEmUso as erro:
+        raise ErroExecucao(str(erro)) from erro
+    except SQLAlchemyError as erro:
+        estado = "ficou como interrompida" if marcada else "não pôde ser marcada como interrompida"
         raise ErroExecucao(
             f"Falha ao gravar no banco ({type(erro).__name__}). A execução {execucao_id} {estado}; "
             f"conversas já gravadas: {gravadas} de {len(cenarios)}."
