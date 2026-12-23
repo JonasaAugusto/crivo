@@ -138,7 +138,7 @@ A lanchonete não informa quantos tokens usou, e por isso cada chamada conta pel
 Crie `meu_agente.py` na pasta em que você chama o comando:
 
 ```python
-from crivo.contratos import ChamadaFerramenta, RespostaAgente
+from crivo.contratos import ChamadaFerramenta, RespostaAgente, Uso
 
 
 def responder(mensagem, contexto):
@@ -146,7 +146,12 @@ def responder(mensagem, contexto):
     contexto.estado["mensagens"] = contexto.estado.get("mensagens", 0) + 1
     if "oi" in mensagem.lower():
         return "Olá! Mais alguma coisa?"
-    return RespostaAgente("Pedido confirmado!", (ChamadaFerramenta("confirmar_pedido", {}),))
+    return RespostaAgente(
+        "Pedido confirmado!",
+        (ChamadaFerramenta("confirmar_pedido", {}),),
+        # Opcional: o que o provedor do modelo informou nesta resposta.
+        Uso(modelo="modelo-ficticio-pequeno", tokens_entrada=320, tokens_saida=12),
+    )
 ```
 
 ```bash
@@ -155,7 +160,9 @@ uv run crivo rodar --agente meu_agente:responder
 
 Esse exemplo reprova em vários critérios, como esperado. `contexto` também traz `historico`, `semente` e `conversa_id`. O estado precisa caber em JSON; NaN e infinito são gravados como `{"$numero_nao_finito": "NaN"}`.
 
-O código do agente roda com as suas permissões. Só use agentes em que você confia.
+Com `Uso`, o resumo mostra os tokens; com `--precos` e `--modelo`, também o custo.
+
+Cada agente roda em um processo separado, que é encerrado se passar do tempo limite. Isso protege contra travamentos e quedas, não contra código malicioso: o agente tem as suas permissões. Só use agentes em que você confia. Com várias conversas ao mesmo tempo, há um processo por conversa em andamento e por versão, até 32; uma variável global não é compartilhada entre eles.
 
 ## Escrever um cenário
 
