@@ -11,7 +11,6 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, Engine, create_engine, event, make_url
 from sqlalchemy.exc import ArgumentError, OperationalError
 
-
 # WSAEADDRINUSE: o Windows sorteou uma porta local que ainda está em TIME_WAIT.
 _PORTA_LOCAL_OCUPADA = "10048"
 _TENTATIVAS_PORTA = 5
