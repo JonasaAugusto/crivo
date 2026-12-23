@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
-import yaml
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -20,13 +19,10 @@ from pydantic import (
     model_validator,
 )
 
+from crivo.yaml_seguro import ErroYaml, ler_mapa
+
 ARQUIVO_INTEIRO = "(arquivo)"
 TIPOS_CRITERIO = ("estado_final", "ferramenta", "texto")
-LIMITE_BYTES = 128 * 1024
-# Nós mais caracteres, com cada alias contado como cópia. Sem aliases, um arquivo dentro do limite
-# de bytes não chega aqui.
-LIMITE_EXPANDIDO = 2 * LIMITE_BYTES
-LIMITE_NIVEIS = 50
 _FATO = re.compile(r"\{fato:([^{}]*)\}")
 
 
@@ -124,112 +120,6 @@ class Cenario(_Modelo):
     roteiro: Roteiro | None = None
 
 
-class _Carregador(yaml.SafeLoader):
-    """SafeLoader que recusa chaves repetidas, que o PyYAML aceitaria em silêncio."""
-
-    def compose_mapping_node(self, anchor: Any) -> yaml.MappingNode:
-        no = super().compose_mapping_node(anchor)
-        vistas = set()
-        for chave, _ in no.value:
-            if not isinstance(chave, yaml.ScalarNode):
-                continue
-            if (chave.tag, chave.value) in vistas:
-                raise yaml.constructor.ConstructorError(
-                    None, None, f"chave repetida: {chave.value}", chave.start_mark
-                )
-            vistas.add((chave.tag, chave.value))
-        return no
-
-
-class _ErroLimite(Exception):
-    pass
-
-
-def _medir(no: yaml.Node, medidas: dict[int, tuple[int, int] | None]) -> tuple[int, int]:
-    """Tamanho e profundidade do nó com os aliases expandidos, visitando cada nó uma vez.
-
-    O PyYAML compartilha os nós repetidos por aliases, então o custo só explode depois, na
-    validação e no hash. Por isso a medida vem antes de construir os valores.
-    """
-    if id(no) in medidas:
-        medida = medidas[id(no)]
-        if medida is None:
-            raise _ErroLimite("um alias aponta para o trecho que o contém")
-        return medida
-    medidas[id(no)] = None
-    if isinstance(no, yaml.ScalarNode):
-        tamanho, niveis = 1 + len(no.value), 1
-    else:
-        filhos = no.value
-        if isinstance(no, yaml.MappingNode):
-            filhos = [parte for par in no.value for parte in par]
-        tamanho, niveis = 1, 1
-        for filho in filhos:
-            tamanho_filho, niveis_filho = _medir(filho, medidas)
-            tamanho += tamanho_filho
-            niveis = max(niveis, niveis_filho + 1)
-    if tamanho > LIMITE_EXPANDIDO:
-        raise _ErroLimite("os aliases do YAML expandem o conteúdo além do limite")
-    if niveis > LIMITE_NIVEIS:
-        raise _ErroLimite(f"YAML com níveis demais; o limite é {LIMITE_NIVEIS}")
-    medidas[id(no)] = tamanho, niveis
-    return tamanho, niveis
-
-
-def _construir(conteudo: str) -> Any:
-    # _Carregador deriva de SafeLoader: não cria objetos Python.
-    carregador = _Carregador(conteudo)
-    try:
-        no = carregador.get_single_node()
-        if no is None:
-            return None
-        _medir(no, {})
-        return carregador.construct_document(no)
-    finally:
-        carregador.dispose()
-
-
-def _erro_yaml(erro: yaml.YAMLError) -> str:
-    marca = getattr(erro, "problem_mark", None)
-    problema = getattr(erro, "problem", None) or str(erro)
-    if problema.startswith("could not determine a constructor for the tag"):
-        problema = "tag não permitida"
-    if marca is None:
-        return f"YAML inválido: {problema}"
-    return f"YAML inválido na linha {marca.line + 1}, coluna {marca.column + 1}: {problema}"
-
-
-def _ler_yaml(caminho: Path) -> dict[Any, Any]:
-    def falha(mensagem: str) -> ErroCenario:
-        return ErroCenario(caminho, [ErroCampo(ARQUIVO_INTEIRO, mensagem)])
-
-    try:
-        with caminho.open("rb") as arquivo:
-            conteudo = arquivo.read(LIMITE_BYTES + 1)
-        if len(conteudo) > LIMITE_BYTES:
-            raise falha(f"arquivo grande demais; o limite é {LIMITE_BYTES // 1024} KiB")
-        texto = conteudo.decode("utf-8-sig")
-    except UnicodeDecodeError as erro:
-        raise falha("o arquivo precisa estar em UTF-8") from erro
-    except OSError as erro:
-        raise falha(f"não foi possível ler o arquivo ({erro.strerror})") from erro
-
-    try:
-        dados = _construir(texto)
-    except yaml.YAMLError as erro:
-        raise falha(_erro_yaml(erro)) from erro
-    except _ErroLimite as erro:
-        raise falha(str(erro)) from erro
-    except RecursionError as erro:
-        raise falha(f"YAML com níveis demais; o limite é {LIMITE_NIVEIS}") from erro
-    except ValueError as erro:  # por exemplo, data impossível sem aspas
-        raise falha(f"valor inválido no YAML: {erro}") from erro
-
-    if not isinstance(dados, dict):
-        raise falha("a raiz precisa ser um mapa (campo: valor)")
-    return dados
-
-
 def _formatar_caminho(partes: tuple[Any, ...]) -> str:
     # A união discriminada põe o tipo do critério logo após o índice; não é um campo do YAML.
     if len(partes) > 2 and partes[0] == "criterios" and partes[2] in TIPOS_CRITERIO:
@@ -289,7 +179,7 @@ def _traduzir(erro: Any) -> ErroCampo:
         return ErroCampo(f"{campo}.tipo", f"informe um dos tipos aceitos: {aceitos}")
     modelo = _MENSAGENS.get(erro["type"])
     if modelo is None:
-        return ErroCampo(campo, erro["msg"])
+        return ErroCampo(campo, "valor não aceito")
     mensagem = modelo.format(**erro.get("ctx", {}))
     if erro["type"] == "literal_error":
         mensagem = mensagem.replace(" or ", " ou ")
@@ -319,7 +209,10 @@ def _checar_referencias(cenario: Cenario) -> list[ErroCampo]:
 
 
 def carregar_cenario(caminho: Path) -> Cenario:
-    dados = _ler_yaml(caminho)
+    try:
+        dados = ler_mapa(caminho)
+    except ErroYaml as erro:
+        raise ErroCenario(caminho, [ErroCampo(ARQUIVO_INTEIRO, str(erro))]) from erro
     if erros := list(_nao_gravaveis(dados)):
         raise ErroCenario(caminho, erros)
     try:

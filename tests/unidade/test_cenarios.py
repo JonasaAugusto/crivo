@@ -5,7 +5,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-from crivo.cenarios import ErroCenario, carregar_cenario, carregar_conjunto, hash_cenario
+from crivo.cenarios import (
+    ErroCenario,
+    _traduzir,
+    carregar_cenario,
+    carregar_conjunto,
+    hash_cenario,
+)
 from crivo.texto import normalizar
 
 EXEMPLO = Path(__file__).parents[2] / "cenarios" / "lanchonete" / "pedido-simples.yaml"
@@ -104,6 +110,11 @@ def test_yaml_malformado_informa_linha_e_coluna(gravar):
     mensagem = " ".join(erros_de(gravar("id: a\npersona: [1, 2\nobjetivo: b\n")).values())
     assert "linha 3" in mensagem
     assert "coluna" in mensagem
+
+
+def test_tipo_de_erro_desconhecido_do_pydantic_nao_mostra_o_original():
+    erro = _traduzir({"type": "novo", "loc": ("persona", "nome"), "msg": "Input is wrong"})
+    assert (erro.campo, erro.mensagem) == ("persona.nome", "valor não aceito")
 
 
 def test_chave_repetida(gravar):
