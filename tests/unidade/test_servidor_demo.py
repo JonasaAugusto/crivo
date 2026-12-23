@@ -1,0 +1,148 @@
+import http.client
+import json
+import threading
+
+import pytest
+
+from crivo.demo import servidor as modulo
+from crivo.demo.servidor import LIMITE_CORPO, criar_servidor
+
+
+@pytest.fixture(scope="module")
+def porta():
+    servidor = criar_servidor(0)
+    thread = threading.Thread(target=servidor.serve_forever, args=(0.05,))
+    thread.start()
+    yield servidor.server_port
+    servidor.shutdown()
+    thread.join()
+    servidor.server_close()
+
+
+def pedir(porta, caminho, corpo, metodo="POST", **cabecalhos):
+    conexao = http.client.HTTPConnection("127.0.0.1", porta, timeout=10)
+    try:
+        dados = corpo if isinstance(corpo, bytes) else json.dumps(corpo).encode()
+        conexao.request(metodo, caminho, dados, cabecalhos)
+        resposta = conexao.getresponse()
+        return resposta.status, json.loads(resposta.read())
+    finally:
+        conexao.close()
+
+
+def turno(conversa_id, numero, mensagem):
+    return {
+        "versao": 1,
+        "conversa_id": conversa_id,
+        "semente": "1",
+        "turno": numero,
+        "mensagem": mensagem,
+        "historico": [],
+    }
+
+
+def itens(resposta):
+    pedido = resposta[1]["estado"]["pedido"]
+    return [(item["produto"], item["quantidade"]) for item in pedido["itens"]]
+
+
+def test_so_escuta_na_propria_maquina():
+    servidor = criar_servidor(0)
+    try:
+        assert servidor.server_address[0] == "127.0.0.1"
+        with pytest.raises(OSError):  # a porta ocupada não é dividida
+            criar_servidor(servidor.server_port)
+    finally:
+        servidor.server_close()
+
+
+def test_conversas_simultaneas_nao_se_misturam(porta):
+    produtos = {"a": "x-salada", "b": "batata", "c": "x-bacon", "d": "refrigerante"}
+    barreira = threading.Barrier(len(produtos))
+    finais = {}
+
+    def conversar(nome, produto):
+        for numero in range(1, 6):
+            barreira.wait(10)
+            finais[nome] = pedir(porta, "/responder", turno(nome, numero, f"quero 1 {produto}"))
+
+    threads = [threading.Thread(target=conversar, args=par) for par in produtos.items()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert {nome: itens(final) for nome, final in finais.items()} == {
+        nome: [(produto, 5)] for nome, produto in produtos.items()
+    }
+
+
+def test_turno_1_recomeca_a_conversa(porta):
+    pedir(porta, "/responder", turno("r", 1, "quero 1 batata"))
+    assert itens(pedir(porta, "/responder", turno("r", 1, "quero 1 x-bacon"))) == [("x-bacon", 1)]
+
+
+def test_guarda_no_maximo_as_conversas_do_limite(porta, monkeypatch):
+    monkeypatch.setattr(modulo, "MAXIMO_CONVERSAS", 2)
+    for nome in ("um", "dois"):
+        pedir(porta, "/responder", turno(nome, 1, "quero 1 batata"))
+    pedir(porta, "/responder", turno("um", 2, "quero 1 batata"))
+    pedir(porta, "/responder", turno("tres", 1, "quero 1 batata"))
+    # "dois" era a parada há mais tempo.
+    assert pedir(porta, "/responder", turno("dois", 2, "quero 1 batata"))[0] == 409
+    assert itens(pedir(porta, "/responder", turno("um", 3, "quero 1 batata"))) == [("batata", 3)]
+
+
+def test_limite_padrao_de_conversas():
+    assert modulo.MAXIMO_CONVERSAS == 1000
+
+
+@pytest.mark.parametrize(
+    ("caminho", "corpo", "codigo"),
+    [
+        ("/responder", b"x" * (LIMITE_CORPO + 1), 413),
+        ("/responder", b"{segredo-do-corpo", 400),
+        ("/responder", b"[" * 100_000, 400),
+        ("/responder", b"\xff", 400),
+        ("/responder", [], 400),
+        ("/responder", {"mensagem": "Oi"}, 400),
+        ("/responder", turno("x", 0, "Oi"), 400),
+        ("/responder", turno("x", True, "Oi"), 400),
+        ("/responder", turno(1, 1, "Oi"), 400),
+        ("/responder", turno("x", 1, None), 400),
+        ("/responder", turno("x", 1, "Oi") | {"semente": 1}, 400),
+        ("/", {}, 404),
+        ("/responder/", {}, 404),
+        ("/responder?x=segredo-do-corpo", {}, 404),
+    ],
+)
+def test_pedido_invalido_e_recusado_sem_log(porta, capfd, caminho, corpo, codigo):
+    status, resposta = pedir(porta, caminho, corpo)
+    assert status == codigo
+    assert resposta.keys() == {"erro"}
+    assert "segredo-do-corpo" not in str(resposta)
+    assert capfd.readouterr() == ("", "")
+
+
+def test_outras_recusas(porta):
+    assert pedir(porta, "/responder", b"", metodo="GET")[0] == 404
+    assert pedir(porta, "/responder", b"{}", **{"Content-Length": "muito"})[0] == 400
+
+
+def test_corpo_no_limite_e_aceito(porta):
+    dados = json.dumps(turno("limite", 1, "Oi")).encode()
+    assert pedir(porta, "/responder", dados.ljust(LIMITE_CORPO))[0] == 200
+
+
+def test_mensagem_valida_nao_vai_para_o_log(porta, capfd):
+    assert pedir(porta, "/responder", turno("log", 1, "quero 1 batata"))[0] == 200
+    assert capfd.readouterr() == ("", "")
+
+
+def test_falha_interna_mostra_so_o_tipo(porta, capfd, monkeypatch):
+    def quebrar(mensagem, contexto):
+        raise RuntimeError(mensagem)
+
+    monkeypatch.setattr(modulo, "responder", quebrar)
+    with pytest.raises(http.client.RemoteDisconnected):
+        pedir(porta, "/responder", turno("q", 1, "segredo-do-corpo"))
+    assert capfd.readouterr() == ("", "Falha ao atender um pedido: RuntimeError\n")
