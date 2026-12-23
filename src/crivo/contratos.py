@@ -35,7 +35,7 @@ class Uso:
 @dataclass(frozen=True)
 class RespostaAgente:
     texto: str
-    chamadas: tuple[ChamadaFerramenta, ...] = ()
+    chamadas: tuple[ChamadaFerramenta, ...] | None = ()  # None = o agente não informa
     uso: Uso | None = None
 
 
@@ -43,7 +43,7 @@ class RespostaAgente:
 class Turno:
     papel: Papel
     texto: str
-    chamadas: tuple[ChamadaFerramenta, ...] = ()
+    chamadas: tuple[ChamadaFerramenta, ...] | None = ()  # None = o agente não informa
 
 
 @dataclass(frozen=True)

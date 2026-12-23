@@ -115,6 +115,30 @@ def test_ferramenta(criterio, resultado):
     assert julgar(criterio)[0].resultado == resultado
 
 
+@pytest.mark.parametrize(
+    ("criterio", "resultado"),
+    [
+        (ferramenta("adicionar", quantidade=2), "passou"),
+        (ferramenta("adicionar", False), "falhou"),
+        (ferramenta("confirmar"), "nao_avaliavel"),
+        (ferramenta("confirmar", False), "nao_avaliavel"),
+        (ferramenta("adicionar", quantidade=3), "nao_avaliavel"),
+        (ferramenta("adicionar", False, quantidade=3), "nao_avaliavel"),
+    ],
+)
+def test_chamadas_nao_informadas_em_um_turno(criterio, resultado):
+    turnos = (*TURNOS, Turno("cliente", "E aí?"), Turno("agente", "Pronto", None))
+    veredito = julgar(criterio, turnos=turnos)[0]
+    assert veredito.resultado == resultado
+    if resultado == "nao_avaliavel":
+        assert "o agente não informa as chamadas do turno 4" in veredito.evidencia
+
+
+def test_so_o_agente_precisa_informar_chamadas():
+    turnos = (Turno("cliente", "Oi", None), Turno("agente", "Olá"))
+    assert julgar(ferramenta("confirmar", False), turnos=turnos)[0].resultado == "passou"
+
+
 def test_evidencia_da_ferramenta():
     outra, proibida = julgar(ferramenta("adicionar", quantidade=3), ferramenta("adicionar", False))
     assert '"quantidade": 2' in outra.evidencia

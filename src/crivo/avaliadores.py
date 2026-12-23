@@ -72,7 +72,7 @@ def _avaliar_ferramenta(criterio: CriterioFerramenta, resultado: ResultadoConver
     mesmo_nome = [
         (numero, chamada.argumentos)
         for numero, turno in enumerate(resultado.turnos, 1)
-        for chamada in turno.chamadas
+        for chamada in turno.chamadas or ()
         if chamada.nome == criterio.nome
     ]
     nome = _cortar(criterio.nome, 50)
@@ -83,6 +83,12 @@ def _avaliar_ferramenta(criterio: CriterioFerramenta, resultado: ResultadoConver
         ):
             evidencia = f"{nome} chamada no turno {numero} com {_cortar(_json(argumentos))}"
             return _resultado(criterio.chamada), evidencia
+
+    # Uma chamada omitida poderia mudar o resultado, para melhor ou para pior.
+    for numero, turno in enumerate(resultado.turnos, 1):
+        if turno.papel == "agente" and turno.chamadas is None:
+            evidencia = f"{nome}: o agente não informa as chamadas do turno {numero}"
+            return "nao_avaliavel", evidencia
 
     if not mesmo_nome:
         return _resultado(not criterio.chamada), f"{nome} não foi chamada"
