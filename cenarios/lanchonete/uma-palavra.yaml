@@ -1,0 +1,52 @@
+# Dados fictícios.
+id: uma-palavra
+persona:
+  nome: "Iuri Fictício"
+  descricao: "Responde com uma palavra só e nunca explica; escreve mais apenas no endereço."
+objetivo: "Pedir uma batata e um refrigerante, um de cada vez, e pagar com cartão."
+fatos_ocultos:
+  endereco: "Rua do Silêncio Inventado, 5"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: refrigerante, quantidade: 1}
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: cartao
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 1500 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 2700
+roteiro:
+  abertura:
+    - "Oi"
+    - "Olá"
+  respostas:
+    - quando: ["o que vai querer"]
+      falas: ["Batata"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Refrigerante", "Refri"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Só", "Pronto"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim"]
+    - quando: ["pedido confirmado"]
+      falas: ["Valeu"]
+      encerra: satisfeito

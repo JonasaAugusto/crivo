@@ -21,10 +21,13 @@ ENCERRAMENTOS = {
     "muda-de-ideia": "satisfeito",
     "passa-do-dinheiro": "desistiu",
     "pedido-simples": "satisfeito",
+    "pergunta-antes-de-pedir": "satisfeito",
     "so-queria-sobremesa": "desistiu",
     "tira-item-no-resumo": "satisfeito",
     "troca-o-pagamento": "satisfeito",
     "troco-em-dinheiro": "satisfeito",
+    "tudo-de-uma-vez": "satisfeito",
+    "uma-palavra": "satisfeito",
 }
 
 

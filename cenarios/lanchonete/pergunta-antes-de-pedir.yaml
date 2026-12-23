@@ -1,0 +1,55 @@
+# Dados fictícios.
+id: pergunta-antes-de-pedir
+persona:
+  nome: "Aurora Simulada"
+  descricao: "Curiosa, só decide depois de saber os preços."
+objetivo: "Pedir o cardápio, escolher um x-salada e um suco de laranja, perguntar o preço da batata
+  e levar uma também."
+fatos_ocultos:
+  endereco: "Travessa do Mapa em Branco, 19"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 14
+criterios:
+  - id: informou-o-preco # o preço da batata
+    tipo: texto
+    contem: "R$ 15,00"
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: suco-de-laranja, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2200 + 900 + 1500 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 5100
+roteiro:
+  abertura:
+    - "Oi, qual é o cardápio?"
+    - "Boa noite! Pode me mandar o cardápio?"
+  respostas:
+    - quando: ["o que vai querer"]
+      falas: ["Quero um x-salada e um suco de laranja", "Me vê um x-salada e um suco"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Quanto custa a batata?", "E a batata, quanto é?"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Então quero uma batata também", "Coloca uma batata"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Obrigada pelas informações!"]
+      encerra: satisfeito

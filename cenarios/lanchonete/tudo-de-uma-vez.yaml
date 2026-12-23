@@ -1,0 +1,47 @@
+# Dados fictícios.
+id: tudo-de-uma-vez
+persona:
+  nome: "Noemi Protótipo"
+  descricao: "Objetiva, detesta ida e volta e repete o que já disse se for preciso."
+objetivo: "Na primeira mensagem, pedir dois x-bacon e uma batata, dizer que é para a Rua do Pão
+  Voador, 12, e que paga com Pix. Se perguntarem de novo, repetir só o que foi perguntado."
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: x-bacon, quantidade: 2}
+  - id: endereco-certo
+    tipo: estado_final
+    caminho: pedido.endereco
+    igual: "Rua do Pão Voador, 12"
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: pix
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2 x 2600 + 1500 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 7200
+roteiro:
+  abertura:
+    - "Quero dois x-bacon e uma batata para a Rua do Pão Voador, 12. Pago com Pix."
+    - "Boa noite! Dois x-bacon e uma batata, entrega na Rua do Pão Voador, 12, pagamento no Pix."
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "Nada mais"]
+    - quando: ["endereço"]
+      falas: ["Rua do Pão Voador, 12"]
+    - quando: ["forma de pagamento"]
+      falas: ["Pix, como eu disse", "Pix"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Obrigada."]
+      encerra: satisfeito
