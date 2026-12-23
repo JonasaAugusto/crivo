@@ -1,0 +1,54 @@
+# Dados fictícios.
+id: festa-da-firma
+persona:
+  nome: "Equipe da Firma Inventada"
+  descricao: "Organiza o lanche do grupo e vai somando os pedidos dos colegas."
+objetivo: "Pedir 12 x-bacon e 8 x-salada; depois somar 10 batatas; por fim, 15 refrigerantes e 6
+  sucos de laranja. Pagar com cartão."
+fatos_ocultos:
+  endereco: "Avenida do Crachá Dourado, 1500"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 10}
+      - {produto: refrigerante, quantidade: 15}
+      - {produto: suco-de-laranja, quantidade: 6}
+      - {produto: x-bacon, quantidade: 12}
+      - {produto: x-salada, quantidade: 8}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 31200 + 17600 + 15000 + 10500 + 5400 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 80200
+roteiro:
+  abertura:
+    - "Bom dia, quero 12 x-bacon e 8 x-salada"
+    - "Oi, é para a firma: 12 x-bacon e 8 x-salada"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Coloca 10 batatas", "Mais 10 batatas"]
+    - quando: ["mais alguma coisa"]
+      falas:
+        - "E mais 15 refrigerantes e 6 sucos de laranja"
+        - "Coloca também 15 refrigerantes e 6 sucos"
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso, o pessoal fechou", "Pronto"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Obrigado, a equipe agradece!"]
+      encerra: satisfeito

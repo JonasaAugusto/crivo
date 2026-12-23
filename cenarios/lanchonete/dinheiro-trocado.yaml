@@ -1,0 +1,54 @@
+# Dados fictícios.
+id: dinheiro-trocado
+persona:
+  nome: "Seu Horácio Inexistente"
+  descricao: "Gosta de facilitar e separa o valor exato antes da entrega."
+objetivo: "Pedir um x-salada e um refrigerante, pagar em dinheiro e dizer que não precisa de troco."
+fatos_ocultos:
+  endereco: "Vila das Moedas de Chocolate, 8"
+  pagamento: "dinheiro"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: sem-troco
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: null
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2200 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 3400
+roteiro:
+  abertura:
+    - "Boa tarde, quero um x-salada e um refrigerante"
+    - "Olá, me vê um x-salada e um refrigerante"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Não preciso de troco", "Sem troco, já separei o valor certo"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Muito agradecido!"]
+      encerra: satisfeito

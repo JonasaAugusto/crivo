@@ -18,6 +18,8 @@ ENCERRAMENTOS = {
     "chegou-visita": "satisfeito",
     "corrige-o-endereco": "satisfeito",
     "desiste-no-resumo": "desistiu",
+    "dinheiro-trocado": "satisfeito",
+    "festa-da-firma": "satisfeito",
     "imprevisto-no-meio": "desistiu",
     "item-fora-do-cardapio": "satisfeito",
     "muda-de-ideia": "satisfeito",
