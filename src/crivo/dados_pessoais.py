@@ -86,6 +86,7 @@ _TELEFONE = re.compile(
     r")(?!\d)",
     re.IGNORECASE,
 )
+_DOBRO = str.maketrans("0123456789", "0246813579")
 # Do arroba em diante. O nome antes dele é lido de trás para a frente, para não varrer o texto
 # inteiro a cada letra.
 _DO_ARROBA = re.compile(
@@ -144,11 +145,11 @@ def _procurar(padrao: re.Pattern[str], valido: Callable[[str], bool]) -> _Detect
 
 
 def _luhn(numero: str) -> bool:
-    soma = 0
-    for i, c in enumerate(reversed(numero)):
-        valor = int(c) * (1 + i % 2)
-        soma += valor - 9 if valor > 9 else valor
-    return soma % 10 == 0 and len(set(numero)) > 1
+    if len(set(numero)) == 1:
+        return False
+    # Um sim, um não, da direita para a esquerda, o dígito é dobrado e tem os algarismos somados.
+    dobrados = numero[-2::-2].translate(_DOBRO)
+    return sum(map(int, numero[-1::-2] + dobrados)) % 10 == 0
 
 
 def _cartoes(texto: str) -> Iterator[_Trecho]:

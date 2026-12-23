@@ -1,6 +1,7 @@
 """Só dados fictícios: os números são calculados aqui, a partir de sequências inventadas."""
 
 import copy
+import time
 
 import pytest
 
@@ -512,3 +513,32 @@ def test_proteger_cobre_tudo_o_que_e_gravado():
 def test_proteger_preserva_o_que_nao_foi_informado():
     resultado = ResultadoConversa("teste", 1, (Turno("agente", "oi", None),), "satisfeito", None)
     assert proteger(criar_cenario(), resultado, []) == (resultado, [])
+
+
+@pytest.mark.parametrize(
+    "pedaco",
+    [
+        "a",
+        "9",
+        " ",
+        "@",
+        "a@",
+        "a.",
+        "1 ",
+        "55 ",
+        "( 11",
+        "2222 2222 2222 22 ",
+        "4444 ",
+        "11 90000-000 ",
+        "11 90000-0001 ",
+        "abcdabcd-abcd-",
+        "ana@exemplo.com ",
+        "1a ",
+    ],
+)
+def test_texto_de_1_mib_termina_rapido_e_mascarar_de_novo_nao_muda(pedaco):
+    texto = (pedaco * (2**20 // len(pedaco) + 1))[: 2**20]
+    inicio = time.perf_counter()
+    mascarado = mascarar_texto(texto)
+    assert time.perf_counter() - inicio < 2
+    assert mascarar_texto(mascarado) == mascarado
