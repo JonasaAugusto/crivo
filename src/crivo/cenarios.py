@@ -118,6 +118,7 @@ class Cenario(_Modelo):
     # Só o cliente por LLM usa; o roteiro já diz quando falar. Cada fato aponta trechos da
     # pergunta do agente que permitem revelá-lo. Fato sem regra não é conferido.
     revelar_quando: dict[str, ListaTextos] = Field(default_factory=dict)
+    desistir_quando: Texto | None = None  # também só para o cliente por LLM
     limite_turnos: int = Field(ge=1, le=50)
     criterios: list[Criterio] = Field(min_length=1)
     roteiro: Roteiro | None = None

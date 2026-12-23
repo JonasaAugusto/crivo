@@ -268,8 +268,9 @@ def test_campos_opcionais_novos_nao_mudam_cenario_antigo(gravar, id_):
     dados = yaml.safe_load((EXEMPLO.parent / f"{id_}.yaml").read_text(encoding="utf-8"))
     # O cenário pode ganhar os campos depois; sem eles, a versão é a de antes.
     dados.pop("revelar_quando", None)
+    dados.pop("desistir_quando", None)
     assert hash_cenario(carregar_cenario(gravar(dados))) == HASHES_ANTES_DA_FASE_3[id_]
-    dados["revelar_quando"] = {}
+    dados.update(revelar_quando={}, desistir_quando=None)
     assert hash_cenario(carregar_cenario(gravar(dados))) == HASHES_ANTES_DA_FASE_3[id_]
 
 
@@ -302,6 +303,24 @@ def test_regra_de_fato_inexistente_aponta_a_chave(dados, gravar):
 def test_regra_de_revelacao_invalida(dados, gravar, valor, campo, mensagem):
     dados["revelar_quando"] = valor
     assert erros_de(gravar(dados)) == {campo: mensagem}
+
+
+def test_condicao_de_desistencia_carrega_e_muda_o_hash(dados, gravar):
+    dados.pop("desistir_quando", None)
+    antes = hash_cenario(carregar_cenario(gravar(dados)))
+    dados["desistir_quando"] = "o total passar de R$ 60,00"
+    cenario = carregar_cenario(gravar(dados))
+    assert cenario.desistir_quando == "o total passar de R$ 60,00"
+    assert hash_cenario(cenario) != antes
+
+
+@pytest.mark.parametrize(
+    ("valor", "mensagem"),
+    [(" ", "não pode ficar vazio"), (60, "deve ser um texto"), (["caro"], "deve ser um texto")],
+)
+def test_condicao_de_desistencia_invalida(dados, gravar, valor, mensagem):
+    dados["desistir_quando"] = valor
+    assert erros_de(gravar(dados)) == {"desistir_quando": mensagem}
 
 
 def test_normalizar():
