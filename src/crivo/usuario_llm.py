@@ -3,14 +3,14 @@
 import hashlib
 import json
 from string import Template
-from typing import Any, get_args
+from typing import Annotated, Any, get_args
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from crivo.cenarios import Cenario
-from crivo.contratos import EstadoFala, FalaCliente, Turno
+from crivo.contratos import EstadoFala, FalaCliente, FalaInvalida, Turno, Uso
 from crivo.dados_pessoais import conhecidos_do_cenario, mascarar_texto
-from crivo.llm import MAIOR_INTEIRO, ClienteLLM
+from crivo.llm import MAIOR_INTEIRO, ClienteLLM, ErroLLM
 
 LIMITE_FALA = 500  # caracteres
 
@@ -73,8 +73,28 @@ VERSAO_PROMPT = _calcular_versao(
 class _Resposta(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    mensagem: str
+    mensagem: Annotated[str, Field(max_length=LIMITE_FALA, pattern=r"\S")]
     estado: EstadoFala
+
+
+# Nada do que o LLM escreveu entra na mensagem, porque ela é gravada.
+_MOTIVOS = {
+    "json_invalid": "a resposta não é um JSON válido",
+    "string_too_long": f"a fala passa de {LIMITE_FALA} caracteres",
+    "string_pattern_mismatch": "a fala está vazia",
+    "literal_error": "o estado não é um dos aceitos",
+}
+
+
+def _ler_fala(texto: str, uso: Uso) -> FalaCliente:
+    try:
+        lida = _Resposta.model_validate_json(texto)
+        return FalaCliente(lida.mensagem, lida.estado, uso)
+    except ValidationError as erro:
+        tipo = erro.errors(include_input=False)[0]["type"]
+    # Fora do except: o erro do Pydantic guarda a resposta.
+    motivo = _MOTIVOS.get(tipo, "a resposta não tem só `mensagem` e `estado`, em texto")
+    raise FalaInvalida(f"O cliente simulado não deu uma fala válida: {motivo}.", uso)
 
 
 def _json(valor: Any) -> str:
@@ -120,11 +140,12 @@ class UsuarioLLM:
     def falar(self, historico: tuple[Turno, ...]) -> FalaCliente:
         """Pede a próxima fala. Chamar de novo com o mesmo histórico é uma nova tentativa."""
         mensagens = [*self._inicio, *map(self._converter, historico)]
-        resposta = self._cliente.completar(
-            mensagens, semente=self._proxima_semente(len(historico)), esquema=ESQUEMA
-        )
-        lida = _Resposta.model_validate_json(resposta.texto)
-        return FalaCliente(lida.mensagem, lida.estado, resposta.uso)
+        semente = self._proxima_semente(len(historico))
+        try:
+            resposta = self._cliente.completar(mensagens, semente=semente, esquema=ESQUEMA)
+        except ErroLLM as erro:
+            raise FalaInvalida(f"O cliente simulado falhou: {erro}", erro.uso) from None
+        return _ler_fala(resposta.texto, resposta.uso)
 
     def _converter(self, turno: Turno) -> dict[str, str]:
         if turno.papel == "agente":

@@ -7,7 +7,7 @@ import pytest
 
 from crivo import usuario_llm
 from crivo.cenarios import Cenario
-from crivo.contratos import FalaCliente, Turno, Uso
+from crivo.contratos import FalaCliente, FalaInvalida, Turno, Uso
 from crivo.llm import ClienteLLM, ParametrosLLM
 from crivo.rede import Politica
 from crivo.usuario_llm import ESQUEMA, VERSAO_PROMPT, UsuarioLLM
@@ -222,3 +222,35 @@ def test_versao_do_prompt_muda_com_o_texto_e_com_o_esquema():
         ('"additionalProperties": False', '"additionalProperties": True'),
     ]
     assert len({VERSAO_PROMPT, *(versao(*troca) for troca in trocas)}) == 4
+
+
+@pytest.mark.parametrize(
+    ("resposta", "trecho"),
+    [
+        pytest.param(corpo("Quero SEGREDO"), "JSON válido", id="texto-solto"),
+        pytest.param(corpo('{"mensagem": "SEGREDO'), "JSON válido", id="json-cortado"),
+        pytest.param(dizer("SEGREDO", "feliz"), "estado", id="estado-desconhecido"),
+        pytest.param(dizer(" \n\t"), "vazia", id="fala-vazia"),
+        pytest.param(dizer("SEGREDO" + "a" * 494), "passa de 500", id="fala-longa"),
+        pytest.param(corpo({"mensagem": "SEGREDO"}), "só `mensagem`", id="sem-estado"),
+        pytest.param(
+            corpo({"mensagem": "a", "estado": "continua", "SEGREDO": 1}), "só", id="campo-a-mais"
+        ),
+        pytest.param(corpo({"mensagem": 5, "estado": "continua"}), "em texto", id="nao-e-texto"),
+        pytest.param(corpo(["SEGREDO"]), "só `mensagem`", id="lista"),
+        pytest.param(corpo(""), "resposta vazia", id="resposta-vazia"),
+        pytest.param(dizer("SEGREDO", fim="length"), "cortada", id="saida-cortada"),
+    ],
+)
+def test_fala_que_nao_serve_leva_o_uso_e_nao_repete_o_texto(ligar, resposta, trecho):
+    _, usuario = ligar(resposta)
+    with pytest.raises(FalaInvalida, match=trecho) as erro:
+        usuario.falar(())
+    assert erro.value.uso == Uso("m", 900, 9)
+    assert "SEGREDO" not in str(erro.value)
+    assert erro.value.__context__ is None or erro.value.__suppress_context__
+
+
+def test_fala_no_limite_de_caracteres_e_aceita(ligar):
+    _, usuario = ligar(dizer("é" * 500))
+    assert usuario.falar(()).texto == "é" * 500
