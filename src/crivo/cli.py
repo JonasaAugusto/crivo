@@ -44,7 +44,7 @@ from crivo.execucao import (
 from crivo.precos import MAXIMO_TOKENS, ErroPrecos, carregar_precos
 from crivo.rede import Politica
 from crivo.sinais import parada_ordenada
-from crivo.texto_resumo import formatar_resumo
+from crivo.texto_resumo import _dinheiro, formatar_resumo
 
 AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
 AVISO_ROTEIRO = "Cliente por roteiro, sem LLM: as falas são fixas e não representam clientes reais."
@@ -205,6 +205,17 @@ def _escolher_aviso(execucao: Resumo) -> str:
     return AVISO
 
 
+def _anunciar_gasto(execucao: Resumo, teto: Decimal | None) -> None:
+    """Diz o tamanho e o teto antes da primeira chamada que pode ser cobrada."""
+    remoto = any(a.startswith(("http ", "openai ")) for a in execucao.agentes.values())
+    teto = execucao.teto if teto is None else teto
+    if execucao.modo != "llm" and not remoto and teto is None:
+        return
+    limite = "nenhum" if teto is None else _dinheiro(teto, execucao.moeda)
+    faltam = execucao.total - execucao.concluidas
+    _escrever(f"Conversas a fazer: {faltam}. Teto de gasto: {limite}.")
+
+
 def _ler_resumo(motor: Engine, execucao_id: uuid.UUID) -> Resumo:
     with Session(motor) as sessao:
         resumo = resumir(sessao, execucao_id)
@@ -228,6 +239,7 @@ def _conduzir(
     if concorrencia != CONCORRENCIA_PADRAO:  # não fica gravada na execução
         comando += f" --concorrencia {concorrencia}"
     with _erros_claros(continuar_com=comando), parada_ordenada() as parar:
+        _anunciar_gasto(execucao, teto)
         final = continuar(
             motor,
             execucao.execucao_id,

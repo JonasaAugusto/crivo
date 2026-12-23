@@ -189,6 +189,7 @@ def test_compara_arquivo_com_funcao(aqui, exemplo):
         "rodar", SIMPLES, *lados, *declarado, "--precos", "precos.yaml", "--teto", 1
     )
     assert codigo == 0, erro
+    assert saida.splitlines()[1] == "Conversas a fazer: 2. Teto de gasto: BRL 1,0000."
     assert "Pares completos: 1 de 1" in saida
     assert "Versão A: openai http://127.0.0.1:" in saida
     assert "Versão B: http http://127.0.0.1:" in saida
@@ -284,6 +285,7 @@ def test_cliente_por_llm_termina_com_a_taxa_e_o_aviso_dele(
     opcoes = ("--agente", agente, "--simulador", simulador, "--precos", "precos.yaml")
     processo = crivo("rodar", CENARIOS, *opcoes, url=banco_proprio)
     saida = saiu(processo)
+    assert saida.splitlines()[1] == "Conversas a fazer: 20. Teto de gasto: nenhum."
     assert "Conversas: 20 de 20" in saida
     assert saida.count("encerramento: desistiu") == 20
     assert "Simulador inválido: 20 de 20 conversas verificadas (100,0%)" in saida
@@ -295,3 +297,45 @@ def test_cliente_por_llm_termina_com_a_taxa_e_o_aviso_dele(
     motor.dispose()
     assert VARIAVEL in gravado
     assert CHAVE not in gravado + saida + processo.stderr
+
+
+def test_ctrl_c_com_cliente_por_llm_e_retomada_em_outra_pasta(
+    aqui, crivo_solto, esperar, banco_proprio, exemplo, yaml, llm, tmp_path, monkeypatch
+):
+    livre = threading.Event()
+
+    def responder(pedido):
+        if len(servidor.pedidos) > 3:
+            livre.wait(20)
+        return fala("Deixa para lá.", "desistiu")
+
+    servidor = llm(responder)
+    simulador = yaml("s.yaml", "openai", f"{servidor.url}/v1", modelo="pago")
+    opcoes = ("--agente", exemplo("lanchonete-openai.yaml"), "--simulador", simulador)
+    custos = ("--precos", "precos.yaml", "--teto", "50,5", "--concorrencia", 1)
+    comando = crivo_solto("rodar", CENARIOS, *opcoes, *custos, url=banco_proprio)
+    # Sem agente em Python para informar o PID; o lançador está no mesmo console.
+    (tmp_path / f"{comando.lancador.pid}-0.agente").touch()
+    esperar(lambda: len([p for p in servidor.pedidos if p.corpo]) == 4)
+    comando.interromper()
+    assert comando.lancador.wait(15) == 130, comando.erro
+    livre.set()
+    assert "Conversas a fazer: 20. Teto de gasto: BRL 50,5000." in comando.saida
+    assert comando.saida.endswith(f"\n\n{AVISO_LLM}\n")
+    retomar = f"crivo retomar {id_em(comando.saida)} --concorrencia 1"
+    assert comando.erro.endswith(f"Conversas concluídas: 3 de 20.\nPara continuar:\n  {retomar}\n")
+
+    for arquivo in tmp_path.glob("*.yaml"):
+        arquivo.unlink()
+    (tmp_path / "outra").mkdir()
+    monkeypatch.chdir(tmp_path / "outra")
+    monkeypatch.setenv("CRIVO_BANCO_URL", banco_proprio)
+    codigo, saida, erro = aqui(*retomar.split()[1:])
+    assert codigo == 0, erro
+    assert saida.splitlines()[:2] == [
+        "Conversas já concluídas: 3. Faltam: 17.",
+        "Conversas a fazer: 17. Teto de gasto: BRL 50,5000.",
+    ]
+    assert saida.count("encerramento: desistiu") == 17
+    assert "Conversas: 20 de 20" in saida
+    assert saida.endswith(f"\n\n{AVISO_LLM}\n")
