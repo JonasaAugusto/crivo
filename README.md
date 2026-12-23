@@ -101,13 +101,12 @@ O id da execução aparece antes da primeira conversa. Ao apertar Ctrl+C, o Criv
 
 ```text
 Interrompendo... Repita para sair na hora.
-...
 Interrompido. Conversas concluídas: 2 de 5.
 Para continuar:
-  crivo retomar 5a1d0c52-6f0e-4c3b-9d43-0b7a6c1f2e88
+  crivo retomar bc0406f1-5d5a-42f0-aeae-19694e2491ba --concorrencia 3
 ```
 
-`retomar` também serve quando o processo é morto à força ou a máquina reinicia. As conversas concluídas ficam como estão. A que estava no meio recomeça do zero, e o que ela já gastou continua contando. A retomada usa os cenários gravados no banco, e não os arquivos, mas chama o código atual do agente: rode na mesma pasta e evite mudar o agente no meio.
+`retomar` também serve quando o processo é morto à força. As conversas concluídas ficam como estão. A que estava no meio recomeça do zero, e o que ela já gastou continua contando. A retomada usa os cenários gravados no banco, e não os arquivos, mas chama o código atual do agente: rode na mesma pasta e evite mudar o agente no meio.
 
 ## Rodar duas versões
 
