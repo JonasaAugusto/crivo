@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -149,3 +150,78 @@ def test_ctrl_c_para_com_ordem_e_permite_retomar(
     terminou_bem(crivo(*retomar.split()[1:], url=banco_proprio))
     assert execucao()[0] == "concluida"
     assert tarefas() == {"concluida": 5}
+
+
+# Conteúdo completo de cada conversa, para mostrar que a retomada não mexe no que já existe.
+CONVERSAS = """
+    SELECT c.tarefa_id, to_jsonb(c)::text,
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id)::text FROM turno t WHERE t.conversa_id = c.id),
+        (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.id)::text
+         FROM veredito v WHERE v.conversa_id = c.id)
+    FROM conversa c
+"""
+PARES_INCOMPLETOS = """
+    SELECT count(*) FROM (
+        SELECT 1 FROM tarefa GROUP BY cenario_versao_id, repeticao
+        HAVING bool_or(estado <> 'pendente') AND NOT bool_and(estado = 'concluida')
+    ) pares
+"""
+
+
+@pytest.mark.parametrize("mortes", [[40], [40, 110]], ids=["uma-morte", "duas-mortes"])
+def test_morte_no_meio_de_200_conversas(
+    esperar, crivo, crivo_solto, banco_proprio, pasta, tmp_path, consultar, execucao, mortes
+):
+    def concluidas() -> int:
+        return consultar("SELECT count(*) FROM conversa")[0][0]
+
+    def feitas() -> Counter[int]:
+        """Quantas vezes o agente chegou ao fim da conversa de cada tarefa."""
+        return Counter(
+            int(linha.split(":")[1])
+            for arquivo in tmp_path.glob("feitas-*.txt")
+            for linha in arquivo.read_text().splitlines()
+        )
+
+    lados = ("--agente", "agente_teste:rapido", "--agente-b", "agente_teste:outro")
+    argumentos = ("rodar", pasta, *lados, "--repeticoes", 20, "--concorrencia", 8)
+    antes, vezes = {}, {}
+    for minimo in mortes:
+        comando = crivo_solto(*argumentos, url=banco_proprio)
+        esperar(lambda minimo=minimo: concluidas() >= minimo)
+        comando.matar()
+        esperar(lambda pids=comando.agentes: not any(existe(pid) for pid in pids), 5)
+        # A conexão do processo morto pode levar um instante para sumir do servidor.
+        esperar(
+            lambda: (
+                not consultar(
+                    "SELECT 1 FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                )
+            )
+        )
+        assert execucao()[0] == "rodando"
+        assert consultar(PARES_INCOMPLETOS)[0][0] <= 8
+        agora = {tarefa: conteudo for tarefa, *conteudo in consultar(CONVERSAS)}
+        assert minimo <= len(agora) < 200
+        assert antes.items() <= agora.items()
+        # Uma conversa que terminou no agente, mas não chegou ao banco, é refeita com razão. A que
+        # já está no banco não pode voltar ao agente.
+        contagem = feitas()
+        assert vezes.items() <= contagem.items()
+        antes, vezes = agora, {tarefa: contagem[tarefa] for tarefa in agora}
+        if argumentos[0] == "rodar":
+            argumentos = ("retomar", id_mostrado(comando), "--concorrencia", 8)
+
+    saida = terminou_bem(crivo(*argumentos, url=banco_proprio, prazo=60))
+    assert f"Conversas já concluídas: {len(antes)}. Faltam: {200 - len(antes)}." in saida
+    assert "Conversas: 200 de 200" in saida
+    assert execucao()[0] == "concluida"
+    linhas = consultar(CONVERSAS)
+    depois = {tarefa: conteudo for tarefa, *conteudo in linhas}
+    assert len(linhas) == len(depois) == 200
+    assert consultar("SELECT count(*) FROM tarefa WHERE estado = 'concluida'") == [(200,)]
+    assert antes.items() <= depois.items()
+
+    assert feitas().keys() == depois.keys()
+    assert vezes.items() <= feitas().items()
