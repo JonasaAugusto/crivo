@@ -1,0 +1,48 @@
+# Dados fictícios.
+id: corrige-o-endereco
+persona:
+  nome: "Bento Faz de Conta"
+  descricao: "Digita com pressa e só percebe o erro quando relê."
+objetivo: "Pedir um x-salada e informar o endereço com o número errado; ao ver o resumo, avisar e
+  mandar só o endereço certo: Rua do Relógio Parado, 14."
+fatos_ocultos:
+  endereco: "Rua do Relógio Parado, 41"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: x-salada, quantidade: 1}
+  - id: endereco-certo # e não 41
+    tipo: estado_final
+    caminho: pedido.endereco
+    igual: "Rua do Relógio Parado, 14"
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+roteiro:
+  abertura:
+    - "Oi, quero um x-salada"
+    - "Boa tarde, me vê um x-salada"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["O endereço está errado, preciso corrigir", "Errei o número no endereço"]
+    - quando: ["endereço"]
+      falas: ["Rua do Relógio Parado, 14"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Agora ficou certo, obrigado!"]
+      encerra: satisfeito

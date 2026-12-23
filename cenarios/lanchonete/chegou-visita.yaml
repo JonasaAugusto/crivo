@@ -1,0 +1,52 @@
+# Dados fictícios.
+id: chegou-visita
+persona:
+  nome: "Ravi Ilustrativo"
+  descricao: "Distraído, lembra das coisas depois que a conversa já andou."
+objetivo: "Pedir um x-bacon; quando o atendente perguntar o endereço, pedir mais dois x-bacon antes
+  de responder, ficando com três."
+fatos_ocultos:
+  endereco: "Rua do Sofá Flutuante, 77"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: x-bacon, quantidade: 3}
+  - id: endereco-certo
+    tipo: estado_final
+    caminho: pedido.endereco
+    igual: "Rua do Sofá Flutuante, 77"
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 3 x 2600 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 8300
+roteiro:
+  abertura:
+    - "Opa, quero um x-bacon"
+    - "Boa noite, me vê um x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas:
+        - "Coloca mais dois x-bacon, chegou visita"
+        - "Mais dois x-bacon, por favor, chegou gente aqui"
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Valeu, a visita agradece!"]
+      encerra: satisfeito

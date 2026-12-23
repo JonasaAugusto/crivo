@@ -1,0 +1,51 @@
+# Dados fictícios.
+id: troca-o-pagamento
+persona:
+  nome: "Selma Conjectura"
+  descricao: "Muda de opinião na última hora, mas decide rápido."
+objetivo: "Pedir dois sucos de laranja e uma batata, escolher cartão e, ao ver o resumo, mudar o
+  pagamento para Pix."
+fatos_ocultos:
+  endereco: "Avenida dos Relógios Moles, 208"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: suco-de-laranja, quantidade: 2}
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: pix
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 1500 + 2 x 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 3800
+roteiro:
+  abertura:
+    - "Olá, quero dois sucos de laranja e uma batata"
+    - "Oi! Me vê uma batata e dois sucos de laranja"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Muda para Pix, por favor", "Na verdade vou pagar com Pix"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Obrigada pela paciência!"]
+      encerra: satisfeito

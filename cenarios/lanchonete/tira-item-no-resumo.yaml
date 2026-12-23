@@ -1,0 +1,52 @@
+# Dados fictícios.
+id: tira-item-no-resumo
+persona:
+  nome: "Célia Imaginada"
+  descricao: "Confere tudo antes de fechar e corta o que sobra."
+objetivo: "Pedir um x-salada, uma batata e um refrigerante; ao ver o resumo, tirar o refrigerante e
+  confirmar."
+fatos_ocultos:
+  endereco: "Rua das Meias Trocadas, 31"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2200 + 1500 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4200
+  - id: tirou-o-refrigerante
+    tipo: ferramenta
+    nome: remover_item
+    chamada: true
+    argumentos: {produto: refrigerante}
+roteiro:
+  abertura:
+    - "Oi, quero um x-salada, uma batata e um refrigerante"
+    - "Boa noite, me vê um x-salada, uma batata e um refri"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Tira o refrigerante, por favor", "Pode tirar o refri, tenho em casa"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Perfeito, obrigada!"]
+      encerra: satisfeito
