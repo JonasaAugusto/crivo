@@ -20,6 +20,7 @@ from crivo.cli_ptbr import executar_app
 from crivo.execucao import ConfigExecucao, LadoConfig, criar
 
 LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
+SIMPLES = LANCHONETE / "pedido-simples.yaml"
 ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 FASE_1 = """
@@ -248,7 +249,7 @@ def test_a_x_b_com_repeticoes_e_lido_sem_ambiguidade(crivo, banco_proprio, pasta
 
 
 def test_resumo_diz_o_que_nao_foi_informado(crivo, banco_proprio):
-    rodada = crivo("rodar", LANCHONETE, url=banco_proprio)
+    rodada = crivo("rodar", SIMPLES, url=banco_proprio)
     processo = crivo("resumo", id_mostrado(rodada), url=banco_proprio)
     assert saiu(processo, 0) == ""
     # O mesmo texto que rodar já tinha mostrado.
@@ -358,7 +359,8 @@ def test_retomar_recusa_id_malformado_inexistente_ou_em_uso(crivo, banco_url):
     assert "não existe" in saiu(crivo("retomar", ausente, url=banco_url), 2)
     motor = criar_motor(banco_url)
     config = ConfigExecucao({"A": LadoConfig("crivo.demo.lanchonete:responder")})
-    execucao = criar(motor, carregar_conjunto(LANCHONETE), config)
+    cenarios = carregar_conjunto(LANCHONETE)
+    execucao = criar(motor, cenarios, config)
     with trava_execucao(motor, execucao):
         mensagem = saiu(crivo("retomar", execucao, url=banco_url), 2)
         assert "já está rodando em outro processo" in mensagem
@@ -366,7 +368,7 @@ def test_retomar_recusa_id_malformado_inexistente_ou_em_uso(crivo, banco_url):
         # O resumo não disputa a trava.
         processo = crivo("resumo", execucao, url=banco_url)
         saiu(processo, 0)
-        assert "Resultado parcial: 0 de 5 conversas" in processo.stdout
+        assert f"Resultado parcial: 0 de {len(cenarios)} conversas" in processo.stdout
     motor.dispose()
 
 
