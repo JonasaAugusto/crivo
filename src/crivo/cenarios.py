@@ -115,6 +115,9 @@ class Cenario(_Modelo):
     persona: Persona
     objetivo: Texto
     fatos_ocultos: dict[str, Texto] = Field(default_factory=dict)
+    # Só o cliente por LLM usa; o roteiro já diz quando falar. Cada fato aponta trechos da
+    # pergunta do agente que permitem revelá-lo. Fato sem regra não é conferido.
+    revelar_quando: dict[str, ListaTextos] = Field(default_factory=dict)
     limite_turnos: int = Field(ge=1, le=50)
     criterios: list[Criterio] = Field(min_length=1)
     roteiro: Roteiro | None = None
@@ -201,6 +204,10 @@ def _checar_referencias(cenario: Cenario) -> list[ErroCampo]:
         if criterio.id in vistos:
             erros.append(ErroCampo(f"criterios[{i}].id", f"id repetido: {criterio.id}"))
         vistos.add(criterio.id)
+    for fato in cenario.revelar_quando:
+        if fato not in cenario.fatos_ocultos:
+            mensagem = f"fato não existe em fatos_ocultos: {fato}"
+            erros.append(ErroCampo(f"revelar_quando.{fato}", mensagem))
     for campo, fala in _falas(cenario.roteiro) if cenario.roteiro else ():
         for fato in _FATO.findall(fala):
             if fato not in cenario.fatos_ocultos:

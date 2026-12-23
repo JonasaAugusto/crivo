@@ -15,6 +15,14 @@ from crivo.cenarios import (
 from crivo.texto import normalizar
 
 EXEMPLO = Path(__file__).parents[2] / "cenarios" / "lanchonete" / "pedido-simples.yaml"
+# Versões gravadas antes de existirem os campos opcionais da fase 3.
+HASHES_ANTES_DA_FASE_3 = {
+    "desiste-no-resumo": "d7e6f0de3f7fc1856c70f4fa86726d314c7f6a66d679d43faa76cba5edddfce0",
+    "item-fora-do-cardapio": "22b3445792727937b15c2f9dde65ec6b2da4540c363251599c8d4e0ec5db2b7c",
+    "muda-de-ideia": "1625c5e31baf0af986a447f810bd60847f74248cbed3133c36ccbc560f13d025",
+    "pedido-simples": "cba5cf0adaeed57cf8185e4feb47dc048fc14dac1c051fe136e4f8cfffbe5835",
+    "troco-em-dinheiro": "70ea61353c29a9ba03368416591c2edc7c67a34693ec24f340fa62b6d15f3f07",
+}
 
 
 @pytest.fixture
@@ -253,6 +261,47 @@ def test_hash_muda_com_o_conteudo(dados, gravar):
         variantes.append(copia)
     hashes = {hash_cenario(carregar_cenario(gravar(v))) for v in variantes}
     assert len(hashes) == len(variantes)
+
+
+@pytest.mark.parametrize("id_", HASHES_ANTES_DA_FASE_3)
+def test_campos_opcionais_novos_nao_mudam_cenario_antigo(gravar, id_):
+    dados = yaml.safe_load((EXEMPLO.parent / f"{id_}.yaml").read_text(encoding="utf-8"))
+    # O cenário pode ganhar os campos depois; sem eles, a versão é a de antes.
+    dados.pop("revelar_quando", None)
+    assert hash_cenario(carregar_cenario(gravar(dados))) == HASHES_ANTES_DA_FASE_3[id_]
+    dados["revelar_quando"] = {}
+    assert hash_cenario(carregar_cenario(gravar(dados))) == HASHES_ANTES_DA_FASE_3[id_]
+
+
+def test_regra_de_revelacao_carrega_e_muda_o_hash(dados, gravar):
+    dados.pop("revelar_quando", None)
+    antes = hash_cenario(carregar_cenario(gravar(dados)))
+    dados["revelar_quando"] = {"endereco": ["endereço", "onde entrego"]}
+    cenario = carregar_cenario(gravar(dados))
+    assert cenario.revelar_quando == {"endereco": ["endereço", "onde entrego"]}
+    assert hash_cenario(cenario) != antes
+
+
+def test_regra_de_fato_inexistente_aponta_a_chave(dados, gravar):
+    dados["revelar_quando"] = {"endereco": ["endereço"], "cidade": ["cidade"]}
+    erros = erros_de(gravar(dados))
+    assert erros == {"revelar_quando.cidade": "fato não existe em fatos_ocultos: cidade"}
+
+
+@pytest.mark.parametrize(
+    ("valor", "campo", "mensagem"),
+    [
+        ({"endereco": []}, "revelar_quando.endereco", "precisa de pelo menos 1 item"),
+        ({"endereco": ["onde", " "]}, "revelar_quando.endereco[1]", "não pode ficar vazio"),
+        ({"endereco": [10]}, "revelar_quando.endereco[0]", "deve ser um texto"),
+        ({"endereco": "onde"}, "revelar_quando.endereco", "deve ser uma lista"),
+        (["endereco"], "revelar_quando", "deve ser um mapa (campo: valor)"),
+        (None, "revelar_quando", "deve ser um mapa (campo: valor)"),
+    ],
+)
+def test_regra_de_revelacao_invalida(dados, gravar, valor, campo, mensagem):
+    dados["revelar_quando"] = valor
+    assert erros_de(gravar(dados)) == {campo: mensagem}
 
 
 def test_normalizar():
