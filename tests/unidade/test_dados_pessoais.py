@@ -83,6 +83,9 @@ def confere(dado, marca, molduras=MOLDURAS):
         "###\u00a0###\u00a0###\u00a0##",
         "###\t###\t###\t##",
         "###.###.\u200b###-##",
+        "###_###_###_##",
+        "###.###.\n> ###-##",
+        "###\n\n###\n\n###\n\n##",
     ],
 )
 @pytest.mark.parametrize("base", ["123123123", "000111222", "987000321"])
@@ -93,6 +96,10 @@ def test_cpf(modelo, base):
 def test_cpf_em_algarismos_largos():
     largo = "".join(chr(0xFF10 + int(c)) for c in cpf())
     confere(largo, "[CPF]")
+
+
+def test_cpf_com_parte_em_negrito():
+    assert mascarar_texto(formatar("CPF *###.###.###*-##", cpf())) == "CPF *[CPF]"
 
 
 def test_cpf_que_nao_e_cpf():
@@ -318,6 +325,8 @@ def test_o_que_nao_e_cartao():
         "## 900 000 001",
         "##-90000-0001",
         "##.90000.0001",
+        "##_90000_0001",
+        "##/90000-0001",
         "##900000001",
         "0## 90000-0001",
         "(0##) 90000-0001",
@@ -599,3 +608,19 @@ def test_proteger_conversa_com_muitos_dados_termina_rapido():
     inicio = time.perf_counter()
     proteger(criar_cenario(), resultado, vereditos)
     assert time.perf_counter() - inicio < 10
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        " ".join(cpf()),
+        "ana arroba exemplo ponto com",
+        "ana[@]exemplo.com",
+        "ana%40exemplo.com",
+        "DDD 11, 90000-0001",
+        formatar("####,####,####,####", cartao("4000")),
+    ],
+)
+def test_limites_conhecidos(texto):
+    """Dados que passam sem marca. Se um deles passar a ser marcado, atualize o topo do módulo."""
+    assert mascarar_texto(texto) == texto

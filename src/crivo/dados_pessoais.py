@@ -6,6 +6,7 @@ texto ainda pode identificar uma pessoa.
 Não reconhece:
 - nome, endereço, data de nascimento, RG, placa, imagem ou áudio;
 - dado escrito por extenso ("ana arroba exemplo ponto com") ou dígito a dígito ("1 2 3 4");
+- dado com separador incomum: vírgula entre os grupos, "ana[@]exemplo.com", "ana%40exemplo.com";
 - CPF, CNPJ ou cartão com dígito verificador errado, e telefone sem DDD ou de outro país;
 - dado partido entre duas falas ou usado como chave de um dicionário.
 
@@ -31,8 +32,9 @@ _ESPACOS = (
 _HIFENS = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
 _EQUIVALENTES = str.maketrans(
     {
-        **dict.fromkeys(_ESPACOS, " "),
-        **dict.fromkeys(_HIFENS, "-"),
+        # Negrito do WhatsApp e o sinal de resposta citada também aparecem no meio do dado.
+        **dict.fromkeys(_ESPACOS + "*>", " "),
+        **dict.fromkeys(_HIFENS + "_", "-"),
         "\uff20": "@",
         **{chr(0xFF10 + i): str(i) for i in range(10)},
     }
@@ -83,7 +85,7 @@ _ABRE = r"(?:\((?=[ \dx]{2,8}\)) ?)?"
 _TELEFONE = re.compile(
     r"(?<!\d)(?<!\b0[.,])(?:(?:\+ ?|00 ?)?55[ .-]{0,3})?"
     rf"{_ABRE}(?:0[ .-]?(?:(?:xx|\d\d)[ .-]?)?)?{_ABRE}{_DDD}(?:"
-    r"(?:(?:[ \n]?\)[ \n.-]{0,3}|[ \n.-]{1,3})9[ .-]?|9)\d{4}[ \n.-]{0,3}\d{4}"
+    r"(?:(?:[ \n]?\)[ \n./-]{0,3}|[ \n./-]{1,3})9[ .-]?|9)\d{4}[ \n.-]{0,3}\d{4}"
     r"|[ \n]?\)?[ \n.-]{0,3}9\d\d[ .-]{1,3}\d{3}[ .-]{1,3}\d{3}"
     r"| ?\)?[ .-]{0,3}[2-5]\d{3}[ .-]{0,3}\d{4}"
     r")(?!\d)",
