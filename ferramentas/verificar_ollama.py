@@ -64,7 +64,7 @@ class Medida:
     invalidas: int
     motivos: dict[str, int]
     gasto: Decimal
-    sem_custo: int  # chamadas cujo custo não é conhecido
+    sem_custo: int  # chamadas a um LLM cujo custo não é conhecido
 
 
 def conferir_config(config: ConfigSimulador | ConfigOpenAI, precos: TabelaPrecos) -> None:
@@ -160,7 +160,7 @@ def _execucoes(motor: Engine) -> set[uuid.UUID]:
         return set(sessao.scalars(select(Execucao.id)))
 
 
-def medir(motor: Engine, execucao_id: uuid.UUID) -> Medida:
+def medir(motor: Engine, execucao_id: uuid.UUID, *, agente_llm: bool) -> Medida:
     with Session(motor) as sessao:
         resumo = resumir(sessao, execucao_id)
         encerramentos = sessao.execute(
@@ -168,10 +168,14 @@ def medir(motor: Engine, execucao_id: uuid.UUID) -> Medida:
             .where(Conversa.execucao_id == execucao_id)
             .group_by(Conversa.encerramento)
         )
-        return juntar(resumo, {nome: quantas for nome, quantas in encerramentos})
+        return juntar(
+            resumo, {nome: quantas for nome, quantas in encerramentos}, agente_llm=agente_llm
+        )
 
 
-def juntar(resumo: Resumo, encerramentos: dict[str, int]) -> Medida:
+def juntar(resumo: Resumo, encerramentos: dict[str, int], *, agente_llm: bool) -> Medida:
+    # A lanchonete em Python não usa modelo e, por isso, nunca informa custo.
+    com_llm = {"simulador", "agente"} if agente_llm else {"simulador"}
     motivos: Counter[str] = Counter()
     for lado in resumo.simulador.values():
         motivos.update(lado.motivos)
@@ -183,9 +187,9 @@ def juntar(resumo: Resumo, encerramentos: dict[str, int]) -> Medida:
         encerramentos=encerramentos,
         verificadas=sum(lado.verificadas for lado in resumo.simulador.values()),
         invalidas=sum(lado.invalidas for lado in resumo.simulador.values()),
-        motivos=dict(motivos),
+        motivos={motivo: n for motivo, n in motivos.items() if n},
         gasto=resumo.gasto,
-        sem_custo=sum(papel.sem_custo for papel in resumo.papeis),
+        sem_custo=sum(uso.sem_custo for uso in resumo.papeis if uso.papel in com_llm),
     )
 
 
@@ -268,7 +272,7 @@ def _verificar(opcoes: argparse.Namespace) -> int:
         novas = _execucoes(motor) - antes
         if len(novas) != 1:
             raise NaoDaParaRodar(f"o comando saiu com {codigo} e não deixou uma execução nova.")
-        medida = medir(motor, novas.pop())
+        medida = medir(motor, novas.pop(), agente_llm=opcoes.agente_ollama)
     finally:
         motor.dispose()
     print(f"\nVerificação com o Ollama, no banco {BANCO}\n{descrever(medida, segundos)}")

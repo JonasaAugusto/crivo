@@ -4,6 +4,7 @@ import sys
 import uuid
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -153,6 +154,26 @@ def _medida(**mudancas):
         "sem_custo": 0,
     }
     return ferramenta.Medida(**(campos | mudancas))
+
+
+@pytest.mark.parametrize(("agente_llm", "sem_custo"), [(False, 1), (True, 99)])
+def test_custo_do_agente_em_python_nao_e_cobrado(agente_llm, sem_custo):
+    def _uso(papel, sem):
+        return SimpleNamespace(papel=papel, sem_custo=sem)
+
+    lado = SimpleNamespace(verificadas=3, invalidas=1, motivos={"inventou_fato": 0, "x": 1})
+    resumo = SimpleNamespace(
+        execucao_id=uuid.UUID(int=1),
+        estado="concluida",
+        total=3,
+        concluidas=3,
+        gasto=Decimal(0),
+        papeis=(_uso("agente", 98), _uso("simulador", 1)),
+        simulador={"A": lado},
+    )
+    medida = ferramenta.juntar(resumo, {"desistiu": 3}, agente_llm=agente_llm)
+    assert medida.sem_custo == sem_custo
+    assert (medida.verificadas, medida.invalidas, medida.motivos) == (3, 1, {"x": 1})
 
 
 def test_execucao_completa_nao_tem_o_que_faltar():
