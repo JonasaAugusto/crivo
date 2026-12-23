@@ -1,3 +1,4 @@
+import gzip
 import socket
 import threading
 import time
@@ -20,9 +21,11 @@ LOCAL = Politica()
 CABECALHO = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"
 
 
-def enviar(url, *, politica=LOCAL, prazo=5, corpo=None, **opcoes):
+def enviar(url, *, politica=LOCAL, prazo=5, corpo=None, maximo=1024 * 1024, **opcoes):
     destino = politica.conferir(url)
-    return enviar_json(destino, corpo or {}, politica=politica, limites=Limites(prazo), **opcoes)
+    return enviar_json(
+        destino, corpo or {}, politica=politica, limites=Limites(prazo, maximo), **opcoes
+    )
 
 
 def falhar(url, **opcoes) -> ErroRede:
@@ -292,6 +295,62 @@ def test_json_invalido(servidor_http, corpo):
 def test_conexao_encerrada_antes_do_fim(servidor_http, resposta, passageiro):
     servidor = servidor_http(lambda c: (c.ler_pedido(), c.enviar(resposta)))
     assert falhar(servidor.url).passageiro is passageiro
+
+
+def sem_fim(conexao):
+    conexao.ler_pedido()
+    conexao.enviar(b"HTTP/1.1 200 OK\r\n\r\n")
+    while not conexao.esperar_fim(0):
+        conexao.enviar(b" " * 65536)
+
+
+def sem_fim_em_blocos(conexao):
+    conexao.ler_pedido()
+    conexao.enviar(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+    while not conexao.esperar_fim(0):
+        conexao.enviar(b"1000\r\n" + b" " * 0x1000 + b"\r\n")
+
+
+def declara_tamanho_e_nao_envia(conexao):
+    conexao.ler_pedido()
+    conexao.enviar(b"HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n")
+    conexao.esperar_fim()
+
+
+@pytest.mark.parametrize("gigante", [sem_fim, sem_fim_em_blocos, declara_tamanho_e_nao_envia])
+def test_resposta_gigante_e_abandonada(servidor_http, gigante):
+    inicio = time.monotonic()
+    erro = falhar(servidor_http(gigante).url, prazo=20)
+    assert time.monotonic() - inicio < 5
+    assert not erro.passageiro and "limite de 1048576 bytes" in str(erro)
+
+
+def test_cabecalho_sem_fim_e_abandonado(servidor_http):
+    def atender(conexao):
+        conexao.ler_pedido()
+        conexao.enviar(b"HTTP/1.1 200 OK\r\nX-Gigante: ")
+        while not conexao.esperar_fim(0):
+            conexao.enviar(b"a" * 65536)
+
+    inicio = time.monotonic()
+    assert not falhar(servidor_http(atender).url, prazo=20).passageiro
+    assert time.monotonic() - inicio < 5
+
+
+def test_resposta_do_tamanho_exato_do_limite_e_aceita(servidor_http):
+    servidor = servidor_http(lambda c: (c.ler_pedido(), c.responder(b'"abcd"')))
+    assert enviar(servidor.url, maximo=6) == "abcd"
+    assert "limite de 5 bytes" in str(falhar(servidor.url, maximo=5))
+
+
+@pytest.mark.parametrize("compressao", ["gzip", "GZIP", "br", "identity, gzip"])
+def test_resposta_compactada_e_recusada_sem_ler_o_corpo(servidor_http, compressao):
+    bomba = gzip.compress(b" " * 10_000_000)
+    servidor = servidor_http(
+        lambda c: (c.ler_pedido(), c.responder(bomba, cabecalhos={"Content-Encoding": compressao}))
+    )
+    erro = falhar(servidor.url)
+    assert not erro.passageiro and "compactada" in str(erro)
 
 
 @pytest.fixture

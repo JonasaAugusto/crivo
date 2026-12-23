@@ -55,6 +55,7 @@ class Cortado(ErroRede):
 @dataclass(frozen=True)
 class Limites:
     prazo: float  # segundos, do DNS ao último byte
+    resposta: int = 1024 * 1024  # bytes do corpo
 
 
 @dataclass(frozen=True)
@@ -173,7 +174,7 @@ def enviar_json(
     conteudo = json.dumps(corpo, allow_nan=False).encode()
     destino = politica.conferir(str(destino), com_chave=chave is not None)
     try:
-        return _ler_json(_trocar(destino, conteudo, chave, controle), destino)
+        return _ler_json(_trocar(destino, conteudo, chave, limites.resposta, controle), destino)
     except ErroRede as erro:
         falha = erro
     except httpcore.ReadError:
@@ -210,7 +211,11 @@ def _limpar(erro: ErroRede) -> ErroRede:
 
 
 def _trocar(
-    destino: Destino, conteudo: bytes, chave: SecretStr | None, controle: "_Controle"
+    destino: Destino,
+    conteudo: bytes,
+    chave: SecretStr | None,
+    maximo: int,
+    controle: "_Controle",
 ) -> bytes:
     cabecalhos = {
         "Host": destino.servidor,
@@ -232,11 +237,20 @@ def _trocar(
         ) as conexoes,
         conexoes.stream("POST", url, headers=cabecalhos, content=conteudo) as resposta,
     ):
-        _conferir_resposta(resposta, destino)
-        return b"".join(resposta.iter_stream())
+        _conferir_resposta(resposta, destino, maximo)
+        dados = bytearray()
+        for parte in resposta.iter_stream():
+            dados += parte
+            if len(dados) > maximo:
+                raise _grande_demais(destino, maximo)
+        return bytes(dados)
 
 
-def _conferir_resposta(resposta: httpcore.Response, destino: Destino) -> None:
+def _grande_demais(destino: Destino, maximo: int) -> ErroRede:
+    return ErroRede(f"a resposta de {destino.servidor} passa do limite de {maximo} bytes.")
+
+
+def _conferir_resposta(resposta: httpcore.Response, destino: Destino, maximo: int) -> None:
     """Recusa pelo cabeçalho, sem ler o corpo."""
     codigo = resposta.status
     if not 200 <= codigo < 300:
@@ -245,6 +259,12 @@ def _conferir_resposta(resposta: httpcore.Response, destino: Destino) -> None:
             f"{destino.servidor} respondeu com o código {codigo}.{dica}",
             passageiro=codigo in (408, 429) or codigo >= 500,
         )
+    cabecalhos = {nome.lower(): valor for nome, valor in resposta.headers}
+    # Pouco texto compactado pode virar gigabytes; por isso, nada é descompactado.
+    if cabecalhos.get(b"content-encoding", b"identity").lower() != b"identity":
+        raise ErroRede(f"{destino.servidor} enviou resposta compactada, que não foi pedida.")
+    if int(cabecalhos.get(b"content-length", 0)) > maximo:  # o h11 já garante só dígitos
+        raise _grande_demais(destino, maximo)
 
 
 def _ler_json(dados: bytes, destino: Destino) -> Any:
