@@ -10,7 +10,9 @@ import pytest
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session
 
+from crivo import execucao as modulo
 from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.avaliadores import avaliar
 from crivo.banco.conexao import criar_motor
 from crivo.banco.modelos import CenarioVersao, Chamada, Conversa, Execucao, ExecucaoLado
 from crivo.cenarios import Cenario, carregar_conjunto
@@ -548,3 +550,107 @@ def test_teto_vale_com_cliente_pago_e_8_threads(motor_proprio, lanchonete, clien
     assert len(chamadas) == len(servidor.pedidos)
     assert set(map(tuple, chamadas)) == {(None, D("3.5"), None), (D(2), D(2), 1_000_000)}
     assert (gasto, reservado) == (sum(c.debitado for c in chamadas), 0)
+
+
+def cpf(base: str) -> str:
+    """CPF inventado, com os dígitos verificadores certos."""
+    digitos = [int(d) for d in base]
+    for _ in range(2):
+        pesos = range(len(digitos) + 1, 1, -1)
+        soma = sum(d * peso for d, peso in zip(digitos, pesos, strict=True))
+        digitos.append(soma * 10 % 11 % 10)
+    return "{}{}{}.{}{}{}.{}{}{}-{}{}".format(*digitos)
+
+
+# Um dado por lugar, para saber de onde veio o que vazar.
+LUGARES = ("fala", "fala_descartada", "texto", "nome", "argumento", "estado", "numero")
+LUGARES += ("erro", "modelo", "motivo")
+CPFS = {lugar: cpf(f"{i}23456{i}89") for i, lugar in enumerate(LUGARES, start=1)}
+EMAIL, TELEFONE = "pessoa.inventada@exemplo.com", "(11) 98765-4321"
+
+
+def so_digitos(texto: str) -> str:
+    return "".join(c for c in texto if c not in " .-()/")
+
+
+def vazados(gravado: str) -> set[str]:
+    """Dados plantados que aparecem como foram escritos ou sem a pontuação."""
+    dados = CPFS | {"email": EMAIL, "telefone": TELEFONE}
+    colado = so_digitos(gravado)
+    return {lugar for lugar, dado in dados.items() if dado in gravado or so_digitos(dado) in colado}
+
+
+# Os critérios têm só um pedaço do dado: inteiro no cenário, ele seria do autor e não um vazamento.
+INICIO_DO_CPF = CPFS["texto"][:7]
+CRITERIOS_DE_DADO = [
+    {"id": "disse", "tipo": "texto", "contem": INICIO_DO_CPF},
+    {"id": "nao-disse", "tipo": "texto", "nao_contem": "inventada@"},
+    {"id": "guardou", "tipo": "estado_final", "caminho": "cpf", "igual": "outro"},
+    {
+        "id": "buscou",
+        "tipo": "ferramenta",
+        "nome": f"buscar {CPFS['nome'][:7]}",
+        "chamada": False,
+    },
+]
+
+
+def resposta_com_dados(pedido=None) -> dict:
+    chamada = {"nome": f"buscar {CPFS['nome']}", "argumentos": {"doc": [CPFS["argumento"]]}}
+    return {
+        "texto": f"ok, CPF {CPFS['texto']}, contato {EMAIL} ou {TELEFONE}",
+        "chamadas": [chamada],
+        "estado": {"cpf": CPFS["estado"], "lista": [{"n": int(so_digitos(CPFS["numero"]))}]},
+    }
+
+
+def fala_com_dados(pedido) -> dict:
+    if len(pedido.json["messages"]) == 2:
+        fala = f"Seu pedido foi feito, CPF {CPFS['fala']}"
+        return chat({"mensagem": fala, "estado": "continua"})
+    # A fala do agente chega já mascarada ao provedor do cliente.
+    assert vazados(pedido.corpo.decode()) == {"fala"}
+    return chat({"mensagem": "valeu", "estado": "satisfeito"})
+
+
+def test_dado_pessoal_nao_e_gravado_e_os_criterios_leem_o_original(
+    motor_proprio, cliente_llm, monkeypatch
+):
+    julgados = []
+
+    def espiar(cenario, resultado):
+        julgados.append((resultado, avaliar(cenario, resultado)))
+        return julgados[-1][1]
+
+    monkeypatch.setattr(modulo, "avaliar", espiar)
+    config = ConfigExecucao(
+        {"A": http(cliente_llm(resposta_com_dados).url)},
+        precos=PRECOS,
+        simulador=simular(cliente_llm(fala_com_dados)),
+    )
+    execucao_id = criar(motor_proprio, [curto("c", criterios=CRITERIOS_DE_DADO)], config)
+    mostradas = []
+    assert continuar(motor_proprio, execucao_id, ao_concluir=mostradas.append).estado == "concluida"
+
+    ((original, vereditos),) = julgados
+    assert {"fala", "texto", "email", "numero"} <= vazados(repr(original))
+    resultados = {v.criterio_id: v.resultado for v in vereditos}
+    assert resultados == {
+        "disse": "passou",
+        "nao-disse": "falhou",
+        "guardou": "falhou",
+        "buscou": "passou",
+    }
+    assert vazados(repr(vereditos)) >= {"email", "estado"}
+
+    gravado = tudo_que_esta_gravado(motor_proprio)
+    assert vazados(gravado) == vazados(repr(mostradas)) == set()
+    ((_, _, _, final, _, turnos, gravados),) = gravadas(motor_proprio, execucao_id)
+    assert {id_: resultado for id_, resultado, _ in gravados} == resultados
+    assert final == {"cpf": "[CPF]", "lista": [{"n": "[CPF]"}]}
+    assert turnos[0][1] == "Seu pedido foi feito, CPF [CPF]"
+    assert turnos[1][1] == "ok, CPF [CPF], contato [E-MAIL] ou [TELEFONE]"
+    assert turnos[1][2] == [{"nome": "buscar [CPF]", "argumentos": {"doc": ["[CPF]"]}}]
+    with Session(motor_proprio) as sessao:
+        sinais = sessao.scalar(select(Conversa.simulador_invalido))
+    assert "[CPF]" in "".join(sinal["trecho"] for sinal in sinais)

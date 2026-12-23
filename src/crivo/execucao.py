@@ -53,6 +53,7 @@ from crivo.config_remota import (
 )
 from crivo.contratos import AgenteTestado, PararConversa, ResultadoConversa, Veredito
 from crivo.conversa import conversar
+from crivo.dados_pessoais import proteger
 from crivo.isolamento import AgenteIsolado
 from crivo.medidor import MedidorBanco, TetoAtingido
 from crivo.participantes import (
@@ -570,7 +571,8 @@ class _Corrida:
         resultado = self._conversar(tarefa, cenario, agente)
         if resultado.encerramento == "erro_agente" and self._cortar.is_set():
             return False  # o corte pode ter causado o erro
-        vereditos = avaliar(cenario, resultado)
+        # Os critérios julgam o texto original; daqui em diante, só existe o mascarado.
+        resultado, vereditos = proteger(cenario, resultado, avaliar(cenario, resultado))
         with Session(self._motor) as sessao, sessao.begin():
             concluir_tarefa(sessao, tarefa, resultado, vereditos)
         self._avisos.put(
