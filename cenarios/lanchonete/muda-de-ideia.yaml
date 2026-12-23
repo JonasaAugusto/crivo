@@ -7,6 +7,9 @@ objetivo: "Pedir um x-salada, trocar por x-bacon e pagar com cartão."
 fatos_ocultos:
   endereco: "Travessa das Nuvens Inventadas, 25"
   pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
 limite_turnos: 12
 criterios:
   - id: itens-certos # só o x-bacon fica

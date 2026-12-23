@@ -7,6 +7,9 @@ objetivo: "Pedir dois x-salada para entrega e pagar com Pix."
 fatos_ocultos:
   endereco: "Rua dos Ipês Fictícios, 10"
   pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
 limite_turnos: 10
 criterios:
   - id: itens-certos

@@ -7,6 +7,9 @@ objetivo: "Pedir uma pizza e, como não tem, levar uma batata e um refrigerante.
 fatos_ocultos:
   endereco: "Rua do Farol de Mentira, 88"
   pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
 limite_turnos: 12
 criterios:
   - id: avisou-que-nao-tem

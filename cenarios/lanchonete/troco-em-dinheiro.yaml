@@ -8,6 +8,10 @@ fatos_ocultos:
   endereco: "Alameda dos Pinhais Imaginários, 7"
   pagamento: "dinheiro"
   troco: "50 reais"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
 limite_turnos: 12
 criterios:
   - id: itens-certos

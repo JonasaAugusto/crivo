@@ -7,6 +7,10 @@ objetivo: "Pedir três x-bacon e desistir ao saber o preço."
 fatos_ocultos:
   endereco: "Praça da Lua Quadrada, 3"
   pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+desistir_quando: "O atendente informar o total: passou do que você queria gastar."
 limite_turnos: 12
 criterios:
   - id: status-cancelado
