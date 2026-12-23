@@ -1,0 +1,373 @@
+"""Prova que o README funciona em um clone limpo, com banco, porta e volume próprios.
+
+Uso: uv run --no-sync python ferramentas/clone_limpo.py [--manter]
+"""
+
+import argparse
+import locale
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parents[1]
+CONTEINER_EM_USO = "crivo-postgres-1"
+PREFIXO = "crivo-limpo-"
+TENTATIVAS_DE_PORTA = 3
+LIMITE_SEGUNDOS = 600
+
+# Sem isso, os comandos do clone usariam o banco, o ambiente virtual ou o git de quem chamou.
+PREFIXOS_REMOVIDOS = ("CRIVO_", "COMPOSE_")
+VARIAVEIS_REMOVIDAS = {
+    "VIRTUAL_ENV",
+    "UV_PROJECT_ENVIRONMENT",
+    "UV_PROJECT",
+    "UV_NO_SYNC",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+}
+PORTA_OCUPADA = re.compile(
+    r"port is already allocated|address already in use|ports are not available"
+    r"|failed to bind host port",
+    re.IGNORECASE,
+)
+
+
+class FalhaEtapa(Exception):
+    def __init__(self, mensagem: str, saida: str = "") -> None:
+        super().__init__(mensagem)
+        self.saida = saida
+
+
+@dataclass(frozen=True)
+class Resultado:
+    codigo: int
+    saida: str
+
+
+Executor = Callable[[Sequence[str], Path, Mapping[str, str]], Resultado]
+
+
+@dataclass(frozen=True)
+class Contexto:
+    raiz: Path
+    pasta: Path
+    projeto: str
+    ambiente: Mapping[str, str]
+    executor: Executor
+
+    @property
+    def clone(self) -> Path:
+        return self.pasta / "clone"
+
+    def tentar(self, *comando: str, em: Path | None = None) -> Resultado:
+        return self.executor(comando, em or self.clone, self.ambiente)
+
+    def rodar(self, *comando: str, em: Path | None = None) -> str:
+        resultado = self.tentar(*comando, em=em)
+        if resultado.codigo != 0:
+            raise FalhaEtapa(
+                f"`{' '.join(comando)}` terminou com código {resultado.codigo}.", resultado.saida
+            )
+        return resultado.saida
+
+
+def _decodificar(dados: bytes) -> str:
+    try:
+        return dados.decode("utf-8")
+    except UnicodeDecodeError:
+        return dados.decode(locale.getencoding(), errors="replace")
+
+
+def executar(comando: Sequence[str], pasta: Path, ambiente: Mapping[str, str]) -> Resultado:
+    # A saída vai para arquivo: com pipe, um processo neto poderia prender a espera.
+    with tempfile.TemporaryFile() as saida:
+        try:
+            codigo = subprocess.run(  # noqa: S603
+                list(comando),
+                cwd=pasta,
+                env=dict(ambiente),
+                stdin=subprocess.DEVNULL,
+                stdout=saida,
+                stderr=subprocess.STDOUT,
+                timeout=LIMITE_SEGUNDOS,
+            ).returncode
+        except FileNotFoundError:
+            raise FalhaEtapa(f"Não encontrei o comando `{comando[0]}`.") from None
+        except subprocess.TimeoutExpired:
+            saida.seek(0)
+            raise FalhaEtapa(
+                f"`{' '.join(comando)}` passou de {LIMITE_SEGUNDOS} s.", _decodificar(saida.read())
+            ) from None
+        saida.seek(0)
+        return Resultado(codigo, _decodificar(saida.read()))
+
+
+def ocultar_url(texto: str) -> str:
+    return re.sub(r"postgres(?:ql)?(?:\+\w+)?://[^\s'\"]+", "[URL do banco oculta]", texto)
+
+
+def novo_projeto() -> str:
+    return PREFIXO + secrets.token_hex(6)
+
+
+def comando_compose(projeto: str, *argumentos: str) -> tuple[str, ...]:
+    """Monta o comando só para projetos deste script: `down -v` em outro apagaria dados."""
+    if not re.fullmatch(re.escape(PREFIXO) + r"[0-9a-f]{12}", projeto):
+        raise ValueError(f"Nome de projeto recusado: {projeto!r}.")
+    return ("docker", "compose", "-p", projeto, *argumentos)
+
+
+def ambiente_limpo(origem: Mapping[str, str]) -> dict[str, str]:
+    ambiente = {
+        nome: valor
+        for nome, valor in origem.items()
+        if nome.upper() not in VARIAVEIS_REMOVIDAS
+        and not nome.upper().startswith(PREFIXOS_REMOVIDOS)
+    }
+    virtual = origem.get("VIRTUAL_ENV")
+    if virtual:
+        # Fora do PATH, o `crivo` deste repositório não pode responder no lugar do clone.
+        executaveis = {os.path.normcase(os.path.join(virtual, nome)) for nome in ("Scripts", "bin")}
+        for nome in ambiente:
+            if nome.upper() == "PATH":
+                ambiente[nome] = os.pathsep.join(
+                    parte
+                    for parte in ambiente[nome].split(os.pathsep)
+                    if os.path.normcase(parte.rstrip("\\/")) not in executaveis
+                )
+    return ambiente
+
+
+def porta_livre() -> int:
+    with socket.socket() as tomada:
+        tomada.bind(("127.0.0.1", 0))
+        return tomada.getsockname()[1]
+
+
+def montar_env(exemplo: str, porta: int) -> str:
+    texto, portas = re.subn(r"(?m)^CRIVO_PORTA=.*$", f"CRIVO_PORTA={porta}", exemplo)
+    texto, urls = re.subn(
+        r"(?m)^(CRIVO_BANCO_URL=\S+@127\.0\.0\.1:)\d+(?=/)", rf"\g<1>{porta}", texto
+    )
+    if (portas, urls) != (1, 1):
+        raise FalhaEtapa(".env.example precisa ter uma CRIVO_PORTA e uma CRIVO_BANCO_URL locais.")
+    return texto
+
+
+def identificar_conteiner(contexto: Contexto) -> str | None:
+    """Id e início do contêiner em uso, ou None se ele não existir."""
+    resultado = contexto.tentar(
+        "docker",
+        "container",
+        "inspect",
+        "--format",
+        "{{.Id}} {{.State.StartedAt}}",
+        CONTEINER_EM_USO,
+        em=contexto.raiz,
+    )
+    if resultado.codigo == 0:
+        return resultado.saida.strip()
+    if "no such container" in resultado.saida.lower():
+        return None
+    raise FalhaEtapa("O Docker não respondeu. Confira se ele está ligado.", resultado.saida)
+
+
+def clonar(contexto: Contexto) -> None:
+    commit = contexto.rodar("git", "rev-parse", "HEAD", em=contexto.raiz).strip()
+    if contexto.rodar("git", "status", "--porcelain", em=contexto.raiz).strip():
+        print("Aviso: há alterações fora do commit. O clone não as inclui.")
+    # Sem hardlinks: a limpeza muda permissões e não pode alcançar os objetos do original.
+    contexto.rodar(
+        "git",
+        "clone",
+        "--quiet",
+        "--no-hardlinks",
+        "--no-checkout",
+        str(contexto.raiz),
+        str(contexto.clone),
+        em=contexto.pasta,
+    )
+    contexto.rodar("git", "checkout", "--quiet", "--detach", commit)
+    print(f"Commit: {commit[:12]}")
+
+
+def subir_banco(contexto: Contexto) -> None:
+    exemplo = (contexto.clone / ".env.example").read_text(encoding="utf-8")
+    comando = comando_compose(contexto.projeto, "up", "-d", "--wait")
+    for tentativa in range(1, TENTATIVAS_DE_PORTA + 1):
+        porta = porta_livre()
+        (contexto.clone / ".env").write_text(montar_env(exemplo, porta), encoding="utf-8")
+        resultado = contexto.tentar(*comando)
+        if resultado.codigo == 0:
+            print(f"Porta: {porta}")
+            return
+        if not PORTA_OCUPADA.search(resultado.saida):
+            raise FalhaEtapa("O PostgreSQL do clone não subiu.", resultado.saida)
+        print(f"A porta {porta} foi ocupada (tentativa {tentativa} de {TENTATIVAS_DE_PORTA}).")
+    raise FalhaEtapa("Nenhuma das portas escolhidas ficou livre.", resultado.saida)
+
+
+def instalar(contexto: Contexto) -> None:
+    contexto.rodar("uv", "sync", "--locked")
+
+
+def migrar(contexto: Contexto) -> None:
+    contexto.rodar("uv", "run", "crivo", "banco", "migrar")
+
+
+def rodar_cenarios(contexto: Contexto) -> None:
+    saida = contexto.rodar("uv", "run", "crivo", "rodar")
+    if not re.search(r"\bConversas: 5\b", saida):
+        raise FalhaEtapa("A saída de `crivo rodar` não tem `Conversas: 5`.", saida)
+
+
+ETAPAS: tuple[tuple[str, Callable[[Contexto], None]], ...] = (
+    ("Clonar o commit atual", clonar),
+    ("Subir o PostgreSQL", subir_banco),
+    ("Instalar as dependências", instalar),
+    ("Migrar o banco", migrar),
+    ("Rodar os cenários", rodar_cenarios),
+)
+
+
+def derrubar_banco(contexto: Contexto) -> None:
+    contexto.rodar(*comando_compose(contexto.projeto, "down", "-v"))
+    filtro = f"label=com.docker.compose.project={contexto.projeto}"
+    for tipo, listar in (
+        ("contêiner", ("docker", "ps", "-aq")),
+        ("volume", ("docker", "volume", "ls", "-q")),
+        ("rede", ("docker", "network", "ls", "-q")),
+    ):
+        if contexto.rodar(*listar, "--filter", filtro).strip():
+            raise FalhaEtapa(f"Sobrou {tipo} do projeto {contexto.projeto}.")
+
+
+def _liberar_e_repetir(funcao: Callable, caminho: str, _erro: BaseException) -> None:
+    # No Windows, os objetos do git são somente leitura e não podem ser apagados.
+    os.chmod(caminho, stat.S_IWRITE)
+    funcao(caminho)
+
+
+def remover_pasta(pasta: Path) -> None:
+    for tentativa in range(5):
+        try:
+            shutil.rmtree(pasta, onexc=_liberar_e_repetir)
+            return
+        except FileNotFoundError:
+            if not pasta.exists():
+                return
+        except OSError as erro:
+            # Antivírus e processos que acabaram de sair podem segurar um arquivo por instantes.
+            if tentativa == 4:
+                raise FalhaEtapa(f"Não consegui remover {pasta}: {erro.strerror}.") from None
+        time.sleep(0.5)
+    raise FalhaEtapa(f"Não consegui remover {pasta}.")
+
+
+def _medir(nome: str, acao: Callable[[], None]) -> bool:
+    """Roda uma etapa, mostra o tempo e devolve se ela passou."""
+    inicio = time.monotonic()
+    try:
+        acao()
+    except FalhaEtapa as erro:
+        print(f"FALHOU {nome} ({time.monotonic() - inicio:.1f} s): {ocultar_url(str(erro))}")
+        if erro.saida.strip():
+            print(ocultar_url(erro.saida.strip()))
+        return False
+    print(f"OK {nome} ({time.monotonic() - inicio:.1f} s)")
+    return True
+
+
+def limpar(contexto: Contexto) -> bool:
+    # Sem compose.yaml, a falha veio antes da subida e não há o que derrubar.
+    if (contexto.clone / "compose.yaml").exists() and not _medir(
+        "Remover o banco temporário", lambda: derrubar_banco(contexto)
+    ):
+        print("A pasta foi mantida para permitir a limpeza manual.")
+        mostrar_limpeza(contexto)
+        return False
+    return _medir("Remover a pasta temporária", lambda: remover_pasta(contexto.pasta))
+
+
+def mostrar_limpeza(contexto: Contexto) -> None:
+    print(f"Pasta: {contexto.pasta}")
+    print(f"Para limpar: {' '.join(comando_compose(contexto.projeto, 'down', '-v'))}")
+    print("Depois, apague a pasta acima.")
+
+
+def verificar(
+    *,
+    manter: bool = False,
+    raiz: Path = RAIZ,
+    executor: Executor = executar,
+    etapas: Sequence[tuple[str, Callable[[Contexto], None]]] = ETAPAS,
+) -> int:
+    """Roda as etapas, limpa o que criou e devolve o código de saída."""
+    inicio = time.monotonic()
+    pasta = Path(tempfile.mkdtemp(prefix=PREFIXO)).resolve()
+    contexto = Contexto(raiz, pasta, novo_projeto(), ambiente_limpo(os.environ), executor)
+    print(f"Projeto: {contexto.projeto}")
+    antes: str | None = None
+
+    def anotar() -> None:
+        nonlocal antes
+        antes = identificar_conteiner(contexto)
+
+    def conferir() -> None:
+        if antes is not None and identificar_conteiner(contexto) != antes:
+            raise FalhaEtapa(f"{CONTEINER_EM_USO} mudou ou reiniciou durante a verificação.")
+
+    passou = False
+    interrompido = False
+    try:
+        passou = _medir("Anotar o banco em uso", anotar) and all(
+            _medir(nome, lambda etapa=etapa: etapa(contexto)) for nome, etapa in etapas
+        )
+    except KeyboardInterrupt:
+        interrompido = True
+        print("Interrompido.")
+    finally:
+        if manter:
+            mostrar_limpeza(contexto)
+        else:
+            passou = limpar(contexto) and passou
+    # Depois da limpeza, que é a etapa capaz de atingir o banco errado.
+    if antes is not None:
+        passou = _medir("Conferir o banco em uso", conferir) and passou
+    print(f"{'PASSOU' if passou else 'FALHOU'} em {time.monotonic() - inicio:.1f} s")
+    if interrompido:
+        return 130
+    return 0 if passou else 1
+
+
+def principal() -> int:
+    analisador = argparse.ArgumentParser(
+        description="Clona o commit atual, sobe um PostgreSQL próprio, migra e roda os cenários."
+    )
+    analisador.add_argument(
+        "--manter", action="store_true", help="não remove a pasta nem o banco temporários"
+    )
+    opcoes = analisador.parse_args()
+    for saida in (sys.stdout, sys.stderr):
+        saida.reconfigure(errors="replace", line_buffering=True)
+    # Um encerramento pedido pelo sistema também precisa passar pela limpeza.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    return verificar(manter=opcoes.manter)
+
+
+if __name__ == "__main__":
+    sys.exit(principal())
