@@ -103,6 +103,36 @@ Para continuar:
 
 `retomar` também serve quando o processo é morto à força ou a máquina reinicia. As conversas concluídas ficam como estão. A que estava no meio recomeça do zero, e o que ela já gastou continua contando. A retomada usa os cenários gravados no banco, e não os arquivos, mas chama o código atual do agente: rode na mesma pasta e evite mudar o agente no meio.
 
+## Rodar duas versões
+
+```bash
+uv run crivo rodar --agente meu_bot_v1:responder --agente-b meu_bot_v2:responder --repeticoes 4
+```
+
+As duas versões recebem os mesmos cenários e a mesma semente, com as conversas intercaladas: se a execução parar, sobram pares completos, e não um lado inteiro faltando. O resumo mostra os critérios, o custo e a latência de cada versão. Ele ainda não diz qual é melhor.
+
+## Limitar o gasto
+
+O teto exige um arquivo de preços e o máximo de tokens de uma chamada. [`precos.exemplo.yaml`](precos.exemplo.yaml) traz modelos fictícios; copie e preencha com os seus, porque o Crivo não busca preços.
+
+```bash
+uv run crivo rodar --precos precos.exemplo.yaml --modelo modelo-ficticio-pequeno --max-entrada 4000 --max-saida 500 --teto 0,01
+```
+
+Antes de cada chamada, o Crivo reserva o pior caso dela. Se ele não couber no teto, a execução pausa:
+
+```text
+Estado: pausada por teto
+Motivo: O gasto somado ao pior caso da próxima chamada (0.00060000) passa do teto.
+Resultado parcial: 0 de 5 conversas
+Gasto contabilizado: USD 0,0096 (custo não informado em 16 de 36 chamadas); teto: USD 0,0100
+...
+Para continuar, troque VALOR por um teto maior:
+  crivo retomar 8484830f-4e25-4a2e-bbf6-6e9b9862aa10 --teto VALOR
+```
+
+A lanchonete não informa quantos tokens usou, e por isso cada chamada conta pelo pior caso. Um modelo sem preço no arquivo é recusado antes de começar.
+
 ## Testar o seu agente
 
 Crie `meu_agente.py` na pasta em que você chama o comando:
