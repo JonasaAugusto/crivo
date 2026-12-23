@@ -12,8 +12,11 @@ import threading
 import time
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Annotated, Any
 
+import typer
+
+from crivo.cli_ptbr import Comando, executar_app
 from crivo.contratos import ContextoAgente, RespostaAgente
 from crivo.demo.lanchonete import responder
 
@@ -182,3 +185,37 @@ def _erro(mensagem: str) -> bytes:
 def criar_servidor(porta: int = 8010) -> ThreadingHTTPServer:
     """Pronto para `serve_forever`. A porta 0 escolhe uma livre, em `server_port`."""
     return _Servidor(porta)
+
+
+app = typer.Typer(add_completion=False, pretty_exceptions_enable=False, rich_markup_mode=None)
+
+
+@app.command(cls=Comando)
+def servir(
+    porta: Annotated[
+        int, typer.Option(min=0, max=65535, help="Porta em 127.0.0.1. 0 escolhe uma livre.")
+    ] = 8010,
+) -> None:
+    """Serve a lanchonete fictícia na própria máquina, até o Ctrl+C."""
+    try:
+        servidor = criar_servidor(porta)
+    except OSError:
+        typer.echo(f"Não foi possível usar a porta {porta}. Escolha outra em --porta.", err=True)
+        raise typer.Exit(1) from None
+    base = f"http://{ENDERECO}:{servidor.server_port}"
+    try:
+        typer.echo(f"HTTP do Crivo: {base}/responder")
+        typer.echo(f"API compatível com OpenAI: {base}/v1")
+        typer.echo("Ctrl+C encerra.")
+        sys.stdout.flush()
+        servidor.serve_forever()
+    except KeyboardInterrupt:
+        typer.echo("Servidor encerrado.")
+    finally:
+        servidor.server_close()
+
+
+if __name__ == "__main__":
+    for _saida in (sys.stdout, sys.stderr):
+        _saida.reconfigure(encoding="utf-8", errors="replace")
+    sys.exit(executar_app(app))

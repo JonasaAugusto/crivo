@@ -1,6 +1,10 @@
 import http.client
 import json
+import signal
+import subprocess
+import sys
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -209,3 +213,58 @@ def test_os_tres_caminhos_dao_o_mesmo_resultado(porta, cenario, base):
         agente = criar_agente_remoto(config, politica=Politica(), tempo_turno=10)
         agente.iniciar()
         assert rodar(agente) == esperado, arquivo
+
+
+COMANDO = [sys.executable, "-m", "crivo.demo.servidor"]
+
+
+def test_ctrl_c_encerra_com_codigo_zero(tmp_path):
+    opcoes = {}
+    if sys.platform == "win32":
+        import ctypes
+
+        # Como em tests/banco/conftest.py: o sinal vai a um console próprio, e não ao do pytest.
+        ctypes.WinDLL("kernel32").SetConsoleCtrlHandler(None, False)
+        opcoes["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+        opcoes["startupinfo"] = subprocess.STARTUPINFO(
+            dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE
+        )
+    saida, erro = tmp_path / "saida.txt", tmp_path / "erro.txt"
+    with saida.open("wb") as arquivo_saida, erro.open("wb") as arquivo_erro:
+        processo = subprocess.Popen(  # noqa: S603
+            [*COMANDO, "--porta", "0"], stdout=arquivo_saida, stderr=arquivo_erro, **opcoes
+        )
+    try:
+        limite = time.monotonic() + 20
+        while "Ctrl+C" not in saida.read_text(encoding="utf-8"):
+            assert processo.poll() is None and time.monotonic() < limite, erro.read_text()
+            time.sleep(0.05)
+        linhas = saida.read_text(encoding="utf-8").splitlines()
+        porta = int(linhas[0].rpartition(":")[2].removesuffix("/responder"))
+        assert linhas[0] == f"HTTP do Crivo: http://127.0.0.1:{porta}/responder"
+        assert linhas[1] == f"API compatível com OpenAI: http://127.0.0.1:{porta}/v1"
+        assert pedir(porta, "/responder", turno("c", 1, "Oi"))[0] == 200
+        if sys.platform == "win32":
+            ajudante = RAIZ / "tests" / "banco" / "enviar_ctrl_c.py"
+            comando = [sys.executable, str(ajudante), str(processo.pid)]
+            subprocess.run(comando, check=True, timeout=10)  # noqa: S603
+        else:
+            processo.send_signal(signal.SIGINT)
+        assert processo.wait(10) == 0
+    finally:
+        if processo.poll() is None:
+            processo.kill()
+            processo.wait(10)
+    assert "Servidor encerrado." in saida.read_text(encoding="utf-8")
+    assert erro.read_text(encoding="utf-8") == ""
+
+
+def test_porta_ocupada_ou_invalida_tem_aviso(porta):
+    casos = {str(porta): f"Não foi possível usar a porta {porta}.", "70000": "--porta"}
+    for valor, aviso in casos.items():
+        fim = subprocess.run(  # noqa: S603
+            [*COMANDO, "--porta", valor], capture_output=True, encoding="utf-8", timeout=30
+        )
+        assert fim.returncode != 0
+        assert aviso in fim.stderr
+        assert "Traceback" not in fim.stderr
