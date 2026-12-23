@@ -1,7 +1,9 @@
 import pytest
 from alembic import command
 from alembic.migration import MigrationContext
-from sqlalchemy import CheckConstraint, Engine, inspect, text
+from alembic.script import ScriptDirectory
+from alembic.util import CommandError
+from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -15,6 +17,7 @@ from crivo.banco.conexao import (
 from crivo.banco.modelos import Base, CenarioVersao
 from crivo.config import Config, ErroConfiguracao
 
+CABECA = ScriptDirectory.from_config(config_alembic()).get_current_head()
 SENHA = "s3nha%40secreta"
 
 
@@ -26,14 +29,14 @@ def _revisao(motor: Engine) -> str | None:
 def test_banco_vazio_chega_a_ultima_versao_e_repetir_nao_muda_nada(motor_vazio):
     assert _revisao(motor_vazio) is None
     migrar(motor_vazio)
-    assert _revisao(motor_vazio) == "0001"
+    assert _revisao(motor_vazio) == CABECA
     assert set(inspect(motor_vazio).get_table_names()) == {*Base.metadata.tables, "alembic_version"}
 
     with Session(motor_vazio) as sessao:
         sessao.add(CenarioVersao(cenario_id="a", numero=1, hash="h", conteudo={}))
         sessao.commit()
     migrar(motor_vazio)
-    assert _revisao(motor_vazio) == "0001"
+    assert _revisao(motor_vazio) == CABECA
     with Session(motor_vazio) as sessao:
         assert sessao.query(CenarioVersao).count() == 1
 
@@ -43,23 +46,166 @@ def test_modelos_e_migracao_sao_equivalentes(motor):
         command.check(config_alembic(conexao))
 
 
-def test_restricoes_check_sao_as_dos_modelos(motor):
-    # O `check` do Alembic não compara restrições CHECK.
-    inspetor = inspect(motor)
-    for nome, tabela in Base.metadata.tables.items():
-        no_banco = {c["name"]: c["sqltext"] for c in inspetor.get_check_constraints(nome)}
-        nos_modelos = {
-            str(c.name): str(c.sqltext)
-            for c in tabela.constraints
-            if isinstance(c, CheckConstraint)
-        }
-        assert no_banco.keys() == nos_modelos.keys()
-        for restricao, regra in nos_modelos.items():
-            assert _textos(no_banco[restricao]) == _textos(regra)
+def _estrutura(motor: Engine) -> tuple[list, list]:
+    """Restrições e índices como o PostgreSQL os guarda, inclusive regras CHECK e filtros."""
+    with motor.connect() as conexao:
+        restricoes = conexao.execute(
+            text("""
+                SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid)
+                FROM pg_constraint
+                WHERE connamespace = 'public'::regnamespace
+                  AND conrelid::regclass::text <> 'alembic_version'
+                ORDER BY 1, 2
+            """)
+        ).all()
+        indices = conexao.execute(
+            text("""
+                SELECT indexname, indexdef FROM pg_indexes
+                WHERE schemaname = 'public' AND tablename <> 'alembic_version'
+                ORDER BY 1
+            """)
+        ).all()
+    return restricoes, indices
 
 
-def _textos(regra: str) -> set[str]:
-    return set(regra.split("'")[1::2])
+def test_restricoes_e_indices_sao_os_dos_modelos(motor, motor_vazio):
+    # O `check` do Alembic não compara restrições CHECK nem o filtro dos índices.
+    Base.metadata.create_all(motor_vazio)
+    assert _estrutura(motor) == _estrutura(motor_vazio)
+
+
+FASE_1 = """
+    INSERT INTO cenario_versao (cenario_id, numero, hash, conteudo)
+    VALUES ('a', 1, 'ha', '{"n": 1}'), ('b', 1, 'hb', '{"n": 2}');
+
+    INSERT INTO execucao
+        (id, agente, rotulo, modo, semente, estado, criada_em, terminada_em)
+    VALUES
+        ('00000000-0000-0000-0000-000000000001', 'm:um', 'r', 'simulado', 1, 'concluida',
+         '2026-01-01Z', '2026-01-02Z'),
+        ('00000000-0000-0000-0000-000000000002', 'm:dois', NULL, 'simulado', 2, 'falhou',
+         '2026-01-01Z', '2026-01-02Z'),
+        ('00000000-0000-0000-0000-000000000003', 'm:tres', NULL, 'simulado', 3, 'rodando',
+         '2026-01-01Z', NULL);
+
+    INSERT INTO conversa
+        (id, execucao_id, cenario_versao_id, ordem, semente, encerramento, estado_final, erro)
+    SELECT gen_random_uuid(), e.id, v.id, v.id - 1, 9000000000 + v.id, 'satisfeito',
+           '{"pedido": "ação"}', NULL
+    FROM execucao e JOIN cenario_versao v ON e.semente = 1 OR v.id = 1;
+
+    INSERT INTO turno (conversa_id, ordem, papel, texto, chamadas)
+    SELECT id, 0, 'cliente', 'Olá', '[]' FROM conversa;
+    INSERT INTO veredito (conversa_id, criterio_id, tipo, avaliador_versao, resultado, evidencia)
+    SELECT id, 'c', 'texto', 'texto-1', 'passou', 'ok' FROM conversa;
+"""
+
+
+def _ir_para(motor: Engine, revisao: str) -> None:
+    with motor.begin() as conexao:
+        comando = command.upgrade if revisao == "head" else command.downgrade
+        comando(config_alembic(conexao), revisao)
+
+
+def _linhas(motor: Engine, consulta: str) -> list[tuple]:
+    with motor.connect() as conexao:
+        return [tuple(linha) for linha in conexao.execute(text(consulta))]
+
+
+def _dados_da_fase_1(motor: Engine) -> list[list[tuple]]:
+    return [
+        _linhas(motor, consulta)
+        for consulta in (
+            "SELECT * FROM cenario_versao ORDER BY id",
+            "SELECT id, execucao_id, cenario_versao_id, ordem, semente, encerramento, "
+            "estado_final, erro, criada_em FROM conversa ORDER BY id",
+            "SELECT * FROM turno ORDER BY id",
+            "SELECT * FROM veredito ORDER BY id",
+        )
+    ]
+
+
+@pytest.fixture
+def motor_fase_1(motor_vazio):
+    with motor_vazio.begin() as conexao:
+        command.upgrade(config_alembic(conexao), "0001")
+        conexao.exec_driver_sql(FASE_1)
+    return motor_vazio
+
+
+def test_migrar_preserva_os_dados_da_fase_1(motor_fase_1):
+    antes = _dados_da_fase_1(motor_fase_1)
+    assert [len(tabela) for tabela in antes] == [2, 4, 4, 4]
+    migrar(motor_fase_1)
+    assert _dados_da_fase_1(motor_fase_1) == antes
+
+    execucoes = _linhas(
+        motor_fase_1,
+        "SELECT estado, repeticoes, teto, gasto, reservado, moeda, terminada_em IS NULL, "
+        "motivo IS NULL FROM execucao ORDER BY id",
+    )
+    assert execucoes == [
+        ("concluida", 1, None, 0, 0, "USD", False, True),
+        ("falhou", 1, None, 0, 0, "USD", False, True),
+        ("falhou", 1, None, 0, 0, "USD", True, False),
+    ]
+    lados = _linhas(motor_fase_1, "SELECT lado, agente FROM execucao_lado ORDER BY execucao_id")
+    assert lados == [("A", "m:um"), ("A", "m:dois"), ("A", "m:tres")]
+    tarefas = _linhas(
+        motor_fase_1,
+        "SELECT t.lado, t.repeticao, t.estado, t.tentativa, c.tentativa, "
+        "(t.execucao_id, t.cenario_versao_id, t.ordem, t.semente) "
+        "= (c.execucao_id, c.cenario_versao_id, c.ordem, c.semente) "
+        "FROM tarefa t FULL JOIN conversa c ON c.tarefa_id = t.id",
+    )
+    assert tarefas == [("A", 1, "concluida", 1, 1, True)] * 4
+
+
+def test_descer_e_subir_de_novo_preserva_as_conversas(motor_fase_1):
+    antes = _dados_da_fase_1(motor_fase_1)
+    migrar(motor_fase_1)
+    with motor_fase_1.begin() as conexao:
+        conexao.execute(text("UPDATE execucao SET estado = 'interrompida' WHERE semente = 3"))
+    _ir_para(motor_fase_1, "0001")
+    assert _dados_da_fase_1(motor_fase_1) == antes
+    assert _linhas(motor_fase_1, "SELECT agente, estado FROM execucao ORDER BY id") == [
+        ("m:um", "concluida"),
+        ("m:dois", "falhou"),
+        ("m:tres", "falhou"),
+    ]
+    _ir_para(motor_fase_1, "head")
+    assert _dados_da_fase_1(motor_fase_1) == antes
+    exigir_banco_pronto(motor_fase_1)
+
+
+@pytest.mark.parametrize(
+    "mudanca",
+    [
+        "INSERT INTO execucao_lado (execucao_id, lado, agente) "
+        "SELECT id, 'B', 'm:b' FROM execucao WHERE semente = 1",
+        "INSERT INTO tarefa (execucao_id, cenario_versao_id, lado, repeticao, ordem, semente, "
+        "estado, tentativa) SELECT id, 1, 'A', 2, 50, 1, 'pendente', 0 "
+        "FROM execucao WHERE semente = 1",
+    ],
+    ids=["lado B", "repetição 2"],
+)
+def test_descer_e_recusado_quando_perderia_conversas(motor_fase_1, mudanca):
+    migrar(motor_fase_1)
+    with motor_fase_1.begin() as conexao:
+        conexao.execute(text(mudanca))
+    antes = _dados_da_fase_1(motor_fase_1)
+    with pytest.raises(CommandError, match="lado B ou repetição maior que 1"):
+        _ir_para(motor_fase_1, "0001")
+    assert _dados_da_fase_1(motor_fase_1) == antes
+    exigir_banco_pronto(motor_fase_1)
+
+
+@pytest.mark.parametrize("valor", ["-0.00000001", "'NaN'"])
+@pytest.mark.parametrize("coluna", ["teto", "gasto", "reservado"])
+def test_dinheiro_invalido_e_recusado(motor_fase_1, coluna, valor):
+    migrar(motor_fase_1)
+    with pytest.raises(IntegrityError, match=f"ck_execucao_{coluna}"), motor_fase_1.begin() as c:
+        c.execute(text(f"UPDATE execucao SET {coluna} = {valor}"))  # noqa: S608
 
 
 @pytest.mark.parametrize(

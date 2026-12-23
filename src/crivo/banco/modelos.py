@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal, get_args
 
 from sqlalchemy import (
@@ -9,17 +10,25 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
+    Index,
     MetaData,
+    Numeric,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from crivo.contratos import Encerramento, Papel, Resultado
 
-EstadoExecucao = Literal["rodando", "concluida", "falhou"]
+EstadoExecucao = Literal["rodando", "interrompida", "pausada_por_teto", "concluida", "falhou"]
+EstadoTarefa = Literal["pendente", "rodando", "concluida"]
+EstadoChamada = Literal["reservada", "concluida", "falhou", "orfa"]
+Lado = Literal["A", "B"]
+PapelChamada = Literal["agente", "simulador", "juiz"]
 
 
 class Base(DeclarativeBase):
@@ -33,6 +42,7 @@ class Base(DeclarativeBase):
     )
     type_annotation_map = {
         datetime: DateTime(timezone=True),
+        Decimal: Numeric(20, 8),
         dict[str, Any]: JSONB,
         list[dict[str, Any]]: JSONB,
     }
@@ -41,6 +51,15 @@ class Base(DeclarativeBase):
 def _um_de(coluna: str, tipo: Any) -> CheckConstraint:
     valores = ", ".join(f"'{valor}'" for valor in get_args(tipo))
     return CheckConstraint(f"{coluna} IN ({valores})", name=coluna)
+
+
+def _minimo(coluna: str, valor: int = 0) -> CheckConstraint:
+    return CheckConstraint(f"{coluna} >= {valor}", name=coluna)
+
+
+def _dinheiro(coluna: str) -> CheckConstraint:
+    # No PostgreSQL, NaN é maior que qualquer número e passaria só com >= 0.
+    return CheckConstraint(f"{coluna} >= 0 AND {coluna} <> 'NaN'", name=coluna)
 
 
 class CenarioVersao(Base):
@@ -65,22 +84,93 @@ class Execucao(Base):
     __table_args__ = (
         CheckConstraint("modo IN ('simulado')", name="modo"),
         _um_de("estado", EstadoExecucao),
+        _minimo("repeticoes", 1),
+        _minimo("tempo_turno_s", 1),
+        _dinheiro("teto"),
+        _dinheiro("gasto"),
+        _dinheiro("reservado"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    agente: Mapped[str]
     rotulo: Mapped[str | None]
     modo: Mapped[str] = mapped_column(default="simulado")
     semente: Mapped[int] = mapped_column(BigInteger)
     estado: Mapped[str] = mapped_column(default="rodando")
     criada_em: Mapped[datetime] = mapped_column(server_default=func.now())
     terminada_em: Mapped[datetime | None]
+    repeticoes: Mapped[int] = mapped_column(default=1)
+    tempo_turno_s: Mapped[int] = mapped_column(default=60)
+    teto: Mapped[Decimal | None]  # nulo = sem teto
+    gasto: Mapped[Decimal] = mapped_column(default=Decimal(0))
+    reservado: Mapped[Decimal] = mapped_column(default=Decimal(0))
+    moeda: Mapped[str] = mapped_column(default="USD")
+    # Sem none_as_null, None viraria o valor JSON null em vez de NULL.
+    precos: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    motivo: Mapped[str | None]
+
+    lados: Mapped[list["ExecucaoLado"]] = relationship(order_by="ExecucaoLado.lado")
+
+
+class ExecucaoLado(Base):
+    """Versão do agente em teste: A sozinha, ou A e B para comparar."""
+
+    __tablename__ = "execucao_lado"
+    __table_args__ = (_um_de("lado", Lado), _minimo("max_entrada"), _minimo("max_saida"))
+
+    execucao_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("execucao.id", ondelete="RESTRICT"), primary_key=True
+    )
+    lado: Mapped[str] = mapped_column(primary_key=True)
+    agente: Mapped[str]
+    modelo: Mapped[str | None]
+    max_entrada: Mapped[int | None]
+    max_saida: Mapped[int | None]
+
+
+class Tarefa(Base):
+    """Item da fila: uma conversa a fazer. A tentativa identifica quem tem a posse."""
+
+    __tablename__ = "tarefa"
+    __table_args__ = (
+        # A referência composta garante que o lado existe na execução.
+        ForeignKeyConstraint(
+            ["execucao_id", "lado"],
+            ["execucao_lado.execucao_id", "execucao_lado.lado"],
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("execucao_id", "cenario_versao_id", "lado", "repeticao"),
+        UniqueConstraint("execucao_id", "ordem"),
+        Index(
+            "ix_tarefa_pendentes",
+            "execucao_id",
+            "ordem",
+            postgresql_where=text("estado = 'pendente'"),
+        ),
+        _um_de("lado", Lado),
+        _um_de("estado", EstadoTarefa),
+        _minimo("repeticao", 1),
+        _minimo("ordem"),
+        _minimo("tentativa"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    execucao_id: Mapped[uuid.UUID]
+    cenario_versao_id: Mapped[int] = mapped_column(
+        ForeignKey("cenario_versao.id", ondelete="RESTRICT")
+    )
+    lado: Mapped[str]
+    repeticao: Mapped[int]
+    ordem: Mapped[int]
+    semente: Mapped[int] = mapped_column(BigInteger)
+    estado: Mapped[str] = mapped_column(default="pendente")
+    tentativa: Mapped[int] = mapped_column(default=0)
 
 
 class Conversa(Base):
     __tablename__ = "conversa"
     __table_args__ = (
-        UniqueConstraint("execucao_id", "cenario_versao_id"),
+        UniqueConstraint("tarefa_id"),
+        Index("ix_conversa_execucao_id", "execucao_id"),
         _um_de("encerramento", Encerramento),
     )
 
@@ -95,8 +185,11 @@ class Conversa(Base):
     estado_final: Mapped[dict[str, Any]]
     erro: Mapped[str | None]
     criada_em: Mapped[datetime] = mapped_column(server_default=func.now())
+    tarefa_id: Mapped[int] = mapped_column(ForeignKey("tarefa.id", ondelete="RESTRICT"))
+    tentativa: Mapped[int]
 
     cenario_versao: Mapped[CenarioVersao] = relationship()
+    tarefa: Mapped[Tarefa] = relationship()
     turnos: Mapped[list["Turno"]] = relationship(order_by="Turno.ordem")
     vereditos: Mapped[list["Veredito"]] = relationship(order_by="Veredito.id")
 
@@ -128,3 +221,38 @@ class Veredito(Base):
     resultado: Mapped[str]
     evidencia: Mapped[str]
     criado_em: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Chamada(Base):
+    """Chamada a um modelo. Valor nulo é desconhecido, nunca zero."""
+
+    __tablename__ = "chamada"
+    __table_args__ = (
+        Index("ix_chamada_execucao_id_tarefa_id", "execucao_id", "tarefa_id"),
+        _um_de("lado", Lado),
+        _um_de("papel", PapelChamada),
+        _um_de("estado", EstadoChamada),
+        _dinheiro("reservado"),
+        _dinheiro("custo"),
+        _dinheiro("debitado"),
+        _minimo("tokens_entrada"),
+        _minimo("tokens_saida"),
+        _minimo("latencia_ms"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    execucao_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("execucao.id", ondelete="RESTRICT"))
+    tarefa_id: Mapped[int] = mapped_column(ForeignKey("tarefa.id", ondelete="RESTRICT"))
+    tentativa: Mapped[int]
+    lado: Mapped[str]
+    papel: Mapped[str]
+    turno: Mapped[int]
+    modelo: Mapped[str | None]
+    estado: Mapped[str] = mapped_column(default="reservada")
+    reservado: Mapped[Decimal] = mapped_column(default=Decimal(0))
+    custo: Mapped[Decimal | None]
+    debitado: Mapped[Decimal] = mapped_column(default=Decimal(0))
+    tokens_entrada: Mapped[int | None]
+    tokens_saida: Mapped[int | None]
+    latencia_ms: Mapped[int | None]
+    criada_em: Mapped[datetime] = mapped_column(server_default=func.now())
