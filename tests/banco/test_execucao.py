@@ -18,6 +18,7 @@ from crivo.execucao import ConfigExecucao, ErroExecucao, LadoConfig, continuar, 
 
 CENARIOS = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 AGENTE = "crivo.demo.lanchonete:responder"
+TOTAL = len(list(CENARIOS.glob("*.yaml")))
 
 
 @pytest.fixture
@@ -134,10 +135,10 @@ def test_falha_ao_gravar_preserva_as_anteriores(crivo, banco_proprio, sessao_pro
     assert str(execucao.id) in processo.stderr
     # As outras threads podem ter sido cortadas antes de gravar as duas primeiras.
     gravadas = ler_conversas(sessao_propria, execucao.id)
-    assert f"gravadas: {len(gravadas)} de 5" in processo.stderr
+    assert f"gravadas: {len(gravadas)} de {TOTAL}" in processo.stderr
     tarefas = [estado for estado, _ in ler_tarefas(sessao_propria, execucao.id)]
     assert tarefas.count("concluida") == len(gravadas) <= 2
-    assert tarefas[2:] == ["pendente"] * 3
+    assert tarefas[2:] == ["pendente"] * (TOTAL - 2)
 
 
 def test_falha_ao_gravar_com_uma_thread_preserva_as_anteriores(sessao_propria):
@@ -145,13 +146,12 @@ def test_falha_ao_gravar_com_uma_thread_preserva_as_anteriores(sessao_propria):
     sessao_propria.commit()
     resumo = rodar_direto(sessao_propria.get_bind(), carregar_conjunto(CENARIOS))
     assert (resumo.estado, resumo.motivo) == ("interrompida", "Erro no Crivo: IntegrityError.")
-    assert (resumo.concluidas, resumo.total) == (2, 5)
+    assert (resumo.concluidas, resumo.total) == (2, TOTAL)
     assert ler_tarefas(sessao_propria, resumo.execucao_id) == [
         ("concluida", 1),
         ("concluida", 1),
         ("pendente", 1),
-        ("pendente", 0),
-        ("pendente", 0),
+        *[("pendente", 0)] * (TOTAL - 3),
     ]
 
 
@@ -218,9 +218,7 @@ def test_erro_na_thread_principal_corta_devolve_e_propaga(sessao_propria, erro, 
     assert ler_tarefas(sessao_propria, execucao.id) == [
         ("concluida", 1),
         ("pendente", 1),
-        ("pendente", 0),
-        ("pendente", 0),
-        ("pendente", 0),
+        *[("pendente", 0)] * (TOTAL - 2),
     ]
 
 
