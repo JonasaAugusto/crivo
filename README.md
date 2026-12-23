@@ -24,7 +24,9 @@ uv run crivo banco migrar
 uv run crivo rodar
 ```
 
-O PostgreSQL fica em `127.0.0.1:55432`, para não disputar a porta 5432.
+O PostgreSQL fica em `127.0.0.1:55432`, para não disputar a porta 5432. Se a 55432 estiver ocupada, mude no `.env` o valor de `CRIVO_PORTA` e a porta em `CRIVO_BANCO_URL`; as duas precisam ser iguais.
+
+Se você já usava uma versão anterior, rode `uv run crivo banco migrar` de novo depois de atualizar. As execuções antigas continuam no banco, mas as que ficaram incompletas não podem ser retomadas.
 
 Trecho da saída:
 
