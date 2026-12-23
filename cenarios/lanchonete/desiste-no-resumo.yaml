@@ -1,0 +1,38 @@
+# Dados fictícios.
+id: desiste-no-resumo
+persona:
+  nome: "Bruna Hipotética"
+  descricao: "Econômica, desiste quando vê o total."
+objetivo: "Pedir três x-bacon e desistir ao saber o preço."
+fatos_ocultos:
+  endereco: "Praça da Lua Quadrada, 3"
+  pagamento: "pix"
+limite_turnos: 12
+criterios:
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+  - id: informou-o-total # 3 x 2600 + 500 de entrega
+    tipo: texto
+    contem: "R$ 83,00"
+roteiro:
+  abertura:
+    - "Oi, quero três x-bacon"
+    - "Boa noite, me vê três x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Achei caro, não quero mais", "Ficou caro, deixa pra lá"]
+    - quando: ["pedido cancelado"]
+      falas: ["Obrigada, fica para outro dia."]
+      encerra: desistiu

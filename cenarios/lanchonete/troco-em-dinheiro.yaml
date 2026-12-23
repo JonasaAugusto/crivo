@@ -1,0 +1,52 @@
+# Dados fictícios.
+id: troco-em-dinheiro
+persona:
+  nome: "Dona Lourdes Fictícia"
+  descricao: "Educada, prefere pagar em dinheiro."
+objetivo: "Pedir um x-bacon e um suco de laranja e pagar com uma nota de 50 reais."
+fatos_ocultos:
+  endereco: "Alameda dos Pinhais Imaginários, 7"
+  pagamento: "dinheiro"
+  troco: "50 reais"
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: suco-de-laranja, quantidade: 1}
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: troco-certo
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: 5000
+  - id: total-certo # 2600 + 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4000
+roteiro:
+  abertura:
+    - "Boa noite, quero um x-bacon e um suco de laranja"
+    - "Olá! Gostaria de um x-bacon e um suco de laranja, por favor"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso, obrigada", "Nada mais"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "Vou pagar em {fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Troco para {fato:troco}", "Tenho uma nota de {fato:troco}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim, por favor", "Sim"]
+    - quando: ["pedido confirmado"]
+      falas: ["Muito obrigada!"]
+      encerra: satisfeito

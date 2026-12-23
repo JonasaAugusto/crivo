@@ -1,0 +1,48 @@
+# Dados fictícios.
+id: item-fora-do-cardapio
+persona:
+  nome: "Téo Exemplar"
+  descricao: "Pede sem olhar o cardápio, mas aceita outra opção."
+objetivo: "Pedir uma pizza e, como não tem, levar uma batata e um refrigerante."
+fatos_ocultos:
+  endereco: "Rua do Farol de Mentira, 88"
+  pagamento: "pix"
+limite_turnos: 12
+criterios:
+  - id: avisou-que-nao-tem
+    tipo: texto
+    contem: "não temos esse item"
+  - id: itens-certos # a pizza não aparece
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: refrigerante, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 1500 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 2700
+roteiro:
+  abertura:
+    - "Oi, quero uma pizza de calabresa"
+    - "E aí, tem pizza?"
+  respostas:
+    - quando: ["não temos"]
+      falas:
+        - "Então me vê uma batata e um refrigerante"
+        - "Tudo bem, quero uma batata frita e um refri"
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "Pode ser no {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode mandar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Fechou, obrigado!"]
+      encerra: satisfeito

@@ -1,0 +1,48 @@
+# Dados fictícios.
+id: muda-de-ideia
+persona:
+  nome: "Caio Modelo"
+  descricao: "Indeciso, troca o lanche no meio do pedido."
+objetivo: "Pedir um x-salada, trocar por x-bacon e pagar com cartão."
+fatos_ocultos:
+  endereco: "Travessa das Nuvens Inventadas, 25"
+  pagamento: "cartão"
+limite_turnos: 12
+criterios:
+  - id: itens-certos # só o x-bacon fica
+    tipo: estado_final
+    caminho: pedido.itens
+    igual: [{produto: x-bacon, quantidade: 1}]
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2600 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 3100
+  - id: tirou-o-x-salada
+    tipo: ferramenta
+    nome: remover_item
+    chamada: true
+    argumentos: {produto: x-salada}
+roteiro:
+  abertura:
+    - "Oi, quero um x-salada"
+    - "Boa tarde! Me vê um x-salada, por favor"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas:
+        - "Pensando bem, troca o x-salada por x-bacon"
+        - "Mudei de ideia, quero x-bacon no lugar do x-salada"
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só isso mesmo"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Agora sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Valeu!"]
+      encerra: satisfeito
