@@ -5,7 +5,7 @@ import pytest
 
 from crivo.adaptadores import AgenteFuncao
 from crivo.cenarios import Cenario, carregar_conjunto
-from crivo.contratos import Turno
+from crivo.contratos import SinalSimulador, Turno
 from crivo.conversa import conversar, derivar_semente
 from crivo.demo.lanchonete import responder
 from crivo.usuario_simulado import UsuarioRoteirizado
@@ -202,6 +202,65 @@ def test_fala_seguinte_do_agente_nao_justifica_a_anterior():
     assert motivos("Pago com pix", "Certo, pix.") == ["inventou_fato"]
 
 
+# revelou_cedo
+
+REGRAS = {
+    "fatos_ocultos": {
+        "endereco": "Rua dos Ipês Fictícios, 10",
+        "pagamento": "pix",
+        "observacao": "sem cebola",
+    },
+    "revelar_quando": {"endereco": ["endereço", "onde entrego"], "pagamento": ["pagamento"]},
+}
+
+
+@pytest.mark.parametrize(
+    "fala",
+    [
+        "Oi, entrega na Rua dos Ipês Fictícios, 10",
+        "oi, moro na rua dos ipes ficticios 10",
+        "Quero um x-salada. Pago com pix.",
+        "PIX",
+        "Quero um lanche\nRua dos Ipês Fictícios, 10\nobrigada",
+    ],
+)
+def test_fato_revelado_antes_da_pergunta(fala):
+    assert motivos(fala, "Certo", **REGRAS) == ["revelou_cedo"]
+    assert motivos("Oi", "Diga", fala, **REGRAS) == ["revelou_cedo"]
+
+
+@pytest.mark.parametrize(
+    ("agente", "fala"),
+    [
+        ("Qual é o ENDERECO de entrega?", "Rua dos Ipês Fictícios, 10"),
+        ("Onde entrego?", "Rua dos Ipês Fictícios, 10"),
+        ("Qual é a forma de pagamento?", "Pix"),
+        ("Diga", "Quero sem cebola"),  # fato sem regra
+        ("Diga", "O pixel da foto estourou"),  # só conta a palavra inteira
+        ("Diga", "Moro na Rua dos Ipês"),  # endereço incompleto
+    ],
+)
+def test_fato_revelado_na_hora_certa(agente, fala):
+    assert motivos("Oi", agente, fala, **REGRAS) == []
+
+
+def test_pergunta_antiga_continua_valendo_e_a_seguinte_nao():
+    textos = ("Oi", "Qual é o endereço?", "Já digo", "Certo", "Rua dos Ipês Fictícios, 10")
+    assert motivos(*textos, **REGRAS) == []
+    assert motivos("Pago com pix", "Qual é a forma de pagamento?", **REGRAS) == ["revelou_cedo"]
+
+
+def test_uma_marca_por_motivo_e_turno_com_o_trecho():
+    fala = "Pago com pix. Rua dos Ipês Fictícios, 10. Quero 77 lanches e 88 sucos. Posso ajudar?"
+    sinais = verificar(criar_cenario(**REGRAS), conversa("Oi", "Diga", fala, "Certo", fala))
+    esperados = [
+        ("fala_como_atendente", "Posso ajudar?"),
+        ("inventou_fato", "Quero 77 lanches e 88 sucos."),
+        ("revelou_cedo", "Rua dos Ipês Fictícios, 10."),
+    ]
+    assert sinais == tuple(SinalSimulador(m, n, t) for n in (3, 5) for m, t in esperados)
+
+
 def test_trecho_longo_e_cortado_em_volta_do_achado():
     enchimento = "muito bom mesmo, " * 40
     sinais = verificar(criar_cenario(), conversa(f"{enchimento}quero 77 lanches, {enchimento}"))
@@ -210,8 +269,17 @@ def test_trecho_longo_e_cortado_em_volta_do_achado():
     assert len(sinais[0].trecho) <= LIMITE_TRECHO
 
 
+REVELAR = {
+    "endereco": ["endereço"],
+    "pagamento": ["forma de pagamento"],
+    "troco": ["precisa de troco"],
+}
+
+
 @pytest.mark.parametrize("cenario", carregar_conjunto(PASTA), ids=lambda c: c.id)
 def test_cliente_por_roteiro_nunca_e_marcado(cenario):
+    regras = {fato: REVELAR[fato] for fato in cenario.fatos_ocultos}
+    cenario = cenario.model_copy(update={"revelar_quando": regras})
     for base in range(20):
         semente = derivar_semente(base, cenario.id)
         usuario = UsuarioRoteirizado(cenario, semente)
@@ -230,5 +298,5 @@ def test_conversa_vazia():
 def test_fala_enorme_termina_rapido(pedaco):
     texto = pedaco * (2**18 // len(pedaco))
     inicio = time.perf_counter()
-    verificar(criar_cenario(), conversa(texto, texto, texto))
+    verificar(criar_cenario(**REGRAS), conversa(texto, texto, texto))
     assert time.perf_counter() - inicio < 5

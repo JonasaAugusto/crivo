@@ -124,6 +124,11 @@ _MENOR_FALA_REPETIDA = 20
 _MAIOR_FALA_REPETIDA = 5000
 
 
+def _palavras(normalizado: str) -> str:
+    """Só as palavras, com um espaço em volta de cada: serve para achar palavra inteira."""
+    return f" {' '.join(_PALAVRA.findall(normalizado))} "
+
+
 def _numeros(normalizado: str) -> Iterator[str]:
     """Números com dois dígitos ou mais. "R$ 50,00" e "50" são o mesmo número."""
     for achado in _NUMERO.findall(normalizado):
@@ -262,15 +267,34 @@ def _inventou_fato(frases: list[_Frase], fontes: _Fontes) -> str | None:
     return None
 
 
+def _revelou_cedo(
+    cenario: Cenario, frases: list[_Frase], fala: str, liberados: set[str]
+) -> str | None:
+    """Só acha o valor inteiro e na mesma ordem: não pega paráfrase nem metade do endereço."""
+    palavras = _palavras(fala)
+    for fato in cenario.revelar_quando:
+        valor = _palavras(normalizar(cenario.fatos_ocultos.get(fato, "")))
+        if fato in liberados or not valor.strip() or valor not in palavras:
+            continue
+        for frase in frases:
+            if valor in _palavras(frase.normalizada):
+                return frase.trecho(max(0, frase.normalizada.find(valor.split()[0])))
+        return _Frase(fala, fala).trecho()
+    return None
+
+
 def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulador, ...]:
     """No máximo um sinal por motivo em cada turno; vazio quando nada foi encontrado."""
     fontes = _Fontes(cenario)
+    regras = {f: [normalizar(t) for t in trechos] for f, trechos in cenario.revelar_quando.items()}
+    liberados: set[str] = set()
     ultima_do_agente = fala_anterior = ""
     sinais = []
     for numero, turno in enumerate(turnos, 1):
         fala = normalizar(turno.texto)
         if turno.papel == "agente":
             fontes.incluir(fala)
+            liberados |= {f for f, trechos in regras.items() if any(t in fala for t in trechos)}
             ultima_do_agente = fala
             continue
         frases = _frases(turno.texto)
@@ -280,6 +304,7 @@ def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulad
                 _fala_como_atendente(frases, fala, ultima_do_agente, fala_anterior, fontes),
             ),
             ("inventou_fato", _inventou_fato(frases, fontes)),
+            ("revelou_cedo", _revelou_cedo(cenario, frases, fala, liberados)),
         ):
             if trecho is not None:
                 sinais.append(SinalSimulador(motivo, numero, trecho))
