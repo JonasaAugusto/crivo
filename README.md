@@ -29,26 +29,65 @@ O PostgreSQL fica em `127.0.0.1:55432`, para não disputar a porta 5432.
 Trecho da saída:
 
 ```text
+Execução: 1662be06-617b-485e-94d1-2d2d2371e5b3
+...
 muda-de-ideia (versão 1), encerramento: satisfeito
   PASSOU itens-certos
   PASSOU status-confirmado
   PASSOU total-certo
   PASSOU tirou-o-x-salada
 ...
-Conversas: 5. Critérios que passaram: 23. Critérios que falharam: 0.
-Execução: 33b7afce-5520-46d4-9a14-f99cee8d1630
+Execução 1662be06-617b-485e-94d1-2d2d2371e5b3
+Estado: concluída
+Conversas: 5 de 5
+Gasto contabilizado: não informado; sem teto
+
+Agente: crivo.demo.lanchonete:responder
+  Critérios: 23 passaram, 0 falharam, 0 não avaliáveis
+  Agente (modelo não informado): 28 chamadas
+    custo não informado
+    tokens não informados
+    latência: mediana menos de 1 ms, p95 menos de 1 ms
+  Cliente simulado (roteiro, sem LLM): 33 chamadas
+
 Modo simulado: verifica a plataforma, não mede qualidade de LLM.
 ```
+
+As conversas aparecem na ordem em que terminam. O que o agente não informa aparece como "não informado", nunca como zero.
 
 | Comando | O que faz |
 |---|---|
 | `crivo validar [CAMINHO]` | confere os cenários, sem banco |
 | `crivo banco migrar` | cria ou atualiza as tabelas |
-| `crivo rodar [CAMINHO] [--agente MODULO:FUNCAO] [--semente N] [--rotulo TEXTO]` | conversa, avalia e grava |
+| `crivo rodar [CAMINHO] [OPÇÕES]` | conversa, avalia e grava |
+| `crivo retomar EXECUCAO [OPÇÕES]` | faz as conversas que faltam em uma execução parada |
+| `crivo resumo EXECUCAO` | mostra andamento, custo, tokens e latência, também durante a execução |
 
-Sem opções, `rodar` usa `cenarios/lanchonete`, a lanchonete fictícia e a semente 42.
+Opções de `rodar`:
 
-O comando sai com código 0 quando a execução termina, mesmo com critérios reprovados, e com 2 em erro de uso, cenário, agente ou banco. Por isso ele ainda não serve para reprovar um CI.
+| Opção | Padrão | Para que serve |
+|---|---|---|
+| `--agente MODULO:FUNCAO` | a lanchonete fictícia | função que responde ao cliente |
+| `--agente-b MODULO:FUNCAO` | | segunda versão, para rodar ao lado da primeira |
+| `--semente N` | 42 | mesma semente, mesmas falas do cliente |
+| `--rotulo TEXTO` | | nome para achar a execução depois |
+| `--repeticoes N` | 1 | conversas por cenário, de 1 a 50 |
+| `--concorrencia N` | 4 | conversas ao mesmo tempo, de 1 a 16 |
+| `--tempo-limite S` | 60 | segundos para o agente responder a cada turno, de 1 a 600 |
+| `--precos ARQUIVO` | | preços por modelo |
+| `--modelo NOME`, `--modelo-b NOME` | | modelo de cada versão; exige `--precos` |
+| `--max-entrada N`, `--max-saida N` | | máximo de tokens em uma chamada do agente |
+| `--teto VALOR` | sem teto | gasto máximo da execução |
+
+`retomar` aceita `--concorrencia`, `--teto`, `--max-entrada` e `--max-saida`.
+
+| Código de saída | Quando |
+|---|---|
+| 0 | a execução terminou, mesmo com critérios reprovados |
+| 2 | erro de uso, cenário, agente ou banco, ou pausa por teto |
+| 130 | interrompida com Ctrl+C |
+
+Como critérios reprovados não mudam o código, o comando ainda não serve para reprovar um CI.
 
 ## Testar o seu agente
 
