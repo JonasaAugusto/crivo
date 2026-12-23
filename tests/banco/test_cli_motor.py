@@ -88,6 +88,23 @@ def pago(agente, precos):
     return ("--agente", agente(corpo), "--modelo", "pago", "--precos", precos, *maximos)
 
 
+@pytest.fixture
+def recusado(banco_url, monkeypatch, capsys, tmp_path):
+    """Chama `rodar` neste processo, que é mais rápido, e confere que nada foi gravado."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CRIVO_BANCO_URL", banco_url)
+
+    def _recusado(*opcoes: object) -> str:
+        antes = quantas_execucoes(banco_url)
+        assert executar_app(app, ["rodar", str(LANCHONETE), *map(str, opcoes)]) == 2
+        assert quantas_execucoes(banco_url) == antes
+        saida = capsys.readouterr()
+        assert saida.out == ""
+        return saida.err
+
+    return _recusado
+
+
 def saiu(processo, codigo: int) -> str:
     """Confere o código de saída e devolve a saída de erro."""
     assert processo.returncode == codigo, processo.stdout + processo.stderr
@@ -143,12 +160,10 @@ def quantas_execucoes(url: str) -> int:
         ("--teto", "1.000", "escreva 1000 ou 1,0000"),
     ],
 )
-def test_valor_recusado_cita_a_opcao_e_nao_grava(crivo, banco_url, opcao, valor, trecho):
-    antes = quantas_execucoes(banco_url)
-    mensagem = saiu(crivo("rodar", LANCHONETE, opcao, valor, url=banco_url), 2)
+def test_valor_recusado_cita_a_opcao_e_nao_grava(recusado, opcao, valor, trecho):
+    mensagem = recusado(opcao, valor)
     assert f"valor inválido para '{opcao}'" in mensagem
     assert trecho in mensagem
-    assert quantas_execucoes(banco_url) == antes
 
 
 @pytest.mark.parametrize(
@@ -163,12 +178,10 @@ def test_valor_recusado_cita_a_opcao_e_nao_grava(crivo, banco_url, opcao, valor,
         (["--max-entrada", 0], ["'--max-entrada'", "de 1 a"]),
     ],
 )
-def test_modelo_sem_o_que_precisa_nao_grava(crivo, banco_url, precos, opcoes, trechos):
-    antes = quantas_execucoes(banco_url)
-    mensagem = saiu(crivo("rodar", LANCHONETE, *opcoes, url=banco_url), 2)
+def test_modelo_sem_o_que_precisa_nao_grava(recusado, precos, opcoes, trechos):
+    mensagem = recusado(*opcoes)
     for trecho in trechos:
         assert trecho in mensagem
-    assert quantas_execucoes(banco_url) == antes
 
 
 def test_modelo_b_usa_o_da_primeira_se_nao_for_informado(crivo, banco_proprio, pasta, precos):
@@ -357,13 +370,14 @@ def test_retomar_recusa_id_malformado_inexistente_ou_em_uso(crivo, banco_url):
     motor.dispose()
 
 
-@pytest.mark.parametrize(("concorrencia", "simultaneas"), [(1, 1), (5, 5)])
+@pytest.mark.parametrize(("concorrencia", "pausa"), [(1, 0.3), (5, 1.5)])
 def test_concorrencia_e_a_pedida(
-    crivo, banco_proprio, pasta, agente, tmp_path, concorrencia, simultaneas
+    crivo, banco_proprio, pasta, agente, tmp_path, concorrencia, pausa
 ):
     corpo = (
-        "inicio = time.time(); time.sleep(1.5)\n"
-        "    with open(f'tempo-{contexto.semente}', 'w') as f: print(inicio, time.time(), file=f)\n"
+        f"inicio = time.time(); time.sleep({pausa})\n"
+        "    with open('tempo-' + str(contexto.semente), 'w') as f:\n"
+        "        print(inicio, time.time(), file=f)\n"
         "    return 'ok'"
     )
     opcoes = ("--agente", agente(corpo), "--concorrencia", concorrencia)
@@ -371,7 +385,7 @@ def test_concorrencia_e_a_pedida(
     tempos = [tuple(map(float, a.read_text().split())) for a in tmp_path.glob("tempo-*")]
     assert len(tempos) == 5
     # Em cada início, quantas respostas estavam em andamento.
-    assert max(sum(i <= t < f for i, f in tempos) for t, _ in tempos) == simultaneas
+    assert max(sum(i <= t < f for i, f in tempos) for t, _ in tempos) == concorrencia
 
 
 def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):
