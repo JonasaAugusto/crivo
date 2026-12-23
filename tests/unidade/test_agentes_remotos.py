@@ -4,7 +4,7 @@ import time
 import pytest
 
 from crivo.adaptadores import ErroConfiguracaoAgente, ErroDoAgente
-from crivo.agentes_remotos import LIMITE_TEXTO, AgenteHttp
+from crivo.agentes_remotos import LIMITE_NIVEIS, LIMITE_TEXTO, AgenteHttp
 from crivo.config_remota import ConfigHttp
 from crivo.contratos import ChamadaFerramenta, RespostaAgente, Turno, Uso
 from crivo.rede import Politica
@@ -87,6 +87,13 @@ def test_http_vale_o_ultimo_estado_informado(http):
     assert sessao.encerrar() == {"n": 1}
 
 
+def aninhar(niveis):
+    valor = {}
+    for _ in range(niveis - 1):
+        valor = {"x": valor}
+    return valor
+
+
 @pytest.mark.parametrize(
     ("corpo", "motivo"),
     [
@@ -95,12 +102,18 @@ def test_http_vale_o_ultimo_estado_informado(http):
         ({"texto": [CORPO]}, "`texto`"),
         ({"texto": CORPO * LIMITE_TEXTO}, "20000 caracteres"),
         ({"texto": "a", "estado": [CORPO]}, "`estado`"),
+        ({"texto": "a", "estado": aninhar(LIMITE_NIVEIS + 1)}, "50 níveis"),
         ({"texto": "a", "chamadas": {CORPO: 1}}, "`chamadas`"),
         ({"texto": "a", "chamadas": [CORPO]}, "`nome`"),
         ({"texto": "a", "chamadas": [{"nome": CORPO}]}, "`argumentos`"),
         ({"texto": "a", "chamadas": [{"nome": 1, "argumentos": {}}]}, "`nome`"),
+        (
+            {"texto": "a", "chamadas": [{"nome": CORPO, "argumentos": aninhar(900)}]},
+            "50 níveis",
+        ),
         ({"texto": "a", "uso": CORPO}, "`uso`"),
         ({"texto": "a", "uso": {"modelo": 1}}, "modelo"),
+        ({"texto": "a", "uso": {"modelo": CORPO * 20}}, "200 caracteres"),
         ({"texto": "a", "uso": {"tokens_entrada": "7"}}, "tokens_entrada"),
         ({"texto": "a", "uso": {"tokens_saida": -1}}, "tokens_saida"),
         ({"texto": "a", "uso": {"tokens_saida": True}}, "tokens_saida"),
@@ -113,6 +126,14 @@ def test_http_resposta_invalida_vira_erro_curto(http, corpo, motivo):
     assert motivo in falhar(sessao)
     assert sessao.encerrar() is None
     assert len(servidor.pedidos) == 1
+
+
+def test_http_limites_exatos_sao_aceitos(http):
+    corpo = {"texto": "x" * LIMITE_TEXTO, "estado": aninhar(LIMITE_NIVEIS)}
+    _, agente = http(sempre(corpo))
+    sessao = agente.abrir("c", 1)
+    assert len(sessao.responder("Oi", ()).texto) == LIMITE_TEXTO
+    assert sessao.encerrar() == corpo["estado"]
 
 
 @pytest.mark.parametrize("status", [302, 400, 401, 429, 500, 503])

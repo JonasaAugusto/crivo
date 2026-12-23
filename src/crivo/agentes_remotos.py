@@ -16,6 +16,8 @@ from crivo.rede import Destino, ErroRede, Limites, Politica, conferir_ligacao, e
 
 VERSAO_PROTOCOLO = 1
 LIMITE_TEXTO = 20_000  # caracteres
+LIMITE_NIVEIS = 50
+LIMITE_MODELO = 200
 
 
 class _AgenteRemoto:
@@ -90,6 +92,7 @@ class _Sessao:
         if estado is not None:
             if not isinstance(estado, dict):
                 raise ErroDoAgente("`estado`, na resposta do agente, não é um objeto.")
+            _conferir_niveis(estado, "estado")
         resposta = _conferir_uso_e_chamadas(texto, _ler_chamadas(extras.get("chamadas")), uso)
         if estado is not None:
             self._estado = estado
@@ -142,8 +145,24 @@ def _ler_chamadas(dados: Any) -> tuple[ChamadaFerramenta, ...] | None:
             raise ErroDoAgente(
                 "cada item de `chamadas` precisa de `nome`, em texto, e `argumentos`, em objeto."
             )
+        _conferir_niveis(argumentos, "chamadas")
         chamadas.append(ChamadaFerramenta(nome, argumentos))
     return tuple(chamadas)
+
+
+def _conferir_niveis(valor: Any, campo: str) -> None:
+    """Sem recursão: um JSON fundo demais esgotaria a pilha mais tarde, ao gravar no banco."""
+    nivel = [valor]
+    for _ in range(LIMITE_NIVEIS):
+        nivel = [
+            filho
+            for item in nivel
+            if isinstance(item, dict | list)
+            for filho in (item.values() if isinstance(item, dict) else item)
+        ]
+        if not nivel:
+            return
+    raise ErroDoAgente(f"`{campo}`, na resposta do agente, passa de {LIMITE_NIVEIS} níveis.")
 
 
 def _ler_uso(dados: Any) -> Uso | None:
@@ -162,6 +181,8 @@ def _conferir_uso_e_chamadas(
         resposta = _conferir_resposta(RespostaAgente(texto, chamadas or (), uso))
     except (TypeError, ValueError) as erro:
         raise ErroDoAgente(f"a resposta do agente não serve: {erro}.") from None
+    if uso is not None and uso.modelo is not None and len(uso.modelo) > LIMITE_MODELO:
+        raise ErroDoAgente(f"o modelo informado pelo agente passa de {LIMITE_MODELO} caracteres.")
     return RespostaAgente(
         resposta.texto, None if chamadas is None else resposta.chamadas, resposta.uso
     )
