@@ -6,9 +6,17 @@ from sqlalchemy import event
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
-from crivo.banco.modelos import Chamada, Conversa, Execucao, Tarefa, Turno, Veredito
+from crivo.banco.modelos import (
+    Chamada,
+    Conversa,
+    Execucao,
+    LeituraSimulador,
+    Tarefa,
+    Turno,
+    Veredito,
+)
 from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
-from crivo.banco.resumo import Resumo, UsoPapel, resumir
+from crivo.banco.resumo import Resumo, SimuladorLado, UsoPapel, resumir
 from crivo.cenarios import Cenario
 
 
@@ -124,6 +132,7 @@ def test_execucao_sem_chamadas_como_a_migrada_da_fase_1(motor):
     execucao_id = montar(motor, estado="falhou", motivo="Não terminou antes da migração 0002.")
     assert ler(motor, execucao_id) == Resumo(
         execucao_id=execucao_id,
+        modo="simulado",
         estado="falhou",
         motivo="Não terminou antes da migração 0002.",
         rotulo="teste",
@@ -139,6 +148,7 @@ def test_execucao_sem_chamadas_como_a_migrada_da_fase_1(motor):
         criterios={"A": (1, 0, 0)},
         agentes={"A": "modulo:a"},
         papeis=(),
+        simulador={},
     )
 
 
@@ -297,3 +307,129 @@ def test_recusa_transacao_aberta_e_deixa_a_sessao_livre_para_gravar(motor):
             resumir(sessao, execucao_id)
         sessao.commit()
         assert resumir(sessao, execucao_id).rotulo == "outro"
+
+
+ATENDENTE, INVENTOU, CEDO = "fala_como_atendente", "inventou_fato", "revelou_cedo"
+
+
+def montar_com_llm(motor, *conversas: tuple, lados: str = "AB", **campos) -> uuid.UUID:
+    """Cada conversa é (lado, marcas, leitura, vereditos); marcas "erro" é `erro_simulador`."""
+    execucao_id = montar(
+        motor,
+        tarefas=[(lado, i, 1, "concluida") for i, (lado, *_) in enumerate(conversas)],
+        vereditos=(),
+        lados=lados,
+        **{"modo": "llm", "simulador": {}} | campos,
+    )
+    with Session(motor) as sessao, sessao.begin():
+        gravadas = sessao.query(Conversa).filter_by(execucao_id=execucao_id)
+        for conversa, (_, marcas, leitura, vereditos) in zip(
+            gravadas.order_by(Conversa.ordem), conversas, strict=True
+        ):
+            if marcas == "erro":
+                conversa.encerramento = "erro_simulador"
+            elif marcas is not None:
+                conversa.simulador_invalido = [
+                    {"motivo": motivo, "turno": 1, "trecho": "x"} for motivo in marcas
+                ]
+            conversa.vereditos = [novo_veredito(f"c{i}", r) for i, r in enumerate(vereditos)]
+            if leitura is not None:
+                sessao.add(LeituraSimulador(conversa_id=conversa.id, invalido=leitura))
+    return execucao_id
+
+
+def test_conta_simulador_invalido_e_leitura_por_versao(motor):
+    passou, falhou, nao = "passou", "falhou", "nao_avaliavel"
+    execucao_id = montar_com_llm(
+        motor,
+        ("A", [], False, [passou, passou]),
+        ("A", [], True, [passou, falhou]),  # o automático deixou passar
+        ("A", [INVENTOU], True, [falhou]),
+        ("A", [ATENDENTE, INVENTOU, INVENTOU], None, [passou, falhou, nao]),
+        ("A", [CEDO], False, [passou]),  # o automático marcou demais
+        ("A", None, True, [passou]),  # não verificada: fora da concordância
+        ("A", "erro", None, [nao, nao]),
+        ("B", [], None, [falhou]),
+        ("B", "erro", None, [nao]),
+        ("B", "erro", None, [nao]),
+    )
+    resumo = ler(motor, execucao_id)
+    assert resumo.modo == "llm"
+    assert resumo.criterios == {"A": (4, 1, 0), "B": (0, 1, 0)}
+    assert resumo.simulador == {
+        "A": SimuladorLado(
+            verificadas=5,
+            invalidas=3,
+            motivos={ATENDENTE: 1, INVENTOU: 2, CEDO: 1},
+            criterios_invalidas=(2, 2, 1),
+            sem_avaliacao=1,
+            lidas=5,
+            lidas_invalidas=3,
+            lidas_verificadas=4,
+            automaticas_nas_lidas=2,
+            concordam=2,
+        ),
+        "B": SimuladorLado(
+            verificadas=1,
+            invalidas=0,
+            motivos={ATENDENTE: 0, INVENTOU: 0, CEDO: 0},
+            criterios_invalidas=(0, 0, 0),
+            sem_avaliacao=2,
+            lidas=0,
+            lidas_invalidas=0,
+            lidas_verificadas=0,
+            automaticas_nas_lidas=0,
+            concordam=0,
+        ),
+    }
+    # Nada some: principais, das inválidas e dos erros do cliente (2 em A e 2 em B).
+    with Session(motor) as sessao:
+        total = (
+            sessao.query(Veredito)
+            .join(Conversa, Conversa.id == Veredito.conversa_id)
+            .filter(Conversa.execucao_id == execucao_id)
+            .count()
+        )
+    contados = sum(map(sum, resumo.criterios.values()))
+    contados += sum(sum(lado.criterios_invalidas) for lado in resumo.simulador.values())
+    assert contados + 4 == total
+
+
+def test_reavaliacao_de_conversa_invalida_vale_o_ultimo_veredito(motor):
+    execucao_id = montar_com_llm(motor, ("A", [CEDO], None, ["falhou"]), lados="A")
+    with Session(motor) as sessao, sessao.begin():
+        conversa = sessao.query(Conversa).filter_by(execucao_id=execucao_id).one()
+        conversa.vereditos.append(novo_veredito("c0", "passou", "texto-2"))
+    resumo = ler(motor, execucao_id)
+    assert resumo.criterios == {"A": (0, 0, 0)}
+    assert resumo.simulador["A"].criterios_invalidas == (1, 0, 0)
+
+
+def test_execucao_com_llm_ainda_sem_conversas_tem_tudo_zerado(motor):
+    resumo = ler(motor, montar_com_llm(motor))
+    vazio = SimuladorLado(0, 0, dict.fromkeys((ATENDENTE, INVENTOU, CEDO), 0), (0, 0, 0), *[0] * 6)
+    assert resumo.simulador == {"A": vazio, "B": vazio}
+
+
+def test_leitura_gravada_no_meio_nao_entra_no_mesmo_resumo(motor):
+    execucao_id = montar_com_llm(motor, ("A", [CEDO], None, ["passou"]), lados="A")
+    gravou = []
+
+    def gravar_no_meio(conexao, cursor, comando, *_):
+        if gravou or "FROM execucao" not in comando:
+            return
+        gravou.append(True)
+        with Session(motor) as outra, outra.begin():
+            conversa = outra.query(Conversa).filter_by(execucao_id=execucao_id).one()
+            conversa.simulador_invalido = []
+            outra.add(LeituraSimulador(conversa_id=conversa.id, invalido=True))
+
+    event.listen(motor, "after_cursor_execute", gravar_no_meio)
+    try:
+        durante = ler(motor, execucao_id)
+    finally:
+        event.remove(motor, "after_cursor_execute", gravar_no_meio)
+    assert gravou
+    assert (durante.criterios["A"], durante.simulador["A"].lidas) == ((0, 0, 0), 0)
+    depois = ler(motor, execucao_id)
+    assert (depois.criterios["A"], depois.simulador["A"].lidas) == ((1, 0, 0), 1)

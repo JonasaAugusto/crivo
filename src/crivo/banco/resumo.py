@@ -1,11 +1,12 @@
 """Resumo de uma execução: andamento, critérios e uso por versão e papel."""
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import get_args
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
@@ -14,10 +15,16 @@ from crivo.banco.modelos import (
     Conversa,
     Execucao,
     ExecucaoLado,
+    LeituraSimulador,
     PapelChamada,
     Tarefa,
     Veredito,
 )
+from crivo.contratos import MotivoInvalido
+
+_Contagem = tuple[int, int, int]  # critérios que passaram, falharam e não são avaliáveis
+_NENHUM: _Contagem = (0, 0, 0)
+_INVALIDA = func.jsonb_array_length(Conversa.simulador_invalido) > 0  # nulo se não verificada
 
 
 @dataclass(frozen=True)
@@ -39,8 +46,26 @@ class UsoPapel:
 
 
 @dataclass(frozen=True)
+class SimuladorLado:
+    """Conversas de um lado em que o cliente por LLM saiu do papel, e o que o autor achou."""
+
+    verificadas: int
+    invalidas: int
+    motivos: dict[str, int]  # conversas com cada motivo; uma conversa pode ter vários
+    criterios_invalidas: _Contagem
+    sem_avaliacao: int  # conversas perdidas por `erro_simulador`, que não são verificadas
+    lidas: int
+    lidas_invalidas: int
+    # As três últimas comparam os dois só nas conversas lidas e também verificadas.
+    lidas_verificadas: int
+    automaticas_nas_lidas: int
+    concordam: int
+
+
+@dataclass(frozen=True)
 class Resumo:
     execucao_id: uuid.UUID
+    modo: str
     estado: str
     motivo: str | None
     rotulo: str | None
@@ -53,9 +78,10 @@ class Resumo:
     concluidas: int
     pares: int | None  # None sem lado B
     pares_completos: int | None
-    criterios: dict[str, tuple[int, int, int]]  # lado -> passaram, falharam, não avaliáveis
+    criterios: dict[str, _Contagem]  # por lado, sem as conversas contadas em `simulador`
     agentes: dict[str, str]
     papeis: tuple[UsoPapel, ...]
+    simulador: dict[str, SimuladorLado]  # por lado; vazio se o cliente segue o roteiro
 
 
 def resumir(sessao: Session, execucao_id: uuid.UUID) -> Resumo | None:
@@ -70,6 +96,7 @@ def resumir(sessao: Session, execucao_id: uuid.UUID) -> Resumo | None:
         )
         execucao = sessao.execute(
             select(
+                Execucao.modo,
                 Execucao.estado,
                 Execucao.motivo,
                 Execucao.rotulo,
@@ -96,6 +123,8 @@ def resumir(sessao: Session, execucao_id: uuid.UUID) -> Resumo | None:
             )
         ).one()
         pares, completos = _contar_pares(sessao, execucao_id) if "B" in agentes else (None, None)
+        com_llm = execucao.modo == "llm"
+        criterios = _contar_criterios(sessao, execucao_id, separar=com_llm)
         return Resumo(
             execucao_id=execucao_id,
             **execucao._mapping,
@@ -103,9 +132,12 @@ def resumir(sessao: Session, execucao_id: uuid.UUID) -> Resumo | None:
             concluidas=concluidas,
             pares=pares,
             pares_completos=completos,
-            criterios=dict.fromkeys(agentes, (0, 0, 0)) | _contar_criterios(sessao, execucao_id),
+            criterios={lado: criterios.get((lado, "principal"), _NENHUM) for lado in agentes},
             agentes=agentes,
             papeis=_medir_papeis(sessao, execucao_id),
+            simulador=(
+                _conferir_simulador(sessao, execucao_id, agentes, criterios) if com_llm else {}
+            ),
         )
 
 
@@ -123,10 +155,22 @@ def _contar_pares(sessao: Session, execucao_id: uuid.UUID) -> tuple[int, int]:
     return pares, completos
 
 
-def _contar_criterios(sessao: Session, execucao_id: uuid.UUID) -> dict[str, tuple[int, int, int]]:
+def _contar_criterios(
+    sessao: Session, execucao_id: uuid.UUID, *, separar: bool
+) -> dict[tuple[str, str], _Contagem]:
+    """Por lado e grupo: "principal", "invalida" e "sem_avaliacao". Sem `separar`, só o primeiro."""
+    grupo = (
+        case(
+            (Conversa.encerramento == "erro_simulador", "sem_avaliacao"),
+            (_INVALIDA, "invalida"),
+            else_="principal",
+        )
+        if separar
+        else literal("principal")
+    )
     # Se um critério foi avaliado por mais de uma versão do avaliador, vale o último veredito.
     ultimo = (
-        select(Tarefa.lado, Veredito.resultado)
+        select(Tarefa.lado, grupo.label("grupo"), Veredito.resultado)
         .join(Conversa, Conversa.id == Veredito.conversa_id)
         .join(Tarefa, Tarefa.id == Conversa.tarefa_id)
         .where(Tarefa.execucao_id == execucao_id, Tarefa.estado == "concluida")
@@ -137,12 +181,56 @@ def _contar_criterios(sessao: Session, execucao_id: uuid.UUID) -> dict[str, tupl
     linhas = sessao.execute(
         select(
             ultimo.c.lado,
+            ultimo.c.grupo,
             func.count().filter(ultimo.c.resultado == "passou"),
             func.count().filter(ultimo.c.resultado == "falhou"),
             func.count().filter(ultimo.c.resultado == "nao_avaliavel"),
-        ).group_by(ultimo.c.lado)
+        ).group_by(ultimo.c.lado, ultimo.c.grupo)
     )
-    return {lado: (passaram, falharam, nao) for lado, passaram, falharam, nao in linhas}
+    return {(lado, grupo): tuple(contagem) for lado, grupo, *contagem in linhas}
+
+
+def _conferir_simulador(
+    sessao: Session,
+    execucao_id: uuid.UUID,
+    lados: Iterable[str],
+    criterios: dict[tuple[str, str], _Contagem],
+) -> dict[str, SimuladorLado]:
+    motivos = get_args(MotivoInvalido)
+    verificada = Conversa.simulador_invalido.is_not(None)
+    lida = LeituraSimulador.id.is_not(None)
+    contagens = {
+        "verificadas": verificada,
+        "invalidas": _INVALIDA,
+        "sem_avaliacao": Conversa.encerramento == "erro_simulador",
+        "lidas": lida,
+        "lidas_invalidas": LeituraSimulador.invalido,
+        "lidas_verificadas": lida & verificada,
+        "automaticas_nas_lidas": lida & _INVALIDA,
+        # Sem leitura ou sem verificação, a comparação dá nulo e a conversa não conta.
+        "concordam": LeituraSimulador.invalido == _INVALIDA,
+    } | {motivo: Conversa.simulador_invalido.contains([{"motivo": motivo}]) for motivo in motivos}
+    linhas = sessao.execute(
+        select(
+            Tarefa.lado,
+            *(func.count().filter(condicao).label(nome) for nome, condicao in contagens.items()),
+        )
+        .join(Conversa, Conversa.tarefa_id == Tarefa.id)
+        .outerjoin(LeituraSimulador, LeituraSimulador.conversa_id == Conversa.id)
+        .where(Tarefa.execucao_id == execucao_id, Tarefa.estado == "concluida")
+        .group_by(Tarefa.lado)
+    )
+    por_lado = {linha.lado: dict(linha._mapping) for linha in linhas}
+    resultado = {}
+    for lado in lados:
+        contados = dict.fromkeys(contagens, 0) | por_lado.get(lado, {})
+        contados.pop("lado", None)
+        resultado[lado] = SimuladorLado(
+            motivos={motivo: contados.pop(motivo) for motivo in motivos},
+            criterios_invalidas=criterios.get((lado, "invalida"), _NENHUM),
+            **contados,
+        )
+    return resultado
 
 
 def _medir_papeis(sessao: Session, execucao_id: uuid.UUID) -> tuple[UsoPapel, ...]:

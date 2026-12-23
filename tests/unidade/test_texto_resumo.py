@@ -47,6 +47,7 @@ SEM_USO = replace(
 )
 RESUMO = Resumo(
     execucao_id=ID,
+    modo="simulado",
     estado="concluida",
     motivo=None,
     rotulo=None,
@@ -62,6 +63,7 @@ RESUMO = Resumo(
     criterios={"A": (12, 1, 2)},
     agentes={"A": "modulo:funcao"},
     papeis=(AGENTE, ROTEIRO),
+    simulador={},
 )
 
 
