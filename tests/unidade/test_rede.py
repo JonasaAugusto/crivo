@@ -416,7 +416,7 @@ class TestChave:
         for nome in ("", "httpcore.connection", "httpcore.http11"):
             caplog.set_level(logging.DEBUG, logger=nome)
         yield
-        assert "ste/123" not in caplog.text
+        assert not [r for r in caplog.get_records("call") if "ste/123" in r.getMessage()]
 
     def test_vai_no_cabecalho_e_volta_mascarada(self, servidor_http):
         def atender(conexao):
