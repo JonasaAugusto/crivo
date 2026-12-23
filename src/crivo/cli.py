@@ -10,9 +10,11 @@ from typing import Annotated
 import typer
 from alembic.util import CommandError
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
+from crivo.banco.resumo import resumir
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
@@ -27,6 +29,7 @@ from crivo.execucao import (
     continuar,
     criar,
 )
+from crivo.texto_resumo import formatar_resumo
 
 AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
 CONCORRENCIA_PADRAO = 4
@@ -181,17 +184,16 @@ def rodar(
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
         _escrever(f"Execução: {execucao_id}")
         resumo = continuar(motor, execucao_id, concorrencia=concorrencia, ao_concluir=_mostrar)
+        _escrever()
+        with Session(motor) as sessao:
+            _escrever(formatar_resumo(resumir(sessao, execucao_id)))
+        _escrever()
+        _escrever(AVISO)
         if resumo.estado != "concluida":
             raise ErroExecucao(
                 f"A execução {resumo.execucao_id} ficou como {resumo.estado}. {resumo.motivo} "
                 f"Conversas já gravadas: {resumo.concluidas} de {resumo.total}."
             )
-    _escrever()
-    _escrever(
-        f"Conversas: {resumo.concluidas}. Critérios que passaram: {resumo.criterios_passaram}. "
-        f"Critérios que falharam: {resumo.criterios_falharam}."
-    )
-    _escrever(AVISO)
 
 
 def principal() -> None:

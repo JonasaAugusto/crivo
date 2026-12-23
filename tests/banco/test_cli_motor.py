@@ -100,6 +100,16 @@ def test_id_aparece_antes_da_primeira_conversa(crivo, banco_proprio, pasta):
     assert primeira == f"Execução: {id_mostrado(processo)}"
 
 
+def test_rodar_termina_com_o_resumo(crivo, banco_proprio, pasta, agente):
+    processo = crivo("rodar", pasta, "--agente", agente("return 'ok'"), url=banco_proprio)
+    saiu(processo, 0)
+    resumo = processo.stdout.partition(f"\nExecução {id_mostrado(processo)}\n")[2]
+    assert "Estado: concluída\nConversas: 5 de 5\n" in resumo
+    assert "Critérios: 5 passaram, 0 falharam, 0 não avaliáveis" in resumo
+    assert "custo não informado" in resumo
+    assert processo.stdout.endswith("não mede qualidade de LLM.\n")
+
+
 def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):
     referencia = agente("print('RUÍDO'); time.sleep(60 * ('caso 2' in mensagem)); return 'ok'")
     processo = crivo("rodar", pasta, "--agente", referencia, "--tempo-limite", 1, url=banco_proprio)
