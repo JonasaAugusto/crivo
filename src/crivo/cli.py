@@ -265,6 +265,12 @@ def _conduzir(
     if final.estado != "concluida":
         if final.estado == "pausada_por_teto":
             proximo = f"Para continuar, troque VALOR por um teto maior:\n  {comando} --teto VALOR"
+        elif "crie uma nova execução" in (final.motivo or ""):
+            # A configuração fica gravada: corrigir o arquivo não muda esta execução.
+            proximo = (
+                "Corrija o arquivo do cliente simulado e crie outra execução com `crivo rodar`.\n"
+                f"Só se a falha foi passageira, continue esta com:\n  {comando}"
+            )
         else:
             proximo = f"Depois de corrigir a causa, continue com:\n  {comando}"
         raise ErroExecucao(

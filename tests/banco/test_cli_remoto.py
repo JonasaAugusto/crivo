@@ -339,3 +339,31 @@ def test_ctrl_c_com_cliente_por_llm_e_retomada_em_outra_pasta(
     assert saida.count("encerramento: desistiu") == 17
     assert "Conversas: 20 de 20" in saida
     assert saida.endswith(f"\n\n{AVISO_LLM}\n")
+
+
+def test_endereco_errado_do_cliente_pede_outra_execucao(
+    crivo, banco_proprio, exemplo, yaml, llm, tmp_path
+):
+    respostas = {"atual": {"pagina": "outra coisa"}}
+    servidor = llm(lambda pedido: respostas["atual"])
+    opcoes = ("--agente", exemplo("lanchonete-http.yaml"), "--precos", "precos.yaml")
+    simulador = ("--simulador", yaml("s.yaml", "openai", f"{servidor.url}/v1"))
+    comum = ("--concorrencia", 1)
+    parada = crivo("rodar", CENARIOS, *opcoes, *simulador, *comum, url=banco_proprio)
+    execucao = id_em(saiu(parada, 2))
+    assert parada.stdout.count("encerramento: erro_simulador") == 3
+    assert "nenhuma fala válida em 3 conversas. Última falha: " in parada.stderr
+    assert "crie outra execução com `crivo rodar`" in parada.stderr
+    assert "Depois de corrigir a causa" not in parada.stderr
+    comando = f"crivo retomar {execucao} --concorrencia 1"
+    assert parada.stderr.endswith(
+        f"Só se a falha foi passageira, continue esta com:\n  {comando}\n"
+    )
+
+    # Na mesma pasta, sem os arquivos, a falha que era passageira se resolve.
+    for arquivo in tmp_path.glob("*.yaml"):
+        arquivo.unlink()
+    respostas["atual"] = fala("Deixa para lá.", "desistiu")
+    saida = saiu(crivo(*comando.split()[1:], url=banco_proprio))
+    assert saida.count("encerramento: desistiu") == 17
+    assert "Sem avaliação por erro do cliente simulado: 3 conversas" in saida
