@@ -127,6 +127,10 @@ def _avaliar_criterio(
     # Sem isto, critérios negativos passariam só porque o agente quebrou antes.
     if resultado.encerramento == "erro_agente":
         return "falhou", f"O agente falhou: {resultado.erro or 'erro não informado'}"
+    # A conversa parou no meio por culpa do cliente: não diz nada sobre o agente.
+    if resultado.encerramento == "erro_simulador":
+        motivo = resultado.erro or "erro não informado"
+        return "nao_avaliavel", f"O cliente simulado falhou: {motivo}"
     if isinstance(criterio, CriterioEstadoFinal):
         return _avaliar_estado(criterio, resultado)
     if isinstance(criterio, CriterioFerramenta):

@@ -183,6 +183,20 @@ def test_erro_do_agente_falha_tudo_inclusive_negativos():
     assert all("ValueError: quebrou" in v.evidencia for v in vereditos)
 
 
+def test_erro_do_simulador_nao_avalia_o_agente():
+    vereditos = julgar(
+        estado_final("a.um", 1),
+        ferramenta("adicionar"),
+        ferramenta("adicionar", False),
+        {"tipo": "texto", "nao_contem": "nada disso"},
+        estado=ESTADO,
+        encerramento="erro_simulador",
+        erro="fala vazia",
+    )
+    assert [v.resultado for v in vereditos] == ["nao_avaliavel"] * 4
+    assert all("fala vazia" in v.evidencia for v in vereditos)
+
+
 def test_um_veredito_por_criterio_na_ordem_com_versao_e_limite():
     vereditos = julgar(
         {"tipo": "texto", "contem": "x" * 900},
