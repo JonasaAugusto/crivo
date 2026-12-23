@@ -4,7 +4,13 @@ import time
 import pytest
 
 from crivo.adaptadores import ErroConfiguracaoAgente, ErroDoAgente
-from crivo.agentes_remotos import LIMITE_NIVEIS, LIMITE_TEXTO, AgenteHttp, AgenteOpenAI
+from crivo.agentes_remotos import (
+    LIMITE_NIVEIS,
+    LIMITE_TEXTO,
+    AgenteHttp,
+    AgenteOpenAI,
+    criar_agente_remoto,
+)
 from crivo.config_remota import ConfigHttp, ConfigOpenAI
 from crivo.contratos import ChamadaFerramenta, RespostaAgente, Turno, Uso
 from crivo.llm import ParametrosLLM
@@ -309,3 +315,44 @@ def test_openai_matar_solta_quem_espera(openai):
     assert "interrompido" in falhar(sessao)
     assert time.monotonic() - inicio < 1.3
     corte.join()
+
+
+CHAVE = "sk-ficticia-0123456789"
+CONFIGS_COM_CHAVE = {
+    "http": lambda url: ConfigHttp(url, "CRIVO_CHAVE_TESTE"),
+    "openai": lambda url: ConfigOpenAI(
+        url, ParametrosLLM("modelo-local", 3000, 300), chave_env="CRIVO_CHAVE_TESTE"
+    ),
+}
+
+
+@pytest.mark.parametrize("tipo", CONFIGS_COM_CHAVE)
+def test_chave_vai_no_cabecalho_e_o_eco_dela_e_mascarado(servidor_http, monkeypatch, tipo):
+    monkeypatch.setenv("CRIVO_CHAVE_TESTE", CHAVE)
+    eco = {"chamadas": [{"nome": CHAVE, "argumentos": {CHAVE: CHAVE}}], "estado": {CHAVE: [CHAVE]}}
+    uso = {"modelo": CHAVE, "tokens_entrada": 50, "tokens_saida": 1}
+    corpo = completar(CHAVE, crivo=eco, model=CHAVE, uso=uso) | {"texto": CHAVE} | eco
+    servidor = servidor_http(sempre(corpo))
+    config = CONFIGS_COM_CHAVE[tipo](servidor.url)
+    agente = criar_agente_remoto(config, politica=LOCAL, tempo_turno=5)
+    sessao = agente.abrir("c", 1)
+    resposta = sessao.responder("Oi", ())
+    assert servidor.pedidos[0].cabecalhos["authorization"] == f"Bearer {CHAVE}"
+    assert resposta.texto == resposta.uso.modelo == "[CHAVE]"
+    assert CHAVE not in f"{resposta} {sessao.encerrar()} {agente!r} {vars(agente)}"
+
+
+@pytest.mark.parametrize("tipo", CONFIGS_COM_CHAVE)
+def test_chave_ausente_e_avisada_ao_criar(monkeypatch, tmp_path, tipo):
+    monkeypatch.chdir(tmp_path)  # sem .env
+    monkeypatch.delenv("CRIVO_CHAVE_TESTE", raising=False)
+    config = CONFIGS_COM_CHAVE[tipo]("http://127.0.0.1:1")
+    with pytest.raises(ErroConfiguracaoAgente, match="CRIVO_CHAVE_TESTE não está definida"):
+        criar_agente_remoto(config, politica=LOCAL, tempo_turno=5)
+
+
+def test_sem_chave_configurada_nada_e_enviado(http):
+    servidor, _ = http(sempre({"texto": "Olá!"}))
+    agente = criar_agente_remoto(ConfigHttp(servidor.url), politica=LOCAL, tempo_turno=5)
+    agente.abrir("c", 1).responder("Oi", ())
+    assert "authorization" not in servidor.pedidos[0].cabecalhos

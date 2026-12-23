@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import SecretStr
 
 from crivo.adaptadores import ErroConfiguracaoAgente, ErroDoAgente, _conferir_resposta
+from crivo.config import ErroConfiguracao, ler_chave
 from crivo.config_remota import ConfigAgente, ConfigHttp, ConfigOpenAI, descrever
 from crivo.contratos import ChamadaFerramenta, RespostaAgente, Turno, Uso
 from crivo.llm import ClienteLLM, ErroLLM
@@ -247,3 +248,16 @@ def _conferir_uso_e_chamadas(
     return RespostaAgente(
         resposta.texto, None if chamadas is None else resposta.chamadas, resposta.uso
     )
+
+
+def criar_agente_remoto(
+    config: ConfigAgente, *, politica: Politica, tempo_turno: float
+) -> AgenteHttp | AgenteOpenAI:
+    """Lê a chave agora, para que a falta dela apareça antes de qualquer conversa."""
+    try:
+        chave = None if config.chave_env is None else ler_chave(config.chave_env)
+    except ErroConfiguracao as erro:
+        raise ErroConfiguracaoAgente(str(erro)) from None
+    if isinstance(config, ConfigHttp):
+        return AgenteHttp(config, politica=politica, tempo_turno=tempo_turno, chave=chave)
+    return AgenteOpenAI(config, politica=politica, tempo_turno=tempo_turno, chave=chave)
