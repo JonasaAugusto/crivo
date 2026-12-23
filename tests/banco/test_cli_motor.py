@@ -8,12 +8,15 @@ from pathlib import Path
 import pytest
 from alembic import command
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from crivo.banco.conexao import config_alembic, criar_motor
 from crivo.banco.fila import trava_execucao
 from crivo.banco.modelos import Conversa, Execucao, ExecucaoLado
 from crivo.cenarios import carregar_conjunto
+from crivo.cli import app
+from crivo.cli_ptbr import executar_app
 from crivo.execucao import ConfigExecucao, LadoConfig, criar
 
 LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
@@ -267,8 +270,10 @@ def test_retomar_termina_sem_os_arquivos_dos_cenarios(crivo, banco_proprio, past
     executar_sql(banco_proprio, "ALTER TABLE conversa ADD CONSTRAINT teste CHECK (ordem < 2)")
     opcoes = ("--agente", agente("return 'ok'"), "--concorrencia", 1)
     parada = crivo("rodar", pasta, *opcoes, url=banco_proprio)
-    saiu(parada, 2)
+    mensagem = saiu(parada, 2)
     execucao = id_mostrado(parada)
+    assert "ficou como interrompida. Erro no Crivo: IntegrityError." in mensagem
+    assert mensagem.endswith(f"\n  crivo retomar {execucao} --concorrencia 1\n")
     executar_sql(banco_proprio, "ALTER TABLE conversa DROP CONSTRAINT teste")
     shutil.rmtree(pasta)
 
@@ -281,6 +286,57 @@ def test_retomar_termina_sem_os_arquivos_dos_cenarios(crivo, banco_proprio, past
 
     mensagem = saiu(crivo("retomar", execucao, url=banco_proprio), 2)
     assert "já está concluída" in mensagem
+
+
+def test_pausa_por_teto_e_retomada_com_teto_maior(crivo, banco_proprio, pasta, pago):
+    # Cabem duas conversas de 3,50.
+    opcoes = ("--teto", "7,00", "--concorrencia", 16)
+    pausada = crivo("rodar", pasta, *pago, *opcoes, url=banco_proprio)
+    mensagem = saiu(pausada, 2)
+    execucao = id_mostrado(pausada)
+    assert "ficou como pausada por teto" in mensagem
+    assert "Conversas já gravadas: 2 de 5." in mensagem
+    comando = f"crivo retomar {execucao} --concorrencia 16 --teto VALOR"
+    assert mensagem.endswith(f"\n  {comando}\n")
+    assert "Gasto contabilizado: BRL 7,0000; teto: BRL 7,0000" in pausada.stdout
+    resumo = crivo("resumo", execucao, url=banco_proprio)
+    saiu(resumo, 0)
+    assert "Estado: pausada por teto" in resumo.stdout
+
+    baixo = saiu(crivo("retomar", execucao, "--teto", 7, url=banco_proprio), 2)
+    assert "maior que o gasto atual" in baixo
+    argumentos = comando.replace("VALOR", "17,50").split()[1:]
+    processo = crivo(*argumentos, url=banco_proprio)
+    saiu(processo, 0)
+    assert "Conversas já concluídas: 2. Faltam: 3." in processo.stdout
+    assert "Gasto contabilizado: BRL 17,5000; teto: BRL 17,5000" in processo.stdout
+    assert consultar(banco_proprio, *CONVERSAS_E_TAREFAS) == [5, 5]
+
+
+@pytest.mark.parametrize(
+    ("erro", "codigo", "trecho"),
+    [
+        (KeyboardInterrupt(), 130, "Interrompido."),
+        (OperationalError("SELECT segredo", {}, Exception("senha")), 2, "Falha no banco"),
+    ],
+)
+def test_parada_sem_resumo_tambem_diz_como_continuar(
+    banco_url, monkeypatch, capsys, tmp_path, erro, codigo, trecho
+):
+    # O Ctrl+C e a queda de verdade são testados com o motor; aqui, só o que a CLI diz.
+    def quebrar(*_, **__):
+        raise erro
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CRIVO_BANCO_URL", banco_url)
+    monkeypatch.setattr("crivo.cli.continuar", quebrar)
+    assert executar_app(app, ["rodar", str(LANCHONETE)]) == codigo
+    saida = capsys.readouterr()
+    execucao = re.search(ID, saida.out)[0]
+    assert trecho in saida.err
+    assert saida.err.endswith(f"Para continuar:\n  crivo retomar {execucao}\n")
+    assert "segredo" not in saida.err
+    assert "senha" not in saida.err
 
 
 def test_retomar_recusa_id_malformado_inexistente_ou_em_uso(crivo, banco_url):

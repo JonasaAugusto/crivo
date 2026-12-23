@@ -61,8 +61,12 @@ def _escrever(texto: str = "", *, erro: bool = False) -> None:
 
 
 @contextmanager
-def _erros_claros() -> Iterator[None]:
-    """Problema esperado sai com código 2 e instrução, sem traceback."""
+def _erros_claros(continuar_com: str | None = None) -> Iterator[None]:
+    """Problema esperado sai com código 2 e instrução, sem traceback.
+
+    `continuar_com` é o comando que retoma a execução, se ela já existir.
+    """
+    proximo = f"\nPara continuar:\n  {continuar_com}" if continuar_com else ""
     try:
         yield
     except (
@@ -77,8 +81,9 @@ def _erros_claros() -> Iterator[None]:
     except (SQLAlchemyError, CommandError) as erro:
         # Sem o texto original, que pode trazer dados ou detalhes da conexão.
         mensagem = f"Falha no banco ({type(erro).__name__}). Confira CRIVO_BANCO_URL e a versão."
+        mensagem += proximo
     except KeyboardInterrupt:
-        _escrever("Interrompido.", erro=True)
+        _escrever(f"Interrompido.{proximo}", erro=True)
         raise typer.Exit(130) from None
     else:
         return
@@ -167,23 +172,32 @@ def _conduzir(
     max_saida: int | None = None,
 ) -> None:
     """Faz as conversas que faltam, mostra cada uma e termina com o resumo."""
-    final = continuar(
-        motor,
-        execucao.execucao_id,
-        concorrencia=concorrencia,
-        teto=teto,
-        max_entrada=max_entrada,
-        max_saida=max_saida,
-        ao_concluir=lambda conversa: _mostrar(conversa, execucao),
-    )
+    comando = f"crivo retomar {execucao.execucao_id}"
+    if concorrencia != CONCORRENCIA_PADRAO:  # não fica gravada na execução
+        comando += f" --concorrencia {concorrencia}"
+    with _erros_claros(continuar_com=comando):
+        final = continuar(
+            motor,
+            execucao.execucao_id,
+            concorrencia=concorrencia,
+            teto=teto,
+            max_entrada=max_entrada,
+            max_saida=max_saida,
+            ao_concluir=lambda conversa: _mostrar(conversa, execucao),
+        )
     _escrever()
     _escrever(formatar_resumo(_ler_resumo(motor, execucao.execucao_id)))
     _escrever()
     _escrever(AVISO)
     if final.estado != "concluida":
+        if final.estado == "pausada_por_teto":
+            proximo = f"Para continuar, troque VALOR por um teto maior:\n  {comando} --teto VALOR"
+        else:
+            proximo = f"Depois de corrigir a causa, continue com:\n  {comando}"
         raise ErroExecucao(
-            f"A execução {final.execucao_id} ficou como {final.estado}. {final.motivo} "
-            f"Conversas já gravadas: {final.concluidas} de {final.total}."
+            f"A execução {final.execucao_id} ficou como {final.estado.replace('_', ' ')}. "
+            f"{final.motivo} Conversas já gravadas: {final.concluidas} de {final.total}.\n"
+            f"{proximo}"
         )
 
 
