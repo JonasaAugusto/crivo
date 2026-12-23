@@ -219,16 +219,19 @@ Troque o id pelo que `crivo rodar` mostrou:
 
 ```sql
 SELECT v.cenario_id,
-       v.numero AS versao,
+       v.numero AS versao_cenario,
+       ta.lado AS versao_agente,
+       ta.repeticao,
        c.encerramento,
        c.estado_final -> 'pedido' AS pedido,
        string_agg(t.papel || ': ' || t.texto, E'\n' ORDER BY t.ordem) AS transcricao
 FROM conversa c
+JOIN tarefa ta ON ta.id = c.tarefa_id
 JOIN cenario_versao v ON v.id = c.cenario_versao_id
 JOIN turno t ON t.conversa_id = c.id
 WHERE c.execucao_id = '00000000-0000-0000-0000-000000000000'
-GROUP BY c.id, v.id
-ORDER BY c.ordem;
+GROUP BY c.id, v.id, ta.id
+ORDER BY ta.ordem;
 ```
 
 O conteúdo completo do cenário usado está em `cenario_versao.conteudo`, e os vereditos, em `veredito`.
