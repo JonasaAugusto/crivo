@@ -31,7 +31,15 @@ from crivo.banco.orcamento import (
 from crivo.banco.repositorio import DadosLado, criar_execucao
 from crivo.banco.resumo import resumir
 from crivo.cenarios import Cenario
-from crivo.contratos import PararConversa, RespostaAgente, Uso
+from crivo.contratos import (
+    FalaCliente,
+    FalaInvalida,
+    PararConversa,
+    RespostaAgente,
+    SimuladorIndisponivel,
+    SimuladorInstavel,
+    Uso,
+)
 from crivo.conversa import conversar
 from crivo.medidor import FalhaDoMotor, LimiteDeclaradoExcedido, MedidorBanco, TetoAtingido
 from crivo.precos import PERFIL_ROTEIRO, ErroPrecos, PerfilChamada, Preco, TabelaPrecos
@@ -221,8 +229,10 @@ TABELA = TabelaPrecos("USD", {"pago": Preco(D(1000), D(2000)), "caro": Preco(D(1
 PAGO = PerfilChamada("pago", TABELA.modelos["pago"], 100, 100)
 
 
-def medidor_de(motor, tarefa, agente=PAGO, parar=None, tabela=TABELA) -> MedidorBanco:
-    perfis = {"agente": agente, "simulador": PERFIL_ROTEIRO, "juiz": PAGO}
+def medidor_de(
+    motor, tarefa, agente=PAGO, parar=None, tabela=TABELA, simulador=PERFIL_ROTEIRO
+) -> MedidorBanco:
+    perfis = {"agente": agente, "simulador": simulador, "juiz": PAGO}
     return MedidorBanco(motor, tarefa, perfis, tabela, parar or threading.Event())
 
 
@@ -479,3 +489,92 @@ def test_banco_fora_do_ar_na_reserva_nao_vira_erro_do_agente_nem_mostra_a_conexa
         conversar_medido(fora, tarefa, agente_que_informa)
     assert "segredo" not in str(erro.value)
     assert erro.value.__suppress_context__
+
+
+# Falas descartadas do cliente por LLM
+
+
+def conversar_com_cliente(motor, tarefa, *itens, **opcoes):
+    """O cliente pago dá os itens em ordem, lançando os que são erros."""
+    fila = list(itens)
+
+    class Cliente:
+        def falar(self, historico):
+            item = fila.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    return conversar(
+        cenario_de_dois_turnos(),
+        AgenteFuncao(lambda m, c: "siga"),
+        Cliente(),
+        conversa_id="c",
+        semente=1,
+        medidor=medidor_de(motor, tarefa, agente=PerfilChamada(), simulador=PAGO),
+        **opcoes,
+    )
+
+
+def do_cliente(motor, tarefa):
+    return [
+        (c.estado, c.tokens_entrada, c.tokens_saida, c.custo, c.debitado)
+        for c in chamadas(motor, tarefa)
+        if c.papel == "simulador"
+    ]
+
+
+FIM = FalaCliente("valeu", "satisfeito", Uso("pago", 10, 20))
+
+
+def test_fala_descartada_com_uso_debita_o_custo_real(motor):
+    (tarefa,) = preparar(motor)
+    itens = (FalaInvalida("a", Uso("pago", 10, 30)), FalaInvalida("b", Uso(None, 0, 0)), FIM)
+    assert conversar_com_cliente(motor, tarefa, *itens).encerramento == "satisfeito"
+    assert do_cliente(motor, tarefa) == [
+        ("falhou", 10, 30, D("0.07"), D("0.07")),
+        ("falhou", 0, 0, 0, 0),
+        ("concluida", 10, 20, D("0.05"), D("0.05")),
+    ]
+    assert saldo(motor, tarefa) == (D("0.12"), 0)
+
+
+@pytest.mark.parametrize(
+    ("falha", "tokens"),
+    [
+        (FalaInvalida("sem uso"), None),
+        (FalaInvalida("incompleto", Uso("pago", 10, None)), 10),
+        (SimuladorInstavel("fora do ar"), None),
+    ],
+)
+def test_falha_do_cliente_sem_uso_debita_a_reserva_inteira(motor, falha, tokens):
+    (tarefa,) = preparar(motor)
+    conversar_com_cliente(motor, tarefa, falha, FIM, esperar=lambda s: None)
+    assert do_cliente(motor, tarefa)[0] == ("falhou", tokens, None, None, D("0.3"))
+    assert saldo(motor, tarefa) == (D("0.35"), 0)
+
+
+def test_provedor_que_nao_volta_debita_as_tres_reservas(motor):
+    (tarefa,) = preparar(motor)
+    with pytest.raises(SimuladorIndisponivel):
+        conversar_com_cliente(
+            motor, tarefa, *[SimuladorInstavel("fora")] * 3, esperar=lambda s: None
+        )
+    assert do_cliente(motor, tarefa) == [("falhou", None, None, None, D("0.3"))] * 3
+    assert saldo(motor, tarefa) == (D("0.9"), 0)
+
+
+def test_fala_descartada_acima_do_declarado_e_gravada_e_para(motor):
+    (tarefa,) = preparar(motor)
+    with pytest.raises(LimiteDeclaradoExcedido, match="simulador"):
+        conversar_com_cliente(motor, tarefa, FalaInvalida("a", Uso("pago", 100, 101)), FIM)
+    assert do_cliente(motor, tarefa) == [("falhou", 100, 101, D("0.302"), D("0.302"))]
+    assert saldo(motor, tarefa) == (D("0.302"), 0)
+
+
+def test_teto_vale_para_cada_tentativa(motor):
+    (tarefa,) = preparar(motor, teto="0.6")
+    with pytest.raises(TetoAtingido):
+        conversar_com_cliente(motor, tarefa, *[FalaInvalida("sem uso")] * 3)
+    assert len(do_cliente(motor, tarefa)) == 2
+    assert saldo(motor, tarefa) == (D("0.6"), 0)

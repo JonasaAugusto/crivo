@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from crivo.banco.fila import TarefaPerdida, TarefaRetirada
 from crivo.banco.modelos import PapelChamada
 from crivo.banco.orcamento import Reserva, espaco_definitivamente_esgotado, liquidar, reservar
-from crivo.contratos import ComUso, PararConversa, Uso
+from crivo.contratos import ComUso, FalaInvalida, PararConversa, Uso
 from crivo.precos import PerfilChamada, TabelaPrecos, calcular_custo
 
 _INTERVALO_ESPERA = 0.05
@@ -67,6 +67,13 @@ class MedidorBanco:
         inicio = time.monotonic()
         try:
             resposta = chamada()
+        except FalaInvalida as falha:
+            # O LLM respondeu, e o provedor cobra também a resposta recusada.
+            latencia_ms = _desde(inicio)
+            custo = self._calcular(perfil, falha.uso)
+            self._acertar(reserva, "falhou", falha.uso, custo, latencia_ms)
+            self._conferir_maximo(papel, perfil, reserva, custo)
+            raise
         except Exception:
             self._acertar(reserva, "falhou", None, None, _desde(inicio))
             raise
@@ -78,6 +85,12 @@ class MedidorBanco:
         latencia_ms = _desde(inicio)
         custo = self._calcular(perfil, resposta.uso)
         self._acertar(reserva, "concluida", resposta.uso, custo, latencia_ms)
+        self._conferir_maximo(papel, perfil, reserva, custo)
+        return resposta
+
+    def _conferir_maximo(
+        self, papel: PapelChamada, perfil: PerfilChamada, reserva: Reserva, custo: Decimal | None
+    ) -> None:
         # Sem modelo declarado não há promessa a conferir, nem teto.
         if perfil.modelo is not None and custo is not None and custo > reserva.maximo:
             raise LimiteDeclaradoExcedido(
@@ -85,7 +98,6 @@ class MedidorBanco:
                 f"{reserva.maximo:f}. O valor real foi registrado. Corrija o modelo ou os máximos "
                 "de tokens antes de continuar."
             )
-        return resposta
 
     def _reservar(self, papel: PapelChamada, turno: int, perfil: PerfilChamada) -> Reserva:
         maximo = self._maximos[papel]
