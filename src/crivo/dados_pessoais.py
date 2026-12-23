@@ -47,6 +47,17 @@ _CNPJ_ALFANUMERICO = re.compile(
     re.ASCII | re.IGNORECASE,
 )
 
+_UUID = re.compile(
+    r"[\da-f]{8}[ \n]{0,3}-[ \n]{0,3}(?:[\da-f]{4}[ \n]{0,3}-[ \n]{0,3}){3}[\da-f]{12}",
+    re.ASCII | re.IGNORECASE,
+)
+# Sem os hífens, 32 letras e números também podem ser um código qualquer. Só valem as posições
+# fixas da versão 4, que é a das chaves aleatórias.
+_UUID_SEM_HIFEN = re.compile(
+    r"(?<![\da-z])[\da-f]{8}[ \n]{0,3}[\da-f]{4}[ \n]{0,3}4[\da-f]{3}[ \n]{0,3}[89ab][\da-f]{3}"
+    r"[ \n]{0,3}[\da-f]{12}(?![\da-z])",
+    re.ASCII | re.IGNORECASE,
+)
 # Do arroba em diante. O nome antes dele é lido de trás para a frente, para não varrer o texto
 # inteiro a cada letra.
 _DO_ARROBA = re.compile(
@@ -104,6 +115,10 @@ def _procurar(padrao: re.Pattern[str], valido: Callable[[str], bool]) -> _Detect
     return detectar
 
 
+def _todos(padrao: re.Pattern[str]) -> _Detector:
+    return lambda texto: (achado.span() for achado in padrao.finditer(texto))
+
+
 def _emails(texto: str) -> Iterator[_Trecho]:
     livre = 0
     for achado in _DO_ARROBA.finditer(texto):
@@ -124,6 +139,8 @@ def _emails(texto: str) -> Iterator[_Trecho]:
 # A ordem importa: o que um tipo acha não é visto pelos seguintes.
 _DETECTORES: tuple[tuple[str, _Detector], ...] = (
     ("E-MAIL", _emails),
+    ("CHAVE PIX", _todos(_UUID)),
+    ("CHAVE PIX", _todos(_UUID_SEM_HIFEN)),
     ("CNPJ", _procurar(_CNPJ, _cnpj_valido)),
     ("CNPJ", _procurar(_CNPJ_ALFANUMERICO, _cnpj_valido)),
     ("CPF", _procurar(_CPF, _cpf_valido)),

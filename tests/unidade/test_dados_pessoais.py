@@ -182,3 +182,41 @@ def test_email_colado_leva_as_palavras_vizinhas():
 )
 def test_o_que_nao_e_email(texto):
     assert mascarar_texto(texto) == texto
+
+
+CHAVE = "00c0ffee1234" + "4abc" + "8def" + "0123456789ab"
+
+
+@pytest.mark.parametrize(
+    "modelo",
+    [
+        "########-####-####-####-############",
+        "########\u2011####\u2011####\u2011####\u2011############",
+        "########-####-\n####-####-############",
+        "######## - #### - #### - #### - ############",
+        "################################",
+        "######## #### #### #### ############",
+        "########\n####\n####\n####\n############",
+    ],
+)
+def test_chave_pix_aleatoria(modelo):
+    molduras = [m for m in MOLDURAS if "ok" not in m]
+    confere(formatar(modelo, CHAVE), "[CHAVE PIX]", molduras)
+    confere(formatar(modelo, CHAVE.upper()), "[CHAVE PIX]", molduras)
+
+
+def test_chave_pix_colada_em_palavras():
+    chave = formatar("########-####-####-####-############", CHAVE)
+    assert mascarar_texto(f"chave{chave}obrigada") == "chave[CHAVE PIX]obrigada"
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "commit 0614f2c1811d1b847871d1a37d42a24655831289",  # 40 posições
+        "resumo " + CHAVE[:12] + "1" + CHAVE[13:],  # não é versão 4
+        "PED-2026-0001-0002-000300040005",
+    ],
+)
+def test_o_que_nao_e_chave_pix(texto):
+    assert mascarar_texto(texto) == texto
