@@ -2,7 +2,7 @@ import pytest
 from pydantic import SecretStr
 
 from crivo.contratos import Uso
-from crivo.llm import ClienteLLM, ErroLLM, ParametrosLLM, RespostaLLM
+from crivo.llm import ClienteLLM, ErroLLM, ParametrosLLM, RespostaLLM, estimar_entrada
 from crivo.rede import ErroRede, Politica
 
 LOCAL = Politica()
@@ -196,3 +196,49 @@ def test_falha_de_rede_chega_como_erro_de_rede(servidor_http):
     with pytest.raises(ErroRede) as erro:
         cliente.completar(MENSAGENS, semente=1)
     assert erro.value.passageiro and servidor.conexoes == 1
+
+
+def test_estimativa_conta_bytes_mensagens_e_esquema():
+    assert estimar_entrada([]) == 0
+    assert estimar_entrada([{"role": "user", "content": "12345"}]) == 2 + 8
+    assert estimar_entrada([{"role": "user", "content": "ação"}]) == 3 + 8  # 6 bytes
+    assert estimar_entrada([{"role": "user", "content": "\ud83c"}] * 2) == 1 + 16
+    assert estimar_entrada([], {"a": "é"}) == 5  # {"a": "é"} tem 11 bytes
+
+
+@pytest.mark.parametrize(
+    ("limites", "motivo"),
+    [
+        ({"max_entrada": 107}, "`max_entrada`, que é 107"),
+        ({"max_entrada": 108, "max_saida": 93, "contexto": 200}, "`contexto`, que é 200"),
+        ({"max_entrada": 108, "max_saida": 92, "contexto": 200}, None),
+    ],
+)
+def test_conversa_grande_demais_nao_e_enviada(api, limites, motivo):
+    servidor, cliente = api(resposta(), **limites)
+    mensagens = [{"role": "user", "content": "a" * 250}]  # 100 + 8 tokens estimados
+    if motivo is None:
+        cliente.completar(mensagens, semente=1)
+        assert servidor.conexoes == 1
+        return
+    erro = falhar(cliente, mensagens)
+    assert motivo in str(erro) and erro.uso is None
+    assert servidor.conexoes == 0
+
+
+def test_corte_silencioso_do_ollama_e_percebido(api):
+    # Medido no Ollama 0.40.2: 30 mil palavras voltaram com status 200 e 2050 tokens lidos.
+    uso = {"prompt_tokens": 2050, "completion_tokens": 12, "total_tokens": 2062}
+    _, cliente = api(resposta(uso=uso), max_entrada=120_000, contexto=131_072)
+    longas = [MENSAGENS[0], {"role": "user", "content": "pizza " * 30_000}]
+    erro = falhar(cliente, longas)
+    assert "cortou a conversa" in str(erro) and "contexto" in str(erro)
+    assert erro.uso == Uso("qwen3.5:9b", 2050, 12)
+
+
+def test_corte_e_percebido_a_partir_de_um_oitavo(api):
+    mensagens = [{"role": "user", "content": "a" * 1980}]  # 792 + 8 tokens estimados
+    _, cliente = api(resposta(uso={"prompt_tokens": 100}))
+    assert cliente.completar(mensagens, semente=1).uso.tokens_entrada == 100
+    _, cliente = api(resposta(uso={"prompt_tokens": 99}))
+    assert "cortou" in str(falhar(cliente, mensagens))

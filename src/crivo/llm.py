@@ -3,6 +3,8 @@
 Não guarda histórico, não tenta de novo e não registra nada em log: quem chama decide.
 """
 
+import json
+import math
 import threading
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -71,6 +73,8 @@ class ClienteLLM:
         esquema: dict[str, Any] | None = None,
     ) -> RespostaLLM:
         """Pede a próxima mensagem. Lança ErroLLM ou, se a troca falhar, ErroRede."""
+        estimativa = estimar_entrada(mensagens, esquema)
+        self._conferir_tamanho(estimativa)
         resposta = enviar_json(
             self._destino,
             self._montar(mensagens, semente, esquema),
@@ -79,7 +83,21 @@ class ClienteLLM:
             chave=self._chave,
             corte=self._corte,
         )
-        return self._interpretar(resposta)
+        return self._interpretar(resposta, estimativa)
+
+    def _conferir_tamanho(self, estimativa: int) -> None:
+        """Recusa antes de enviar: alguns servidores, como o Ollama, cortam sem avisar."""
+        parametros = self._parametros
+        if estimativa > parametros.max_entrada:
+            raise ErroLLM(
+                f"a conversa tem cerca de {estimativa} tokens e passa de `max_entrada`, que é "
+                f"{parametros.max_entrada}."
+            )
+        if estimativa + parametros.max_saida > parametros.contexto:
+            raise ErroLLM(
+                f"a conversa, com cerca de {estimativa} tokens, e a resposta, com até "
+                f"{parametros.max_saida}, não cabem em `contexto`, que é {parametros.contexto}."
+            )
 
     def _montar(
         self, mensagens: list[dict[str, str]], semente: int, esquema: dict[str, Any] | None
@@ -102,8 +120,14 @@ class ClienteLLM:
             }
         return pedido
 
-    def _interpretar(self, resposta: Any) -> RespostaLLM:
+    def _interpretar(self, resposta: Any, estimativa: int) -> RespostaLLM:
         uso = _ler_uso(resposta)
+        if uso.tokens_entrada is not None and uso.tokens_entrada * 8 < estimativa:
+            raise ErroLLM(
+                f"o servidor leu só {uso.tokens_entrada} tokens de cerca de {estimativa}: ele "
+                "cortou a conversa. Confira o tamanho do contexto configurado no servidor.",
+                uso=uso,
+            )
         try:
             escolha = resposta["choices"][0]
             mensagem = escolha["message"]
@@ -126,6 +150,20 @@ class ClienteLLM:
         if not texto.strip() and not pediu_ferramenta:
             raise ErroLLM("o modelo devolveu uma resposta vazia.", uso=uso)
         return RespostaLLM(texto, uso, fim, pediu_ferramenta, resposta.get("crivo"))
+
+
+def estimar_entrada(mensagens: list[dict[str, str]], esquema: dict[str, Any] | None = None) -> int:
+    """Estimativa de tokens, de propósito para mais.
+
+    Textos em português medidos com o qwen3.5:9b deram cerca de 3,5 bytes por token; aqui se usam
+    2,5, mais 8 tokens por mensagem para as marcações do modelo. Outro modelo pode variar.
+    """
+    textos = [mensagem["content"] for mensagem in mensagens]
+    if esquema is not None:
+        textos.append(json.dumps(esquema, ensure_ascii=False))
+    # Um emoji partido ao meio, vindo de um agente, não tem forma em UTF-8 e pararia a conta.
+    tamanho = sum(len(texto.encode(errors="replace")) for texto in textos)
+    return math.ceil(tamanho / 2.5) + 8 * len(mensagens)
 
 
 def _ler_uso(resposta: Any) -> Uso:
