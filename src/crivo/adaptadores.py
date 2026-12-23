@@ -13,6 +13,7 @@ from crivo.contratos import (
     RespostaAgente,
     Turno,
 )
+from crivo.json_seguro import marcar_nao_finitos
 
 LIMITE_ERRO = 500
 
@@ -31,9 +32,12 @@ def descrever_erro(erro: BaseException) -> str:
 
 
 def _copiar_json(valor: Any, onde: str) -> Any:
-    """Cópia profunda pela forma JSON: tuplas viram listas e chaves viram textos."""
+    """Cópia profunda pela forma JSON: tuplas viram listas e chaves viram textos.
+
+    NaN e infinitos viram uma marca visível: um número ruim não descarta o resto do estado.
+    """
     try:
-        return json.loads(json.dumps(valor, allow_nan=False))
+        return json.loads(json.dumps(marcar_nao_finitos(valor), allow_nan=False))
     except (TypeError, ValueError, RecursionError) as erro:
         raise TypeError(f"{onde} não pode ser convertido em JSON ({erro})") from erro
 
@@ -70,9 +74,13 @@ class _SessaoFuncao:
 
     def responder(self, mensagem: str, historico: tuple[Turno, ...]) -> RespostaAgente:
         contexto = ContextoAgente(self._conversa_id, self._semente, historico, self._estado)
-        retorno = self._funcao(mensagem, contexto)
-        if inspect.isawaitable(retorno):
-            retorno = asyncio.run(_aguardar(retorno))
+        try:
+            retorno = self._funcao(mensagem, contexto)
+            if inspect.isawaitable(retorno):
+                retorno = asyncio.run(_aguardar(retorno))
+        except SystemExit as erro:
+            # Senão, um sys.exit() no agente encerraria o Crivo, até com código de sucesso.
+            raise RuntimeError(f"o agente chamou sys.exit({erro.code!r})") from erro
         return _conferir_resposta(retorno)
 
     def encerrar(self) -> dict[str, Any]:
@@ -98,7 +106,7 @@ def carregar_agente(referencia: str) -> AgenteFuncao:
         )
     try:
         modulo = importlib.import_module(modulo_nome)
-    except Exception as erro:
+    except (Exception, SystemExit) as erro:
         ausente = erro.name if isinstance(erro, ModuleNotFoundError) else None
         if ausente and (modulo_nome == ausente or modulo_nome.startswith(f"{ausente}.")):
             mensagem = f"Módulo do agente não encontrado: {modulo_nome}"

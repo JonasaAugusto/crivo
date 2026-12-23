@@ -14,6 +14,7 @@ from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, Turno, Veredi
 from crivo.cenarios import Cenario, hash_cenario
 from crivo.contratos import ResultadoConversa
 from crivo.contratos import Veredito as VereditoAvaliador
+from crivo.json_seguro import marcar_nao_finitos
 
 # O PostgreSQL não guarda o caractere nulo nem metades soltas de pares UTF-16.
 _NAO_GRAVAVEL = re.compile("[\x00\ud800-\udfff]")
@@ -82,7 +83,7 @@ def gravar_conversa(
         ordem=ordem,
         semente=resultado.semente,
         encerramento=resultado.encerramento,
-        estado_final=_gravavel(resultado.estado_final),
+        estado_final=_gravavel(marcar_nao_finitos(resultado.estado_final)),
         erro=_gravavel(resultado.erro),
         turnos=[
             Turno(
@@ -90,7 +91,10 @@ def gravar_conversa(
                 papel=turno.papel,
                 texto=_gravavel(turno.texto),
                 chamadas=[
-                    {"nome": _gravavel(c.nome), "argumentos": _gravavel(c.argumentos)}
+                    {
+                        "nome": _gravavel(c.nome),
+                        "argumentos": _gravavel(marcar_nao_finitos(c.argumentos)),
+                    }
                     for c in turno.chamadas
                 ],
             )

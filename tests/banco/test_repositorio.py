@@ -1,3 +1,4 @@
+import math
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -67,8 +68,9 @@ def gravar(sessao: Session, execucao: Execucao, versao: CenarioVersao, **extra) 
     return gravar_conversa(sessao, execucao_id=execucao.id, cenario_versao_id=versao.id, **campos)
 
 
-def total(sessao: Session, modelo: type) -> int:
-    return sessao.scalar(select(func.count()).select_from(modelo))
+def total(sessao: Session, modelo: type, *filtros) -> int:
+    """Sempre com filtro: outros testes podem ter gravado no mesmo banco."""
+    return sessao.scalar(select(func.count()).select_from(modelo).where(*filtros))
 
 
 def test_primeiro_registro_cria_a_versao_1_e_repetir_reutiliza(sessao):
@@ -78,7 +80,7 @@ def test_primeiro_registro_cria_a_versao_1_e_repetir_reutiliza(sessao):
     assert primeira.hash == hash_cenario(cenario)
     assert Cenario.model_validate(primeira.conteudo) == cenario
     assert registrar_versao(sessao, novo_cenario()).id == primeira.id
-    assert total(sessao, CenarioVersao) == 1
+    assert total(sessao, CenarioVersao, CenarioVersao.cenario_id == cenario.id) == 1
 
 
 def test_editar_cria_a_versao_2_e_voltar_reutiliza_a_1(sessao):
@@ -155,9 +157,12 @@ def test_turnos_voltam_na_ordem_com_acentos_e_chamadas(sessao):
 
 
 def test_pedido_e_consultavel_por_jsonb(sessao):
-    gravada = gravar(sessao, nova_execucao(sessao), registrar_versao(sessao, novo_cenario()))
+    execucao = nova_execucao(sessao)
+    gravada = gravar(sessao, execucao, registrar_versao(sessao, novo_cenario()))
     filtro = {"pedido": {"itens": [{"produto": "x-salada"}]}}
-    consulta = select(Conversa.id).where(Conversa.estado_final.contains(filtro))
+    consulta = select(Conversa.id).where(
+        Conversa.execucao_id == execucao.id, Conversa.estado_final.contains(filtro)
+    )
     assert sessao.scalars(consulta).all() == [gravada.id]
 
 
@@ -169,9 +174,11 @@ def test_falha_em_um_veredito_desfaz_so_a_conversa_inteira(sessao):
         gravar(sessao, execucao, versao, ordem=1, vereditos=[veredito(), veredito("x", "talvez")])
     # Mesmo que quem chama trate o erro e confirme o resto, nada da conversa fica.
     sessao.commit()
-    assert sessao.scalars(select(Conversa.id)).all() == [anterior.id]
-    assert total(sessao, Turno) == len(TURNOS)
-    assert total(sessao, Veredito) == 1
+    da_execucao = select(Conversa.id).where(Conversa.execucao_id == execucao.id)
+    assert sessao.scalars(da_execucao).all() == [anterior.id]
+    assert total(sessao, Turno, Turno.conversa_id.in_(da_execucao)) == len(TURNOS)
+    assert total(sessao, Veredito, Veredito.conversa_id.in_(da_execucao)) == 1
+    assert total(sessao, Veredito, Veredito.criterio_id == "x") == 0
 
 
 def test_mesma_versao_nao_entra_duas_vezes_na_execucao(sessao):
@@ -206,6 +213,20 @@ def test_caractere_que_o_postgres_recusa_nao_perde_a_conversa(sessao):
     assert conversa.turnos[0].texto == "a\ufffdb"
     assert conversa.turnos[0].chamadas[0]["argumentos"] == {"\ufffd": ["\ufffd"]}
     assert conversa.estado_final == {"x": "\ufffd"}
+
+
+def test_nan_e_infinito_sao_gravados_com_marca(sessao):
+    turno = TurnoConversa("agente", "a", (ChamadaFerramenta("f", {"x": math.inf}),))
+    conversa = gravar(
+        sessao,
+        nova_execucao(sessao),
+        registrar_versao(sessao, novo_cenario()),
+        resultado=resultado(turnos=(turno,), estado_final={"media": math.nan, "ok": [1.5]}),
+    )
+    sessao.expire_all()
+    assert conversa.estado_final == {"media": {"$numero_nao_finito": "NaN"}, "ok": [1.5]}
+    argumentos = conversa.turnos[0].chamadas[0]["argumentos"]
+    assert argumentos == {"x": {"$numero_nao_finito": "Infinity"}}
 
 
 @pytest.mark.parametrize("estado", ["concluida", "falhou"])

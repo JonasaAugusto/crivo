@@ -1,4 +1,5 @@
 import copy
+import time
 from pathlib import Path
 
 import pytest
@@ -39,7 +40,9 @@ def test_exemplo_carrega_com_acentos():
     cenario = carregar_cenario(EXEMPLO)
     assert cenario.id == "pedido-simples"
     assert cenario.fatos_ocultos["endereco"] == "Rua dos Ipês Fictícios, 10"
-    assert [c.tipo for c in cenario.criterios] == ["estado_final", "ferramenta", "texto"]
+    assert [c.tipo for c in cenario.criterios] == ["estado_final", "ferramenta", "texto"] + [
+        "estado_final"
+    ] * 4
 
 
 def test_varios_erros_saem_juntos_com_o_campo(dados, gravar):
@@ -125,6 +128,51 @@ def test_tag_python_recusada_sem_executar(tmp_path, gravar):
     caminho = gravar(f"id: !!python/object/apply:os.mkdir ['{alvo.as_posix()}']\n")
     erros_de(caminho)
     assert not alvo.exists()
+
+
+def _bomba(folha, niveis=30):
+    linhas = [f"a0: &a0 {folha}"]
+    linhas += [f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, niveis)]
+    return "\n".join(linhas)
+
+
+@pytest.mark.parametrize(
+    ("conteudo", "trecho"),
+    [
+        (_bomba("x"), "aliases"),
+        ("a: &a " + "x" * 50_000 + "\nb: [" + "*a, " * 1000 + "]", "aliases"),
+        (
+            "a0: &a0 {x: 1}\n"
+            + "\n".join(f"a{i}: &a{i} {{<<: [*a{i - 1}, *a{i - 1}]}}" for i in range(1, 30)),
+            "aliases",
+        ),
+        ("a: &a [*a]", "alias aponta"),
+        ("a: " + "[" * 60 + "]" * 60, "níveis demais"),
+        ("a: " + "[" * 50_000, "níveis demais"),
+        ("a0: &a0 [x]\n" + "\n".join(f"a{i}: &a{i} [*a{i - 1}]" for i in range(1, 60)), "níveis"),
+        ("id: a\n" + "# comentário\n" * 20_000, "grande demais"),
+    ],
+    ids=["binaria", "texto", "mesclagem", "ciclo", "niveis", "recursao", "cadeia", "arquivo"],
+)
+def test_yaml_hostil_e_recusado_rapido(gravar, conteudo, trecho):
+    inicio = time.perf_counter()
+    assert trecho in erros_de(gravar(conteudo))["(arquivo)"]
+    assert time.perf_counter() - inicio < 5
+
+
+def test_alias_comum_continua_aceito(dados, gravar):
+    texto = yaml.safe_dump(dados, allow_unicode=True, sort_keys=False)
+    texto = texto.replace("- Só isso", "- &fim Só isso").replace("- É só", "- *fim")
+    assert "*fim" in texto
+    falas = carregar_cenario(gravar(texto)).roteiro.respostas[0].falas
+    assert falas == ["Só isso", "Só isso"]
+
+
+@pytest.mark.parametrize("valor", [".nan", "-.inf", "0x" + "f" * 6000, '"a\\0b"', '"\\ud800"'])
+def test_valor_que_o_banco_nao_guarda_aponta_o_campo(dados, gravar, valor):
+    dados["criterios"][0]["igual"] = ["TROCAR"]
+    texto = yaml.safe_dump(dados, allow_unicode=True).replace("TROCAR", valor)
+    assert set(erros_de(gravar(texto))) == {"criterios[0].igual[0]"}
 
 
 def test_ids_de_criterio_repetidos(dados, gravar):

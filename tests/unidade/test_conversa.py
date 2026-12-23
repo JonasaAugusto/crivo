@@ -130,7 +130,7 @@ def test_erro_do_agente_preserva_turnos(falha, trecho):
     assert resultado.estado_final == {"vistas": 2}
 
 
-@pytest.mark.parametrize("valor", [{1, 2}, math.nan, object()])
+@pytest.mark.parametrize("valor", [{1, 2}, object()])
 def test_estado_que_nao_e_json(valor):
     def agente(mensagem, contexto):
         contexto.estado["x"] = valor
@@ -141,6 +141,34 @@ def test_estado_que_nao_e_json(valor):
     assert "JSON" in resultado.erro
     assert resultado.estado_final == {}
     assert len(resultado.turnos) == 3
+
+
+def test_nan_e_infinito_ficam_marcados_sem_perder_o_resto():
+    def agente(mensagem, contexto):
+        contexto.estado.update(ok=1, medias=(math.nan, math.inf, -math.inf, 1.5))
+        return RespostaAgente("tchau", (ChamadaFerramenta("f", {"x": math.nan}),))
+
+    resultado = rodar(montar([TCHAU]), agente)
+    assert resultado.encerramento != "erro_agente"
+    assert resultado.estado_final == {
+        "ok": 1,
+        "medias": [
+            {"$numero_nao_finito": "NaN"},
+            {"$numero_nao_finito": "Infinity"},
+            {"$numero_nao_finito": "-Infinity"},
+            1.5,
+        ],
+    }
+    assert resultado.turnos[1].chamadas[0].argumentos == {"x": {"$numero_nao_finito": "NaN"}}
+
+
+def test_sys_exit_do_agente_vira_erro_da_conversa():
+    def agente(mensagem, contexto):
+        raise SystemExit(0)
+
+    resultado = rodar(montar([TCHAU]), agente)
+    assert resultado.encerramento == "erro_agente"
+    assert "sys.exit(0)" in resultado.erro
 
 
 def test_erro_longo_e_cortado():

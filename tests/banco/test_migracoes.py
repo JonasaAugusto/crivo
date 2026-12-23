@@ -71,12 +71,12 @@ def _textos(regra: str) -> set[str]:
     ],
 )
 def test_versao_de_cenario_e_imutavel(sessao, comando):
-    sessao.add(CenarioVersao(cenario_id="a", numero=1, hash="h", conteudo={"x": 1}))
+    sessao.add(CenarioVersao(cenario_id="imutavel", numero=1, hash="h", conteudo={"x": 1}))
     sessao.commit()
     with pytest.raises(IntegrityError, match="imutável"):
         sessao.execute(text(comando))
     sessao.rollback()
-    assert sessao.query(CenarioVersao).one().conteudo == {"x": 1}
+    assert sessao.query(CenarioVersao).filter_by(cenario_id="imutavel").one().conteudo == {"x": 1}
 
 
 def test_banco_pronto(motor):

@@ -348,6 +348,13 @@ def test_pedido_simples_em_20_sementes():
         usuario = UsuarioRoteirizado(cenario, semente)
         resultado = conversar(cenario, agente, usuario, conversa_id="c", semente=semente)
         assert resultado.encerramento == "satisfeito"
-        assert resultado.estado_final["pedido"] == cenario.criterios[0].igual
+        assert resultado.estado_final["pedido"] == {
+            "status": "confirmado",
+            "itens": [{"produto": "x-salada", "quantidade": 2}],
+            "endereco": "Rua dos Ipês Fictícios, 10",
+            "pagamento": "pix",
+            "troco_para_centavos": None,
+            "total_centavos": 4900,
+        }
         transcricoes.add(tuple(t.texto for t in resultado.turnos))
     assert len(transcricoes) > 1

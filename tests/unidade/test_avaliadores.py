@@ -173,7 +173,7 @@ def rodar_exemplo(funcao):
 
 def test_lanchonete_passa_em_tudo():
     _, vereditos = rodar_exemplo(responder)
-    assert [v.resultado for v in vereditos] == ["passou"] * 3
+    assert [v.resultado for v in vereditos] == ["passou"] * 7
 
 
 def test_agente_defeituoso_termina_satisfeito_mas_falha():
