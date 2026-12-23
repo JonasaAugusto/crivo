@@ -253,6 +253,11 @@ def _grande_demais(destino: Destino, maximo: int) -> ErroRede:
 def _conferir_resposta(resposta: httpcore.Response, destino: Destino, maximo: int) -> None:
     """Recusa pelo cabeçalho, sem ler o corpo."""
     codigo = resposta.status
+    if 300 <= codigo < 400:
+        raise ErroRede(
+            f"{destino.servidor} respondeu com redirecionamento ({codigo}), e o Crivo não segue "
+            "redirecionamento. Configure o endereço final."
+        )
     if not 200 <= codigo < 300:
         dica = " Confira a chave." if codigo in (401, 403) else ""
         raise ErroRede(

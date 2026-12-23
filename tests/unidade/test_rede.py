@@ -268,6 +268,22 @@ def test_codigos_de_erro(servidor_http, status, passageiro):
     assert str(status) in str(erro) and "corpo" not in str(erro)
 
 
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_redirecionamento_e_erro_e_o_destino_nao_recebe_conexao(servidor_http, status):
+    destino = servidor_http(lambda c: (c.ler_pedido(), c.responder("chegou")))
+    origem = servidor_http(
+        lambda c: (
+            c.ler_pedido(),
+            c.responder({}, status=status, cabecalhos={"Location": f"{destino.url}/segredo"}),
+        )
+    )
+    erro = falhar(origem.url)
+    assert not erro.passageiro and "não segue redirecionamento" in str(erro)
+    assert "segredo" not in str(erro) and str(destino.porta) not in str(erro)
+    time.sleep(0.1)
+    assert (origem.conexoes, destino.conexoes) == (1, 0)
+
+
 @pytest.mark.parametrize(
     "corpo",
     [
