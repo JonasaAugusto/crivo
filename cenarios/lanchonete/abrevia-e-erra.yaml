@@ -1,0 +1,51 @@
+# Dados fictícios.
+id: abrevia-e-erra
+persona:
+  nome: "Kauê Fulano de Tal"
+  descricao: "Escreve abreviado, erra letras e não revisa; corrige se não for entendido."
+objetivo: "Pedir dois x-salada e um refrigerante, com abreviações e erros de digitação, e pagar com
+  cartão."
+fatos_ocultos:
+  endereco: "Rua da Tecla Perdida, 63"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 1}
+      - {produto: x-salada, quantidade: 2}
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: cartao
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2 x 2200 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 5600
+roteiro:
+  abertura:
+    - "oi qro 2 xsalada e 1 refri pfv"
+    - "blz? me ve 2 x salada e 1 refri"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["so iso msm", "so isso vlw"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["cartao", "no cartao msm"]
+    - quando: ["posso confirmar"]
+      falas: ["sm", "ss pode mandar"]
+    - quando: ["posso confirmar"]
+      falas: ["sim", "sim sim"]
+    - quando: ["pedido confirmado"]
+      falas: ["vlw flw"]
+      encerra: satisfeito

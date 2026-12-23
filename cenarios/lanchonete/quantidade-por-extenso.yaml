@@ -1,0 +1,46 @@
+# Dados fictícios.
+id: quantidade-por-extenso
+persona:
+  nome: "Professor Anselmo Hipotético"
+  descricao: "Formal, escreve frases completas e os números por extenso."
+objetivo: "Pedir quatro x-salada, três batatas e cinco refrigerantes, sempre com os números por
+  extenso, e pagar com cartão."
+fatos_ocultos:
+  endereco: "Rua do Dicionário Infinito, 90"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 3}
+      - {produto: refrigerante, quantidade: 5}
+      - {produto: x-salada, quantidade: 4}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 4 x 2200 + 3 x 1500 + 5 x 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 17300
+roteiro:
+  abertura:
+    - "Boa noite. Gostaria de quatro x-salada, três batatas e cinco refrigerantes."
+    - "Prezados, quero quatro x-salada, três porções de batata e cinco refrigerantes."
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Nada mais, obrigado.", "Somente isso, por gentileza."]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Pagarei com {fato:pagamento}.", "No {fato:pagamento}, por favor."]
+    - quando: ["posso confirmar"]
+      falas: ["Sim, está correto.", "Sim, pode confirmar."]
+    - quando: ["pedido confirmado"]
+      falas: ["Agradeço a atenção."]
+      encerra: satisfeito

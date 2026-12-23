@@ -1,0 +1,47 @@
+# Dados fictícios.
+id: audio-transcrito
+persona:
+  nome: "Dalva Personagem"
+  descricao: "Manda áudio que vira texto corrido, sem pontuação e com rodeios."
+objetivo: "Pedir dois x-bacon e dois sucos de laranja, falando de forma corrida e sem pontuação, e
+  pagar com Pix."
+fatos_ocultos:
+  endereco: "Estrada da Nuvem Quadrada, 340"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: suco-de-laranja, quantidade: 2}
+      - {produto: x-bacon, quantidade: 2}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2 x 2600 + 2 x 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 7500
+roteiro:
+  abertura:
+    - "oi boa noite tudo bem então eu queria dois x-bacon e também dois sucos de laranja é pra hoje mesmo tá"
+    - "olha só eu tava aqui pensando e quero dois x-bacon aí junto você coloca dois sucos de laranja por favor"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["não é só isso mesmo obrigada viu", "só isso mesmo tá bom demais"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas:
+        - "ah pode ser no {fato:pagamento} que é mais fácil pra mim"
+        - "vai ser no {fato:pagamento} mesmo tá"
+    - quando: ["posso confirmar"]
+      falas: ["sim pode confirmar tá tudo certinho", "isso sim pode mandar"]
+    - quando: ["pedido confirmado"]
+      falas: ["tá ótimo então muito obrigada viu tchau"]
+      encerra: satisfeito

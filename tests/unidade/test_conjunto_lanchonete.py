@@ -13,6 +13,8 @@ from crivo.usuario_simulado import UsuarioRoteirizado
 PASTA = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 CENARIOS = {c.id: c for c in carregar_conjunto(PASTA)}
 ENCERRAMENTOS = {
+    "abrevia-e-erra": "satisfeito",
+    "audio-transcrito": "satisfeito",
     "chegou-visita": "satisfeito",
     "corrige-o-endereco": "satisfeito",
     "desiste-no-resumo": "desistiu",
@@ -22,6 +24,7 @@ ENCERRAMENTOS = {
     "passa-do-dinheiro": "desistiu",
     "pedido-simples": "satisfeito",
     "pergunta-antes-de-pedir": "satisfeito",
+    "quantidade-por-extenso": "satisfeito",
     "so-queria-sobremesa": "desistiu",
     "tira-item-no-resumo": "satisfeito",
     "troca-o-pagamento": "satisfeito",
