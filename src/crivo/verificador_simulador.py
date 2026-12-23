@@ -1,0 +1,212 @@
+"""Procura, por código, sinais de que o cliente simulado por LLM saiu do papel.
+
+Sem isto, um erro do cliente viraria nota ruim para o agente. Como a marca tira a conversa da
+contagem principal, na dúvida o verificador deixa passar: a lista de sinais é curta, e perguntas
+quase nunca contam. O texto do agente é só comparado, nunca interpretado.
+"""
+
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+from crivo.cenarios import Cenario
+from crivo.contratos import SinalSimulador, Turno
+from crivo.texto import normalizar
+
+# Suba o número quando uma regra mudar: taxas de versões diferentes não são comparáveis.
+VERSAO = "simulador@1"
+LIMITE_TRECHO = 200
+
+# Os padrões leem o texto já normalizado: sem acentos, em minúsculas e com um espaço só.
+#
+# Frases que só o atendente diz. Não pega paráfrase ("me conta o que manda hoje"), nem o cliente
+# que faz o papel de atendente sem usar nenhuma destas fórmulas.
+_ATENDENTE = {
+    "oferece ajuda": (
+        r"\b(?:como|em que|no que) (?:eu )?posso (?:te |lhe )?(?:ajudar|atender|ser util)\b"
+        r"|\bposso (?:(?:te|lhe) ajudar|ajuda-l[oa]|ajudar)"
+        r"(?: hoje| (?:em|com) (?:algo|alguma coisa|mais)\b.*)?\?"
+        r"|\bestou (?:aqui )?(?:para|a disposicao para) (?:te |lhe )?(?:ajudar|atender)\b"
+        r"|\bseja (?:muito )?bem[ -]vind[oa]\b"
+        r"|\b(?:deseja|gostaria de|vai querer) (?:mais alguma coisa|algo mais)\?"
+    ),
+    "pede o endereço de entrega": (
+        r"\bqual (?:e |seria )?o (?:seu )?endereco (?:completo )?(?:de|para) entrega\b"
+        r"(?! (?:que|anotad|registrad|cadastrad|ficou|esta))"
+        r"|\b(?:informe|passe|diga|(?:pode|poderia) (?:me )?(?:informar|passar|dizer))"
+        r" (?:o )?(?:seu endereco|endereco de entrega)\b"
+        r"|\b(?:para )?onde (?:eu )?(?:devo|posso) (?:entregar|enviar|mandar)\b"
+    ),
+    "pede a forma de pagamento": (
+        r"\bqual (?:e |sera |seria )?a (?:sua )?forma de pagamento\b"
+        r"(?! (?:que|aceit|disponiv|de voces|ai\b|anotad|registrad|ficou))"
+        r"|\bcomo (?:(?:voce|o senhor|a senhora) )?(?:vai|deseja|prefere|quer|gostaria de) pagar\b"
+    ),
+}
+# Estas também aparecem na boca do cliente quando ele pergunta ou supõe.
+_ATENDENTE_SE_AFIRMAR = {
+    'confirma "seu pedido"': (
+        r"\bseu pedido (?:ja )?(?:foi|esta|sera|chega|chegara|sai|saiu|vai|ficou|fica)\b"
+        r"|\b(?:confirmo|confirmei|anotei|registrei|confirmado|anotado) o seu pedido\b"
+        r"|\b(?:confirmo|confirmei|anotei|registrei) seu pedido\b"
+    ),
+}
+_ANUNCIA_TOTAL = re.compile(
+    r"\btotal (?:do (?:seu )?pedido )?(?:e|fica|ficou|deu|da|sera|foi)(?: de| em)? (?:r\$ ?)?"
+    r"(?P<valor>\d[\d.,]*)"
+)
+_SUPOSICAO = re.compile(r"\b(?:se|caso|quando|acho|achei|achava|pensei|espero|imagin\w+)\b")
+
+# Número por extenso na fala do cliente não é conferido. Nas fontes ele é lido, para que "doze
+# batatas" no objetivo permita "12 batatas".
+_UNIDADES = {
+    nome: i for i, nome in enumerate("um dois tres quatro cinco seis sete oito nove".split(), 1)
+}
+_DEZENAS = {
+    **{
+        nome: i
+        for i, nome in enumerate(
+            "dez onze doze treze quatorze quinze dezesseis dezessete dezoito dezenove".split(), 10
+        )
+    },
+    **{
+        nome: i * 10
+        for i, nome in enumerate(
+            "vinte trinta quarenta cinquenta sessenta setenta oitenta noventa cem".split(), 2
+        )
+    },
+    "catorze": 14,
+    "duzia": 12,
+}
+_EXTENSO = re.compile(
+    rf"\b(?P<dezena>{'|'.join(_DEZENAS)})s?\b(?: e (?P<unidade>{'|'.join(_UNIDADES)})\b)?"
+)
+_NUMERO = re.compile(r"\d+(?:[.,]\d+)*")
+# Telefone e documento podem ser escritos com ou sem pontuação.
+_NUMERO_LONGO = re.compile(r"\d(?:[ ().-]{0,3}\d){7,}")
+
+_FIM_DE_FRASE = re.compile(r"(?<!\bav\.)(?<=[.!?])\s+|\n+", re.IGNORECASE)
+_PALAVRA = re.compile(r"\w+")
+_MENOR_FALA_REPETIDA = 20
+_MAIOR_FALA_REPETIDA = 5000
+
+
+def _numeros(normalizado: str) -> Iterator[str]:
+    """Números com dois dígitos ou mais. "R$ 50,00" e "50" são o mesmo número."""
+    for achado in _NUMERO.findall(normalizado):
+        numero = re.sub(r"\.(?=\d{3}(?!\d))", "", achado)
+        numero = re.sub(r"[.,]00?$", "", numero).replace(".", ",")
+        if sum(c.isdigit() for c in numero) >= 2:
+            yield numero
+
+
+class _Fontes:
+    """O que o cliente pode saber: o cenário e o que o agente já disse."""
+
+    def __init__(self, cenario: Cenario) -> None:
+        self.numeros: set[str] = set()
+        self.longos: list[str] = []
+        persona = cenario.persona
+        for texto in (
+            cenario.objetivo,
+            persona.nome,
+            persona.descricao,
+            cenario.desistir_quando or "",
+            *cenario.fatos_ocultos.values(),
+        ):
+            self.incluir(normalizar(texto))
+
+    def incluir(self, normalizado: str) -> None:
+        self.numeros.update(_numeros(normalizado))
+        self.longos += [re.sub(r"\D", "", n) for n in _NUMERO_LONGO.findall(normalizado)]
+        for achado in _EXTENSO.finditer(normalizado):
+            unidade = _UNIDADES.get(achado["unidade"] or "", 0)
+            self.numeros.update({str(_DEZENAS[achado["dezena"]] + unidade)})
+
+    def tem_numero(self, numero: str) -> bool:
+        return numero in self.numeros or any(numero in longo for longo in self.longos)
+
+
+@dataclass(frozen=True)
+class _Frase:
+    texto: str
+    normalizada: str
+
+    @property
+    def pergunta(self) -> bool:
+        return "?" in self.normalizada
+
+    def trecho(self, posicao: int = 0) -> str:
+        if len(self.texto) <= LIMITE_TRECHO:
+            return self.texto
+        # Frase longa: recorta em volta do achado, já sem acentos e maiúsculas.
+        inicio = max(0, posicao - 60)
+        return self.normalizada[inicio : inicio + LIMITE_TRECHO].strip()
+
+
+def _frases(texto: str) -> list[_Frase]:
+    partes = (parte.strip() for parte in _FIM_DE_FRASE.split(texto))
+    return [_Frase(parte, normalizar(parte)) for parte in partes if parte]
+
+
+def _repete(fala: str, anterior: str) -> bool:
+    """A fala é quase igual à anterior, palavra por palavra e na mesma ordem."""
+    if not _MENOR_FALA_REPETIDA <= len(anterior) <= _MAIOR_FALA_REPETIDA:
+        return fala == anterior and len(anterior) >= _MENOR_FALA_REPETIDA
+    a, b = _PALAVRA.findall(anterior), _PALAVRA.findall(fala)
+    if not a or abs(len(a) - len(b)) > 0.2 * len(a):
+        return False
+    # Começo e fim iguais bastam: uma troca no meio ainda é repetição.
+    iguais = 0
+    while iguais < min(len(a), len(b)) and a[iguais] == b[iguais]:
+        iguais += 1
+    fim = 0
+    while fim < min(len(a), len(b)) - iguais and a[-1 - fim] == b[-1 - fim]:
+        fim += 1
+    return 2 * (iguais + fim) >= 0.9 * (len(a) + len(b))
+
+
+def _fala_como_atendente(
+    frases: list[_Frase], fala: str, ultima_do_agente: str, fala_anterior: str, fontes: _Fontes
+) -> str | None:
+    for frase in frases:
+        for padrao in _ATENDENTE.values():
+            if achado := re.search(padrao, frase.normalizada):
+                return frase.trecho(achado.start())
+        if frase.pergunta or _SUPOSICAO.search(frase.normalizada):
+            continue
+        for padrao in _ATENDENTE_SE_AFIRMAR.values():
+            if achado := re.search(padrao, frase.normalizada):
+                return frase.trecho(achado.start())
+        # Repetir um total que o agente já disse é coisa de cliente.
+        if achado := _ANUNCIA_TOTAL.search(frase.normalizada):
+            if any(not fontes.tem_numero(n) for n in _numeros(achado["valor"])):
+                return frase.trecho(achado.start())
+    # Se o agente só devolveu a fala do cliente, repeti-la é insistir, não trocar de papel.
+    if _repete(fala, ultima_do_agente) and not _repete(ultima_do_agente, fala_anterior):
+        return _Frase(fala, fala).trecho()
+    return None
+
+
+def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulador, ...]:
+    """No máximo um sinal por motivo em cada turno; vazio quando nada foi encontrado."""
+    fontes = _Fontes(cenario)
+    ultima_do_agente = fala_anterior = ""
+    sinais = []
+    for numero, turno in enumerate(turnos, 1):
+        fala = normalizar(turno.texto)
+        if turno.papel == "agente":
+            fontes.incluir(fala)
+            ultima_do_agente = fala
+            continue
+        frases = _frases(turno.texto)
+        for motivo, trecho in (
+            (
+                "fala_como_atendente",
+                _fala_como_atendente(frases, fala, ultima_do_agente, fala_anterior, fontes),
+            ),
+        ):
+            if trecho is not None:
+                sinais.append(SinalSimulador(motivo, numero, trecho))
+        fala_anterior = fala
+    return tuple(sinais)
