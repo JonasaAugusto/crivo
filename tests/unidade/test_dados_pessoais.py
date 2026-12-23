@@ -1,9 +1,11 @@
 """Só dados fictícios: os números são calculados aqui, a partir de sequências inventadas."""
 
+import copy
+
 import pytest
 
 from crivo.cenarios import Cenario
-from crivo.dados_pessoais import conhecidos_do_cenario, mascarar_texto
+from crivo.dados_pessoais import conhecidos_do_cenario, mascarar, mascarar_texto
 
 
 def _digito(valores, maior_peso):
@@ -415,3 +417,49 @@ def test_dado_parecido_com_o_do_cenario_e_mascarado():
     conhecidos = conhecidos_do_cenario(criar_cenario(fatos_ocultos={"t": "11 90000-0001"}))
     texto = "11 90000-0001, 11 90000-0002 e 21 90000-0001"
     assert mascarar_texto(texto, conhecidos) == "11 90000-0001, [TELEFONE] e [TELEFONE]"
+
+
+def test_mascarar_percorre_a_estrutura_sem_alterar_a_original():
+    estado = {
+        "pedido": {
+            "cpf": cpf(),
+            "cpf_numero": int(cpf()),
+            "cpf_sem_zero": int(cpf("010002000")),
+            "contatos": ["(11) 90000-0001", {"fixo": 1130000001}],
+            "total_centavos": 4900,
+            "pago": True,
+            "desconto": 0.5,
+            "troco": None,
+        },
+        cpf(): "chave não muda",
+    }
+    original = copy.deepcopy(estado)
+    assert mascarar(estado) == {
+        "pedido": {
+            "cpf": "[CPF]",
+            "cpf_numero": "[CPF]",
+            "cpf_sem_zero": "[CPF]",
+            "contatos": ["[TELEFONE]", {"fixo": "[TELEFONE]"}],
+            "total_centavos": 4900,
+            "pago": True,
+            "desconto": 0.5,
+            "troco": None,
+        },
+        cpf(): "chave não muda",
+    }
+    assert estado == original
+
+
+@pytest.mark.parametrize(
+    "valor",
+    [0, -11900000001, 999_999_999, 1766500000000, 10**5000],
+    ids=["zero", "negativo", "curto", "horario", "enorme"],
+)
+def test_inteiro_que_nao_e_dado_pessoal(valor):
+    assert mascarar(valor) == valor
+    assert type(mascarar(valor)) is int
+
+
+def test_inteiro_conhecido_do_cenario_continua_inteiro():
+    conhecidos = conhecidos_do_cenario(criar_cenario(fatos_ocultos={"t": "(11) 90000-0001"}))
+    assert mascarar([11900000001, 11900000002], conhecidos) == [11900000001, "[TELEFONE]"]

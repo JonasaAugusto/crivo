@@ -270,3 +270,29 @@ def mascarar_texto(texto: str, conhecidos: frozenset[str] = frozenset()) -> str:
         partes += [texto[fim_anterior:inicio], f"[{tipo}]"]
         fim_anterior = fim
     return "".join([*partes, texto[fim_anterior:]])
+
+
+def _mascarar_inteiro(valor: int, conhecidos: frozenset[str]) -> int | str:
+    # Fora desta faixa nenhum tipo cabe, e um inteiro enorme nem viraria texto.
+    if not 10**9 <= valor < 10**19:
+        return valor
+    texto = str(valor)
+    # Um CPF guardado como número perde o zero da esquerda.
+    for candidato in (texto, texto.zfill(11)):
+        mascarado = mascarar_texto(candidato, conhecidos)
+        if mascarado != candidato:
+            return mascarado
+    return valor
+
+
+def mascarar(valor: Any, conhecidos: frozenset[str] = frozenset()) -> Any:
+    """Devolve uma cópia com textos e inteiros mascarados. As chaves ficam como estão."""
+    if isinstance(valor, dict):
+        return {chave: mascarar(item, conhecidos) for chave, item in valor.items()}
+    if isinstance(valor, list):
+        return [mascarar(item, conhecidos) for item in valor]
+    if isinstance(valor, str):
+        return mascarar_texto(valor, conhecidos)
+    if isinstance(valor, int):
+        return _mascarar_inteiro(valor, conhecidos)
+    return valor
