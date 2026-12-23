@@ -353,6 +353,8 @@ class _Corrida:
             except BaseException as erro:
                 falha = falha or erro
                 self._interromper(_explicar(erro))
+        if self._parar.is_set():  # as threads podem ter saído antes de o laço notar
+            self._interromper(MOTIVO_USUARIO)
         try:
             resumo = self._finalizar()
         except SQLAlchemyError as erro:
