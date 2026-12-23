@@ -9,7 +9,9 @@ if TYPE_CHECKING:
 
 Papel = Literal["cliente", "agente"]
 EstadoFala = Literal["continua", "satisfeito", "desistiu", "sem_saida"]
-Encerramento = Literal["satisfeito", "desistiu", "sem_saida", "limite_turnos", "erro_agente"]
+Encerramento = Literal[
+    "satisfeito", "desistiu", "sem_saida", "limite_turnos", "erro_agente", "erro_simulador"
+]
 Resultado = Literal["passou", "falhou", "nao_avaliavel"]
 MotivoInvalido = Literal["fala_como_atendente", "inventou_fato", "revelou_cedo"]
 

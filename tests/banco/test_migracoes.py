@@ -200,6 +200,137 @@ def test_descer_e_recusado_quando_perderia_conversas(motor_fase_1, mudanca):
     exigir_banco_pronto(motor_fase_1)
 
 
+FASE_2 = """
+    INSERT INTO cenario_versao (cenario_id, numero, hash, conteudo) VALUES ('a', 1, 'h', '{}');
+
+    INSERT INTO execucao (id, rotulo, modo, semente, estado, repeticoes, tempo_turno_s, teto,
+                          gasto, reservado, moeda, precos)
+    VALUES (gen_random_uuid(), 'ab', 'simulado', 1, 'concluida', 1, 60, 2.5, 0.00000001, 0, 'BRL',
+            '{"m": ["1", "2"]}');
+    INSERT INTO execucao_lado (execucao_id, lado, agente, modelo, max_entrada, max_saida)
+    SELECT id, 'A', 'm:a', NULL, NULL, NULL FROM execucao
+    UNION ALL SELECT id, 'B', 'm:b', 'm', 100, 50 FROM execucao;
+
+    INSERT INTO tarefa (execucao_id, cenario_versao_id, lado, repeticao, ordem, semente, estado,
+                        tentativa)
+    SELECT l.execucao_id, v.id, l.lado, 1, (l.lado = 'B')::int, 7, 'concluida', 1
+    FROM execucao_lado l, cenario_versao v;
+    INSERT INTO conversa (id, execucao_id, cenario_versao_id, ordem, semente, encerramento,
+                          estado_final, erro, tarefa_id, tentativa)
+    SELECT gen_random_uuid(), execucao_id, cenario_versao_id, ordem, semente,
+           CASE lado WHEN 'A' THEN 'satisfeito' ELSE 'erro_agente' END,
+           CASE lado WHEN 'A' THEN '{"pedido": "ação"}' ELSE '{}' END::jsonb,
+           CASE lado WHEN 'B' THEN 'ValueError' END, id, 1
+    FROM tarefa;
+
+    INSERT INTO turno (conversa_id, ordem, papel, texto, chamadas)
+    SELECT id, 0, 'cliente', 'Olá', '[]'::jsonb FROM conversa
+    UNION ALL
+    SELECT id, 1, 'agente', 'Oi', '[{"nome": "f", "argumentos": {"n": 1.50}}]' FROM conversa;
+    INSERT INTO veredito (conversa_id, criterio_id, tipo, avaliador_versao, resultado, evidencia)
+    SELECT id, 'c', 'texto', 'texto@1', 'passou', 'ok' FROM conversa;
+    INSERT INTO chamada (execucao_id, tarefa_id, tentativa, lado, papel, turno, modelo, estado,
+                         reservado, custo, debitado, tokens_entrada, tokens_saida, latencia_ms)
+    SELECT execucao_id, id, 1, lado, 'agente', 1, 'm', 'concluida', 0, 0.00000001, 0.00000001,
+           3, 4, 5
+    FROM tarefa;
+"""
+TABELAS_DA_FASE_2 = (
+    "cenario_versao", "execucao", "execucao_lado", "tarefa", "conversa", "turno", "veredito",
+    "chamada",
+)  # fmt: skip
+COLUNAS_DA_FASE_3 = {
+    "execucao": {"simulador": None},
+    "execucao_lado": {"config": None},
+    "conversa": {"simulador_invalido": None},
+}
+
+
+def _dados_da_fase_2(motor: Engine) -> dict[str, list[dict]]:
+    """Todas as linhas, com todas as colunas que a tabela tiver. A ordem é a do id ou do lado."""
+    return {
+        tabela: [
+            linha
+            for (linha,) in _linhas(
+                motor,
+                f"SELECT to_jsonb(t) FROM {tabela} t ORDER BY to_jsonb(t)::text",  # noqa: S608
+            )
+        ]
+        for tabela in TABELAS_DA_FASE_2
+    }
+
+
+@pytest.fixture
+def motor_fase_2(motor_vazio):
+    with motor_vazio.begin() as conexao:
+        command.upgrade(config_alembic(conexao), "0002")
+        conexao.exec_driver_sql(FASE_2)
+    return motor_vazio
+
+
+def test_migrar_preserva_os_dados_da_fase_2_e_descer_tambem(motor_fase_2):
+    antes = _dados_da_fase_2(motor_fase_2)
+    assert [len(linhas) for linhas in antes.values()] == [1, 1, 2, 2, 2, 4, 2, 2]
+    esperado = {
+        tabela: [linha | COLUNAS_DA_FASE_3.get(tabela, {}) for linha in linhas]
+        for tabela, linhas in antes.items()
+    }
+
+    migrar(motor_fase_2)
+    assert _dados_da_fase_2(motor_fase_2) == esperado
+    exigir_banco_pronto(motor_fase_2)
+
+    _ir_para(motor_fase_2, "0002")
+    assert _dados_da_fase_2(motor_fase_2) == antes
+    _ir_para(motor_fase_2, "head")
+    assert _dados_da_fase_2(motor_fase_2) == esperado
+
+
+def test_descer_devolve_a_estrutura_da_fase_2(motor_fase_2):
+    antes = _estrutura(motor_fase_2)
+    migrar(motor_fase_2)
+    assert _estrutura(motor_fase_2) != antes
+    _ir_para(motor_fase_2, "0002")
+    assert _estrutura(motor_fase_2) == antes
+
+
+@pytest.mark.parametrize(
+    "mudanca",
+    ["modo = 'llm'", "simulador = '{}'", "modo = 'outro', simulador = '{}'"],
+    ids=["llm sem simulador", "simulador sem llm", "modo desconhecido"],
+)
+def test_modo_e_simulador_precisam_combinar(motor_fase_2, mudanca):
+    migrar(motor_fase_2)
+    regra = pytest.raises(IntegrityError, match="ck_execucao_(modo|simulador)")
+    with regra, motor_fase_2.begin() as conexao:
+        conexao.execute(text(f"UPDATE execucao SET {mudanca}"))  # noqa: S608
+    with motor_fase_2.begin() as conexao:
+        conexao.execute(text("UPDATE execucao SET modo = 'llm', simulador = '{}'"))
+
+
+def test_descer_da_0003_e_recusado_quando_perderia_dados(motor_fase_2):
+    migrar(motor_fase_2)
+    for mudanca in (
+        "UPDATE execucao SET modo = 'llm', simulador = '{}'",
+        "UPDATE execucao_lado SET config = '{}' WHERE lado = 'B'",
+        "UPDATE conversa SET encerramento = 'erro_simulador'",
+        "UPDATE conversa SET estado_final = NULL",
+        "UPDATE conversa SET simulador_invalido = '[]'",
+        "UPDATE turno SET chamadas = NULL WHERE papel = 'agente'",
+        "INSERT INTO leitura_simulador (conversa_id, invalido) SELECT id, false FROM conversa",
+    ):
+        with motor_fase_2.connect() as conexao:
+            conexao.execute(text(mudanca))
+            with pytest.raises(CommandError, match="Nada foi alterado"):
+                command.downgrade(config_alembic(conexao), "0002")
+            # A recusa vem antes de qualquer mudança: a estrutura ainda é a da 0003.
+            conexao.execute(text("SELECT simulador FROM execucao"))
+            assert MigrationContext.configure(conexao).get_current_revision() == CABECA
+            conexao.rollback()
+    # Desfeitas as mudanças, a descida é aceita.
+    _ir_para(motor_fase_2, "0002")
+
+
 @pytest.mark.parametrize("valor", ["-0.00000001", "'NaN'"])
 @pytest.mark.parametrize("coluna", ["teto", "gasto", "reservado"])
 def test_dinheiro_invalido_e_recusado(motor_fase_1, coluna, valor):

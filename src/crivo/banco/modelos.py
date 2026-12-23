@@ -24,6 +24,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from crivo.contratos import Encerramento, Papel, Resultado
 
+ModoExecucao = Literal["simulado", "llm"]
 EstadoExecucao = Literal["rodando", "interrompida", "pausada_por_teto", "concluida", "falhou"]
 EstadoTarefa = Literal["pendente", "rodando", "concluida"]
 EstadoChamada = Literal["reservada", "concluida", "falhou", "orfa"]
@@ -82,7 +83,8 @@ class CenarioVersao(Base):
 class Execucao(Base):
     __tablename__ = "execucao"
     __table_args__ = (
-        CheckConstraint("modo IN ('simulado')", name="modo"),
+        _um_de("modo", ModoExecucao),
+        CheckConstraint("(simulador IS NOT NULL) = (modo = 'llm')", name="simulador"),
         _um_de("estado", EstadoExecucao),
         _minimo("repeticoes", 1),
         _minimo("tempo_turno_s", 1),
@@ -107,6 +109,8 @@ class Execucao(Base):
     # Sem none_as_null, None viraria o valor JSON null em vez de NULL.
     precos: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     motivo: Mapped[str | None]
+    # Configuração do cliente por LLM. Da chave, só o nome da variável de ambiente.
+    simulador: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
     lados: Mapped[list["ExecucaoLado"]] = relationship(order_by="ExecucaoLado.lado")
 
@@ -125,6 +129,8 @@ class ExecucaoLado(Base):
     modelo: Mapped[str | None]
     max_entrada: Mapped[int | None]
     max_saida: Mapped[int | None]
+    # Agente remoto; nulo = função Python. Da chave, só o nome da variável de ambiente.
+    config: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class Tarefa(Base):
@@ -182,11 +188,16 @@ class Conversa(Base):
     ordem: Mapped[int]
     semente: Mapped[int] = mapped_column(BigInteger)
     encerramento: Mapped[str]
-    estado_final: Mapped[dict[str, Any]]
+    # Nulo = o agente não informa.
+    estado_final: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     erro: Mapped[str | None]
     criada_em: Mapped[datetime] = mapped_column(server_default=func.now())
     tarefa_id: Mapped[int] = mapped_column(ForeignKey("tarefa.id", ondelete="RESTRICT"))
     tentativa: Mapped[int]
+    # Nulo = não verificado; lista vazia = válido.
+    simulador_invalido: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
 
     cenario_versao: Mapped[CenarioVersao] = relationship()
     tarefa: Mapped[Tarefa] = relationship()
@@ -203,7 +214,8 @@ class Turno(Base):
     ordem: Mapped[int]
     papel: Mapped[str]
     texto: Mapped[str]
-    chamadas: Mapped[list[dict[str, Any]]]
+    # Nulo = o agente não informa; lista vazia = nenhuma chamada.
+    chamadas: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class Veredito(Base):
@@ -221,6 +233,19 @@ class Veredito(Base):
     resultado: Mapped[str]
     evidencia: Mapped[str]
     criado_em: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class LeituraSimulador(Base):
+    """O que uma pessoa concluiu ao ler a conversa, para conferir a verificação automática."""
+
+    __tablename__ = "leitura_simulador"
+    __table_args__ = (UniqueConstraint("conversa_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    conversa_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversa.id", ondelete="RESTRICT"))
+    invalido: Mapped[bool]
+    observacao: Mapped[str | None]
+    lida_em: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class Chamada(Base):
