@@ -20,6 +20,7 @@ from crivo.banco.modelos import (
     Execucao,
     ExecucaoLado,
     Lado,
+    ModoExecucao,
     Turno,
     Veredito,
 )
@@ -51,6 +52,7 @@ class DadosLado:
     modelo: str | None = None
     max_entrada: int | None = None
     max_saida: int | None = None
+    config: dict[str, Any] | None = None  # agente remoto; None = função Python
 
 
 def _gravavel(valor: Any) -> Any:
@@ -104,6 +106,8 @@ def criar_execucao(
     teto: Decimal | None = None,
     moeda: str = "USD",
     precos: dict[str, Any] | None = None,
+    modo: ModoExecucao = "simulado",
+    simulador: dict[str, Any] | None = None,
 ) -> Execucao:
     if "A" not in lados:
         raise ValueError("A execução precisa do lado A.")
@@ -115,6 +119,8 @@ def criar_execucao(
         teto=teto,
         moeda=moeda,
         precos=precos,
+        modo=modo,
+        simulador=simulador,
         lados=[ExecucaoLado(lado=lado, **vars(dados)) for lado, dados in sorted(lados.items())],
     )
     sessao.add(execucao)

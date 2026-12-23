@@ -17,6 +17,7 @@ from crivo.banco.modelos import (
     Conversa,
     EstadoExecucao,
     Execucao,
+    ExecucaoLado,
     Tarefa,
     Turno,
     Veredito,
@@ -273,14 +274,34 @@ def test_execucao_guarda_lados_e_orcamento(sessao):
     assert lidos == lados
 
 
+def test_execucao_guarda_simulador_e_config_de_cada_lado(sessao):
+    simulador = {"modelo": "modelo-x", "variavel_chave": "CHAVE_EXEMPLO"}
+    config = {"tipo": "http", "url": "http://127.0.0.1:9/conversa"}
+    execucao = criar_execucao(
+        sessao,
+        lados={"A": DadosLado("m:a"), "B": DadosLado("remoto", config=config)},
+        rotulo=None,
+        semente=1,
+        modo="llm",
+        simulador=simulador,
+    )
+    sessao.commit()
+    sessao.expire_all()
+    assert (execucao.modo, execucao.simulador) == ("llm", simulador)
+    assert [lado.config for lado in execucao.lados] == [None, config]
+    sem_config = (ExecucaoLado.execucao_id == execucao.id, ExecucaoLado.config.is_(None))
+    assert total(sessao, ExecucaoLado, *sem_config) == 1
+
+
 def test_execucao_exige_o_lado_a(sessao):
     with pytest.raises(ValueError, match="lado A"):
         criar_execucao(sessao, lados={"B": DadosLado("m:b")}, rotulo=None, semente=1)
 
 
-def test_precos_ausentes_sao_null_no_banco(sessao):
+def test_precos_e_simulador_ausentes_sao_null_no_banco(sessao):
     execucao = nova_execucao(sessao)
-    assert total(sessao, Execucao, Execucao.id == execucao.id, Execucao.precos.is_(None)) == 1
+    nulos = (Execucao.precos.is_(None), Execucao.simulador.is_(None))
+    assert total(sessao, Execucao, Execucao.id == execucao.id, *nulos) == 1
 
 
 PERMITIDAS = {
