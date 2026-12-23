@@ -1,7 +1,6 @@
 """Linha de comando. Só lê argumentos, chama o restante do Crivo e imprime."""
 
 import sys
-import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from crivo.adaptadores import AgenteFuncao, ErroConfiguracaoAgente, carregar_agente
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
 from crivo.cenarios import ErroCenario, carregar_conjunto
+from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
 from crivo.execucao import ConversaConcluida, ErroExecucao, executar
 
@@ -23,21 +23,17 @@ AGENTE_PADRAO = "crivo.demo.lanchonete:responder"
 _ROTULOS = {"passou": "PASSOU", "falhou": "FALHOU", "nao_avaliavel": "NÃO AVALIÁVEL"}
 
 app = typer.Typer(
+    cls=Grupo,
     help="Testa agentes conversacionais com clientes simulados.",
     add_completion=False,
     no_args_is_help=True,
     pretty_exceptions_enable=False,
     rich_markup_mode=None,
 )
-banco = typer.Typer(help="Prepara o PostgreSQL.", no_args_is_help=True, rich_markup_mode=None)
+banco = typer.Typer(
+    cls=Grupo, help="Prepara o PostgreSQL.", no_args_is_help=True, rich_markup_mode=None
+)
 app.add_typer(banco, name="banco")
-
-
-def _limpar(texto: str) -> str:
-    """Troca caracteres de controle por espaço: a fala do agente não pode comandar o terminal."""
-    return "".join(
-        " " if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") else c for c in texto
-    )
 
 
 def _escrever(texto: str = "", *, erro: bool = False) -> None:
@@ -94,7 +90,7 @@ Caminho = Annotated[
 ]
 
 
-@app.command()
+@app.command(cls=Comando)
 def validar(caminho: Caminho = PASTA_PADRAO) -> None:
     """Confere os cenários, sem usar o banco."""
     with _erros_claros():
@@ -104,7 +100,7 @@ def validar(caminho: Caminho = PASTA_PADRAO) -> None:
     _escrever(f"Cenários válidos: {len(cenarios)}")
 
 
-@banco.command("migrar")
+@banco.command("migrar", cls=Comando)
 def banco_migrar() -> None:
     """Cria ou atualiza as tabelas."""
     with _erros_claros():
@@ -113,7 +109,7 @@ def banco_migrar() -> None:
     _escrever("Banco atualizado.")
 
 
-@app.command()
+@app.command(cls=Comando)
 def rodar(
     caminho: Caminho = PASTA_PADRAO,
     agente: Annotated[
@@ -158,4 +154,4 @@ def principal() -> None:
     # Saída redirecionada no Windows usaria a página de código local e perderia acentos.
     for saida in (sys.stdout, sys.stderr):
         saida.reconfigure(encoding="utf-8", errors="replace")
-    app()
+    sys.exit(executar_app(app))
