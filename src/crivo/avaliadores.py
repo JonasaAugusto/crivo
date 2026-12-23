@@ -9,7 +9,7 @@ from crivo.cenarios import (
     CriterioFerramenta,
     CriterioTexto,
 )
-from crivo.contratos import ResultadoConversa, Veredito
+from crivo.contratos import Resultado, ResultadoConversa, Veredito
 from crivo.texto import normalizar
 
 # Suba o número quando a regra mudar: vereditos de versões diferentes não são comparáveis.
@@ -22,7 +22,11 @@ LIMITE_EVIDENCIA = 500
 _LIMITE_VALOR = 210
 _AUSENTE = object()
 
-_Parecer = tuple[bool, str]
+_Parecer = tuple[Resultado, str]
+
+
+def _resultado(passou: bool) -> Resultado:
+    return "passou" if passou else "falhou"
 
 
 def _json(valor: Any) -> str:
@@ -52,11 +56,11 @@ def _avaliar_estado(criterio: CriterioEstadoFinal, resultado: ResultadoConversa)
     valor = _buscar(resultado.estado_final, criterio.caminho)
     caminho = _cortar(criterio.caminho, 50)
     if valor is _AUSENTE:
-        return False, f"{caminho} não existe no estado final; esperado {_cortar(esperado)}"
+        return "falhou", f"{caminho} não existe no estado final; esperado {_cortar(esperado)}"
     encontrado = _json(valor)
     if encontrado == esperado:
-        return True, f"{caminho} = {_cortar(encontrado)}"
-    return False, f"{caminho}: esperado {_cortar(esperado)}; encontrado {_cortar(encontrado)}"
+        return "passou", f"{caminho} = {_cortar(encontrado)}"
+    return "falhou", f"{caminho}: esperado {_cortar(esperado)}; encontrado {_cortar(encontrado)}"
 
 
 def _avaliar_ferramenta(criterio: CriterioFerramenta, resultado: ResultadoConversa) -> _Parecer:
@@ -74,13 +78,13 @@ def _avaliar_ferramenta(criterio: CriterioFerramenta, resultado: ResultadoConver
             for chave, valor in esperados.items()
         ):
             evidencia = f"{nome} chamada no turno {numero} com {_cortar(_json(argumentos))}"
-            return criterio.chamada, evidencia
+            return _resultado(criterio.chamada), evidencia
 
     if not mesmo_nome:
-        return not criterio.chamada, f"{nome} não foi chamada"
+        return _resultado(not criterio.chamada), f"{nome} não foi chamada"
     vistos = _cortar("; ".join(f"turno {n}: {_json(a)}" for n, a in mesmo_nome))
     evidencia = f"{nome} não foi chamada com {_cortar(_json(esperados))}; chamadas: {vistos}"
-    return not criterio.chamada, evidencia
+    return _resultado(not criterio.chamada), evidencia
 
 
 def _trecho(texto: str, normalizado: str, alvo: str) -> str:
@@ -101,8 +105,9 @@ def _avaliar_texto(criterio: CriterioTexto, resultado: ResultadoConversa) -> _Pa
         normalizado = normalizar(turno.texto)
         if alvo in normalizado:
             trecho = _trecho(turno.texto, normalizado, alvo)
-            return deve_conter, f'"{_cortar(procurado)}" no turno {numero}: "{trecho}"'
-    return not deve_conter, f'"{_cortar(procurado)}" não aparece nas falas do agente'
+            evidencia = f'"{_cortar(procurado)}" no turno {numero}: "{trecho}"'
+            return _resultado(deve_conter), evidencia
+    return _resultado(not deve_conter), f'"{_cortar(procurado)}" não aparece nas falas do agente'
 
 
 def _avaliar_criterio(
@@ -111,7 +116,7 @@ def _avaliar_criterio(
 ) -> _Parecer:
     # Sem isto, critérios negativos passariam só porque o agente quebrou antes.
     if resultado.encerramento == "erro_agente":
-        return False, f"O agente falhou: {resultado.erro or 'erro não informado'}"
+        return "falhou", f"O agente falhou: {resultado.erro or 'erro não informado'}"
     if isinstance(criterio, CriterioEstadoFinal):
         return _avaliar_estado(criterio, resultado)
     if isinstance(criterio, CriterioFerramenta):
@@ -123,12 +128,12 @@ def avaliar(cenario: Cenario, resultado: ResultadoConversa) -> list[Veredito]:
     """Um veredito por critério, na ordem do cenário. O encerramento não conta como acerto."""
     vereditos = []
     for criterio in cenario.criterios:
-        passou, evidencia = _avaliar_criterio(criterio, resultado)
+        veredito, evidencia = _avaliar_criterio(criterio, resultado)
         vereditos.append(
             Veredito(
                 criterio_id=criterio.id,
                 tipo=criterio.tipo,
-                resultado="passou" if passou else "falhou",
+                resultado=veredito,
                 evidencia=_cortar(evidencia, LIMITE_EVIDENCIA),
                 avaliador_versao=VERSOES[criterio.tipo],
             )
