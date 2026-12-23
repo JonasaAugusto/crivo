@@ -1,6 +1,7 @@
 """Só dados fictícios: os números são calculados aqui, a partir de sequências inventadas."""
 
 import copy
+import random
 import time
 
 import pytest
@@ -624,3 +625,24 @@ def test_proteger_conversa_com_muitos_dados_termina_rapido():
 def test_limites_conhecidos(texto):
     """Dados que passam sem marca. Se um deles passar a ser marcado, atualize o topo do módulo."""
     assert mascarar_texto(texto) == texto
+
+
+@pytest.mark.parametrize(
+    ("digitos", "minimo", "maximo"),
+    [
+        (4, 0, 0),
+        (6, 0, 0),
+        (8, 0, 0),
+        (9, 0, 0),
+        (10, 0.2, 0.4),
+        (11, 0.05, 0.12),
+        (16, 0.02, 0.08),
+    ],
+)
+def test_alarme_falso_em_numero_de_pedido_sem_pontuacao(digitos, minimo, maximo):
+    """O custo de não deixar vazar: um número longo pode ter a forma de telefone, CPF ou cartão."""
+    sorteio = random.Random(7)  # noqa: S311
+    faixa = 10 ** (digitos - 1), 10**digitos
+    textos = [f"pedido nº {sorteio.randrange(*faixa)}" for _ in range(3000)]
+    taxa = sum(mascarar_texto(t) != t for t in textos) / len(textos)
+    assert minimo <= taxa <= maximo
