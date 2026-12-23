@@ -8,7 +8,7 @@ Não reconhece:
 - dado escrito por extenso ("ana arroba exemplo ponto com") ou dígito a dígito ("1 2 3 4");
 - dado com separador incomum: vírgula entre os grupos, "ana[@]exemplo.com", "ana%40exemplo.com";
 - CPF, CNPJ ou cartão com dígito verificador errado, e telefone sem DDD ou de outro país;
-- dado partido entre duas falas ou usado como chave de um dicionário.
+- dado partido entre duas falas.
 
 Também marca o que não é dado pessoal, mas tem a mesma forma. Entre números de pedido sorteados e
 sem pontuação, os de até 9 dígitos nunca foram marcados; os de 10 foram em cerca de 30% das vezes,
@@ -260,7 +260,8 @@ def _forma_unica(tipo: str, dado: str) -> str:
 
 def _textos(valor: Any) -> Iterator[str]:
     if isinstance(valor, dict):
-        for item in valor.values():
+        for chave, item in valor.items():
+            yield from _textos(chave)
             yield from _textos(item)
     elif isinstance(valor, list):
         for item in valor:
@@ -306,10 +307,36 @@ def _mascarar_inteiro(valor: int, conhecidos: frozenset[str]) -> int | str:
     return valor
 
 
+def _mascarar_chaves(chaves: Iterable[Any], conhecidos: frozenset[str]) -> dict[Any, Any]:
+    """Chave original -> chave gravada, sem que duas fiquem iguais e uma apague a outra."""
+    novas = {}
+    for chave in chaves:
+        # Um inteiro usado como chave vira texto no JSON, também sem o zero da esquerda.
+        numero = isinstance(chave, str) and re.fullmatch(r"[1-9]\d{9,18}", chave, re.ASCII)
+        mascarada = mascarar(int(chave) if numero else chave, conhecidos)
+        novas[chave] = chave if numero and isinstance(mascarada, int) else mascarada
+    usadas = {chave for chave, nova in novas.items() if chave == nova}
+    proximos: dict[Any, int] = {}
+    for chave, marca in novas.items():
+        if chave == marca:
+            continue
+        nova, n = marca, proximos.get(marca, 2)
+        while nova in usadas:
+            nova, n = f"{marca} ({n})", n + 1
+        proximos[marca] = n
+        usadas.add(nova)
+        novas[chave] = nova
+    return novas
+
+
 def mascarar(valor: Any, conhecidos: frozenset[str] = frozenset()) -> Any:
-    """Devolve uma cópia com textos e inteiros mascarados. As chaves ficam como estão."""
+    """Devolve uma cópia com chaves, textos e inteiros mascarados.
+
+    Chaves que ficariam iguais ganham um número: `[CPF]`, `[CPF] (2)`.
+    """
     if isinstance(valor, dict):
-        return {chave: mascarar(item, conhecidos) for chave, item in valor.items()}
+        chaves = _mascarar_chaves(valor, conhecidos)
+        return {chaves[chave]: mascarar(item, conhecidos) for chave, item in valor.items()}
     if isinstance(valor, list):
         return [mascarar(item, conhecidos) for item in valor]
     if isinstance(valor, str):

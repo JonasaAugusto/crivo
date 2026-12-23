@@ -451,7 +451,7 @@ def test_mascarar_percorre_a_estrutura_sem_alterar_a_original():
             "desconto": 0.5,
             "troco": None,
         },
-        cpf(): "chave não muda",
+        cpf(): "chave também muda",
     }
     original = copy.deepcopy(estado)
     assert mascarar(estado) == {
@@ -465,9 +465,49 @@ def test_mascarar_percorre_a_estrutura_sem_alterar_a_original():
             "desconto": 0.5,
             "troco": None,
         },
-        cpf(): "chave não muda",
+        "[CPF]": "chave também muda",
     }
     assert estado == original
+
+
+def test_chaves_mascaradas_nao_se_sobrepoem():
+    um, dois, tres = cpf("123123123"), cpf("321321321"), cpf("213213213")
+    original = {
+        um: 1,
+        f"cliente {dois}": 2,
+        dois: {"ana@exemplo.com": 3, "bia@exemplo.com": 4},
+        "[CPF]": 5,  # já estava assim, e continua sendo dela
+        tres: 6,
+        str(int(cpf("010002000"))): 7,  # um inteiro como chave vira texto no JSON
+        "4900": 8,
+    }
+    mascarado = mascarar(original)
+    assert mascarado == {
+        "[CPF] (2)": 1,
+        "cliente [CPF]": 2,
+        "[CPF] (3)": {"[E-MAIL]": 3, "[E-MAIL] (2)": 4},
+        "[CPF]": 5,
+        "[CPF] (4)": 6,
+        "[CPF] (5)": 7,
+        "4900": 8,
+    }
+    assert list(mascarado)[:2] == ["[CPF] (2)", "cliente [CPF]"]  # a ordem é a original
+    assert mascarar(mascarado) == mascarado
+
+
+def test_chave_escrita_no_cenario_nao_muda():
+    criterio = {
+        "id": "c",
+        "tipo": "ferramenta",
+        "nome": "f",
+        "chamada": True,
+        "argumentos": {"ana@exemplo.com": 1},
+    }
+    conhecidos = conhecidos_do_cenario(criar_cenario(criterios=[criterio]))
+    assert mascarar({"ana@exemplo.com": 1, "bia@exemplo.com": 2}, conhecidos) == {
+        "ana@exemplo.com": 1,
+        "[E-MAIL]": 2,
+    }
 
 
 @pytest.mark.parametrize(
