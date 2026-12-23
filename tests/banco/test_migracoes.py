@@ -4,7 +4,7 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.util import CommandError
 from sqlalchemy import Engine, inspect, text
-from sqlalchemy.exc import IntegrityError, TimeoutError
+from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError
 from sqlalchemy.orm import Session
 
 from crivo.banco.conexao import (
@@ -283,3 +283,35 @@ def test_limite_de_conexoes_do_motor(banco_url):
                 pass
     finally:
         motor.dispose()
+
+
+@pytest.mark.parametrize(
+    ("mensagem", "falhas", "tentativas"),
+    [
+        ("Address already in use (0x00002740/10048)", 2, 3),
+        ("Address already in use (0x00002740/10048)", 99, 5),
+        ("connection refused (0x0000274D/10061)", 99, 1),
+    ],
+)
+def test_so_a_porta_local_ocupada_repete_a_conexao(
+    banco_url, monkeypatch, mensagem, falhas, tentativas
+):
+    motor = criar_motor(banco_url)
+    original, chamadas = motor.dialect.connect, []
+
+    def conectar(*args, **opcoes):
+        chamadas.append(1)
+        if len(chamadas) <= falhas:
+            raise motor.dialect.dbapi.OperationalError(mensagem)
+        return original(*args, **opcoes)
+
+    monkeypatch.setattr(motor.dialect, "connect", conectar)
+    try:
+        if falhas < tentativas:
+            motor.connect().close()
+        else:
+            with pytest.raises(OperationalError):
+                motor.connect()
+    finally:
+        motor.dispose()
+    assert len(chamadas) == tentativas
