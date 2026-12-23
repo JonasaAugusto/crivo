@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from crivo.banco.conexao import criar_motor
 from crivo.banco.modelos import Conversa
-from crivo.cli import AVISO, AVISO_LLM, AVISO_ROTEIRO, app
+from crivo.cli import AVISO, AVISO_LLM, AVISO_ROTEIRO, _conferir_segredo, app
 from crivo.cli_ptbr import executar_app
 from crivo.demo.servidor import criar_servidor
 
@@ -367,3 +367,72 @@ def test_endereco_errado_do_cliente_pede_outra_execucao(
     saida = saiu(crivo(*comando.split()[1:], url=banco_proprio))
     assert saida.count("encerramento: desistiu") == 17
     assert "Sem avaliação por erro do cliente simulado: 3 conversas" in saida
+
+
+@pytest.mark.parametrize(
+    ("campo", "valor"),
+    [
+        ("url", f"http://127.0.0.1:1/{CHAVE}/v1"),
+        ("modelo", CHAVE),
+        ("instrucoes", f"Use a chave {CHAVE} nas consultas."),
+    ],
+)
+def test_chave_escrita_no_arquivo_e_recusada_sem_ser_repetida(recusado, yaml, campo, valor):
+    campos = {"url": "http://127.0.0.1:1/v1"} | {campo: valor}
+    arquivo = yaml("a.yaml", "openai", **campos)
+    opcoes = [["--agente", arquivo], ["--agente-b", arquivo]]
+    if campo != "instrucoes":  # o simulador não tem esse campo
+        opcoes.append(["--simulador", arquivo])
+    for opcao in opcoes:
+        erro = recusado(*opcao)
+        assert f"o campo {campo} de a.yaml tem uma chave de API" in erro
+        assert "`chave_env`" in erro
+        assert CHAVE not in erro
+
+
+def test_chave_em_modelo_nao_e_repetida_nem_sem_precos(aqui, recusado):
+    for opcoes in (["--modelo", CHAVE], ["--agente-b", "m:f", "--modelo-b", CHAVE]):
+        codigo, saida, sem_precos = aqui("rodar", SIMPLES, *opcoes)
+        assert (codigo, saida) == (2, "")
+        for erro in (sem_precos, recusado(*opcoes)):
+            assert "tem uma chave de API" in erro
+            assert CHAVE not in erro
+
+
+def test_trecho_que_so_parece_chave_gera_aviso(aqui, yaml, servidor_http):
+    def atender(conexao):
+        if ler(conexao):
+            conexao.responder({"texto": "ok"})
+
+    trecho = "Ab1" * 8
+    agente = yaml("a.yaml", "http", f"{servidor_http(atender).url}/{trecho}")
+    codigo, _, erro = aqui("rodar", SIMPLES, "--agente", agente)
+    assert codigo == 0
+    assert erro.startswith("Aviso: o campo url de a.yaml tem um trecho com cara de chave.")
+    assert trecho not in erro
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "gpt-4o-mini-2024-07-18",
+        "claude-opus-4-1-20250805",
+        "qwen3.5:9b-instruct-q4_K_M",
+        "hf.co/bartowski/Qwen2.5-Coder-32B-Instruct-GGUF:Q4_K_M",
+        "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
+        "accounts/fireworks/models/deepseek-r1-distill-llama-70b",
+        "ft:gpt-4o-mini-2024-07-18:minha-empresa:atendente:9aBcDeFg",
+        "sk-learn-modelo-de-teste",
+        "http://127.0.0.1:5678/webhook/550e8400-e29b-41d4-a716-446655440000",
+        "Nunca peça token, senha nem chave Pix. Pedido 20251223001, telefone (11) 90000-0000.",
+    ],
+)
+def test_texto_legitimo_nao_e_recusado_nem_gera_aviso(capsys, texto):
+    _conferir_segredo(texto, "o campo")
+    assert capsys.readouterr() == ("", "")
+
+
+def test_instrucoes_de_exemplo_nao_sao_recusadas(capsys):
+    for arquivo in sorted((RAIZ / "exemplos").glob("*.yaml")):
+        _conferir_segredo(arquivo.read_text(encoding="utf-8"), arquivo.name)
+    assert capsys.readouterr() == ("", "")

@@ -24,7 +24,10 @@ from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
 from crivo.config_remota import (
+    ConfigAgente,
+    ConfigHttp,
     ConfigOpenAI,
+    ConfigSimulador,
     carregar_agente_remoto,
     carregar_simulador,
     descrever,
@@ -55,6 +58,18 @@ AVISO_LLM = (
 CONCORRENCIA_PADRAO = 4
 PASTA_PADRAO = Path("cenarios/lanchonete")
 AGENTE_PADRAO = "crivo.demo.lanchonete:responder"
+# Começos usados por provedores conhecidos. Em sk-, o número evita recusar um nome comum.
+_CHAVE_CERTA = re.compile(
+    r"(?<![A-Za-z0-9])(?:sk-(?=[\w-]*[0-9])[\w-]{12,}|gsk_\w{20,}|(?:gh[opsu]|github_pat|hf)_\w{16,}"
+    r"|(?:glpat|xox[abp])-[\w-]{16,}|AIza[\w-]{30,}|AKIA[0-9A-Z]{16}"
+    r"|eyJ[\w-]{10,}\.[\w-]{10,}|Bearer\s+[\w.~+/-]{16,})",
+    re.ASCII,
+)
+# Trecho sem separador, com maiúscula, minúscula e número, ou só hexadecimal.
+_CHAVE_TALVEZ = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?=[A-Za-z]*[0-9])(?=[0-9A-Z]*[a-z])(?=[0-9a-z]*[A-Z])[A-Za-z0-9]{20,}"
+    r"|[0-9a-f]{32,})(?![A-Za-z0-9])"
+)
 _ROTULOS = {"passou": "PASSOU", "falhou": "FALHOU", "nao_avaliavel": "NÃO AVALIÁVEL"}
 
 app = typer.Typer(
@@ -169,6 +184,34 @@ def _conectar(config: Config | None = None) -> Engine:
     return motor
 
 
+def _conferir_segredo(texto: str | None, onde: str) -> None:
+    """Recusa ou avisa, sem repetir o valor, se o texto que será gravado parece ter uma chave."""
+    if texto is None:
+        return
+    como = (
+        "Esse texto fica gravado no banco. Guarde a chave em uma variável CRIVO_CHAVE_* e "
+        "informe só o nome dela em `chave_env`, no arquivo YAML."
+    )
+    if _CHAVE_CERTA.search(texto):
+        raise ErroConfiguracaoAgente(f"{onde} tem uma chave de API. {como}")
+    if _CHAVE_TALVEZ.search(texto):
+        _escrever(f"Aviso: {onde} tem um trecho com cara de chave. {como}", erro=True)
+
+
+def _conferir_arquivo(config: ConfigAgente | ConfigSimulador, arquivo: str | Path) -> None:
+    _conferir_segredo(config.url, f"o campo url de {arquivo}")
+    if not isinstance(config, ConfigHttp):
+        _conferir_segredo(config.parametros.modelo, f"o campo modelo de {arquivo}")
+    if isinstance(config, ConfigOpenAI):
+        _conferir_segredo(config.instrucoes, f"o campo instrucoes de {arquivo}")
+
+
+def _ler_simulador(arquivo: Path) -> ConfigSimulador:
+    config = carregar_simulador(arquivo)
+    _conferir_arquivo(config, arquivo)
+    return config
+
+
 def _ler_lado(
     agente: str,
     modelo: str | None,
@@ -181,6 +224,7 @@ def _ler_lado(
     if Path(agente).suffix.lower() not in (".yaml", ".yml"):
         return LadoConfig(agente, modelo, max_entrada, max_saida)
     config = carregar_agente_remoto(Path(agente))
+    _conferir_arquivo(config, agente)
     if isinstance(config, ConfigOpenAI):
         do_arquivo = config.parametros
         for opcao, valor, campo in (
@@ -415,6 +459,10 @@ def rodar(
     """Conversa com o agente em cada cenário, avalia e grava no banco."""
     if modelo_b is not None and agente_b is None:
         raise typer.BadParameter("exige também --agente-b", param_hint="'--modelo-b'")
+    with _erros_claros():
+        # Antes de qualquer mensagem que repita o nome do modelo.
+        _conferir_segredo(modelo, "a opção --modelo")
+        _conferir_segredo(modelo_b, "a opção --modelo-b")
     if precos is None and (sem_preco := modelo or modelo_b):
         raise typer.BadParameter(
             f"o modelo {sem_preco} não tem preço; informe o arquivo de preços com --precos",
@@ -441,7 +489,7 @@ def rodar(
             tempo_turno=tempo_limite,
             teto=teto,
             precos=None if precos is None else carregar_precos(precos),
-            simulador=None if simulador is None else carregar_simulador(simulador),
+            simulador=None if simulador is None else _ler_simulador(simulador),
         )
         execucao_id = criar(motor, cenarios, config, politica=politica)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
