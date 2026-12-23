@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
+from crivo.banco.modelos import Lado
 from crivo.banco.resumo import Resumo, resumir
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
@@ -96,6 +97,8 @@ def _ler_inteiro(minimo: int, maximo: int) -> Callable[[object], int]:
 def _mostrar(conversa: ConversaConcluida, execucao: Resumo) -> None:
     resultado = conversa.resultado
     partes = [f"{resultado.cenario_id} (versão {conversa.versao})"]
+    if "B" in execucao.agentes:
+        partes.append(f"agente versão {conversa.lado}")
     if execucao.repeticoes > 1:
         partes.append(f"repetição {conversa.repeticao}")
     partes.append(f"encerramento: {resultado.encerramento}")
@@ -171,6 +174,12 @@ def rodar(
     agente: Annotated[
         str, typer.Option(metavar="MODULO:FUNCAO", help="Função que responde ao cliente.")
     ] = AGENTE_PADRAO,
+    agente_b: Annotated[
+        str | None,
+        typer.Option(
+            metavar="MODULO:FUNCAO", help="Segunda versão do agente, para comparar com a primeira."
+        ),
+    ] = None,
     semente: Annotated[
         int,
         typer.Option(
@@ -204,8 +213,11 @@ def rodar(
         cenarios = carregar_conjunto(caminho)
         motor = criar_motor(Config.carregar().banco_url.get_secret_value())
         exigir_banco_pronto(motor)
+        lados: dict[Lado, LadoConfig] = {"A": LadoConfig(agente)}
+        if agente_b is not None:
+            lados["B"] = LadoConfig(agente_b)
         config = ConfigExecucao(
-            {"A": LadoConfig(agente)},
+            lados,
             rotulo=rotulo,
             semente=semente,
             repeticoes=repeticoes,

@@ -117,6 +117,29 @@ def test_com_repeticoes_cada_linha_diz_qual(crivo, banco_proprio, pasta):
     assert sorted(linhas) == [(f"c{n}", r) for n in range(5) for r in "12"]
 
 
+def test_a_x_b_com_repeticoes_e_lido_sem_ambiguidade(crivo, banco_proprio, pasta, agente):
+    boa, ruim = agente("return 'ok'", "boa"), agente("return 'não sei'", "ruim")
+    opcoes = ("--agente", boa, "--agente-b", ruim, "--repeticoes", 2)
+    processo = crivo("rodar", pasta, *opcoes, url=banco_proprio)
+    saiu(processo, 0)
+    vistas = re.findall(
+        r"^(c\d) \(versão 1\), agente versão ([AB]), repetição (\d), encerramento: \w+\n"
+        r"  (PASSOU|FALHOU) respondeu$",
+        processo.stdout,
+        re.M,
+    )
+    esperadas = [
+        (f"c{n}", lado, r, resultado)
+        for n in range(5)
+        for lado, resultado in (("A", "PASSOU"), ("B", "FALHOU"))
+        for r in "12"
+    ]
+    assert sorted(vistas) == esperadas
+    assert "Pares completos: 10 de 10" in processo.stdout
+    assert "Versão A: boa:f\n  Critérios: 10 passaram, 0 falharam" in processo.stdout
+    assert "Versão B: ruim:f\n  Critérios: 0 passaram, 10 falharam" in processo.stdout
+
+
 def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):
     referencia = agente("print('RUÍDO'); time.sleep(60 * ('caso 2' in mensagem)); return 'ok'")
     processo = crivo("rodar", pasta, "--agente", referencia, "--tempo-limite", 1, url=banco_proprio)
