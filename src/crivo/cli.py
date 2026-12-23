@@ -103,6 +103,15 @@ def _ler_inteiro(minimo: int, maximo: int) -> Callable[[object], int]:
     return ler
 
 
+def _ler_id(valor: object) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(valor))
+    except ValueError:
+        raise typer.BadParameter(
+            "não é um id de execução; copie o que `crivo rodar` mostrou"
+        ) from None
+
+
 def _ler_teto(valor: object) -> Decimal:
     texto = str(valor)
     if not re.fullmatch("[0-9]+([.,][0-9]+)?", texto):
@@ -134,6 +143,12 @@ def _mostrar(conversa: ConversaConcluida, execucao: Resumo) -> None:
             _escrever(f"    {_limpar(veredito.evidencia)}")
 
 
+def _conectar() -> Engine:
+    motor = criar_motor(Config.carregar().banco_url.get_secret_value())
+    exigir_banco_pronto(motor)
+    return motor
+
+
 def _ler_resumo(motor: Engine, execucao_id: uuid.UUID) -> Resumo:
     with Session(motor) as sessao:
         resumo = resumir(sessao, execucao_id)
@@ -163,6 +178,12 @@ def _conduzir(motor: Engine, execucao: Resumo, concorrencia: int) -> None:
 
 Caminho = Annotated[
     Path, typer.Argument(metavar="CAMINHO", help="Arquivo ou pasta com os cenários.")
+]
+IdExecucao = Annotated[
+    uuid.UUID,
+    typer.Argument(
+        metavar="EXECUCAO", parser=_ler_id, help="Id mostrado por rodar.", show_default=False
+    ),
 ]
 MaxEntrada = Annotated[
     int | None,
@@ -282,8 +303,7 @@ def rodar(
     with _erros_claros():
         # Tudo o que pode ser recusado vem antes da primeira gravação.
         cenarios = carregar_conjunto(caminho)
-        motor = criar_motor(Config.carregar().banco_url.get_secret_value())
-        exigir_banco_pronto(motor)
+        motor = _conectar()
         lados: dict[Lado, LadoConfig] = {"A": LadoConfig(agente, modelo, max_entrada, max_saida)}
         if agente_b is not None:
             lados["B"] = LadoConfig(
@@ -302,6 +322,14 @@ def rodar(
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
         _escrever(f"Execução: {execucao_id}")
         _conduzir(motor, _ler_resumo(motor, execucao_id), concorrencia)
+
+
+@app.command(cls=Comando)
+def resumo(execucao: IdExecucao) -> None:
+    """Mostra andamento, custo, tokens e latência de uma execução."""
+    # Sem obter a trava: serve também com a execução em andamento.
+    with _erros_claros():
+        _escrever(formatar_resumo(_ler_resumo(_conectar(), execucao)))
 
 
 def principal() -> None:

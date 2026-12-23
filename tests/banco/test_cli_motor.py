@@ -5,14 +5,24 @@ import re
 from pathlib import Path
 
 import pytest
+from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from crivo.banco.conexao import criar_motor
+from crivo.banco.conexao import config_alembic, criar_motor
 from crivo.banco.modelos import Execucao, ExecucaoLado
 
 LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+
+FASE_1 = """
+    INSERT INTO cenario_versao (cenario_id, numero, hash, conteudo) VALUES ('a', 1, 'h', '{{}}');
+    INSERT INTO execucao (id, agente, rotulo, modo, semente, estado, criada_em, terminada_em)
+    VALUES ('{id}', 'm:um', 'r', 'simulado', 1, 'concluida', '2026-01-01Z', '2026-01-02Z');
+    INSERT INTO conversa
+        (id, execucao_id, cenario_versao_id, ordem, semente, encerramento, estado_final)
+    SELECT gen_random_uuid(), '{id}', id, 0, 1, 'satisfeito', '{{}}' FROM cenario_versao;
+"""
 
 
 @pytest.fixture
@@ -201,6 +211,37 @@ def test_a_x_b_com_repeticoes_e_lido_sem_ambiguidade(crivo, banco_proprio, pasta
     assert "Pares completos: 10 de 10" in processo.stdout
     assert "Versão A: boa:f\n  Critérios: 10 passaram, 0 falharam" in processo.stdout
     assert "Versão B: ruim:f\n  Critérios: 0 passaram, 10 falharam" in processo.stdout
+
+
+def test_resumo_diz_o_que_nao_foi_informado(crivo, banco_proprio):
+    rodada = crivo("rodar", LANCHONETE, url=banco_proprio)
+    processo = crivo("resumo", id_mostrado(rodada), url=banco_proprio)
+    assert saiu(processo, 0) == ""
+    # O mesmo texto que rodar já tinha mostrado.
+    assert processo.stdout in rodada.stdout
+    assert "custo não informado" in processo.stdout
+    assert "tokens não informados" in processo.stdout
+    assert "latência: mediana" in processo.stdout
+
+
+def test_resumo_da_execucao_migrada_da_fase_1(crivo, motor_vazio):
+    execucao = "00000000-0000-0000-0000-000000000001"
+    with motor_vazio.begin() as conexao:
+        command.upgrade(config_alembic(conexao), "0001")
+        conexao.exec_driver_sql(FASE_1.format(id=execucao))
+    url = motor_vazio.url.render_as_string(hide_password=False)
+    assert "crivo banco migrar" in saiu(crivo("resumo", execucao, url=url), 2)
+    saiu(crivo("banco", "migrar", url=url), 0)
+    processo = crivo("resumo", execucao, url=url)
+    saiu(processo, 0)
+    assert "Rótulo: r\nEstado: concluída\nConversas: 1 de 1\n" in processo.stdout
+    assert "Gasto contabilizado: não informado" in processo.stdout
+
+
+def test_resumo_recusa_id_malformado_ou_inexistente(crivo, banco_url):
+    assert "não é um id de execução" in saiu(crivo("resumo", "abc", url=banco_url), 2)
+    ausente = "00000000-0000-0000-0000-000000000009"
+    assert "não existe" in saiu(crivo("resumo", ausente, url=banco_url), 2)
 
 
 def test_agente_que_trava_ou_imprime_nao_atrapalha_os_demais(crivo, banco_proprio, pasta, agente):
