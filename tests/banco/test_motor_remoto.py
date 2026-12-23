@@ -752,3 +752,37 @@ def test_conversa_interrompida_e_retomada_nao_deixa_dado_pessoal(
         (2, "agente", "concluida", "modelo de [CPF]"),
         (2, "simulador", "concluida", "modelo de [CPF]"),
     ]
+
+
+@pytest.mark.parametrize("resposta", [{"pagina": "outra coisa"}, ["lista"], chat("nada")])
+def test_cliente_que_nunca_fala_para_a_execucao_cedo(
+    motor_proprio, lanchonete, cliente_llm, resposta
+):
+    servidor = cliente_llm(lambda pedido: resposta)
+    simulador = simular(servidor, CLIENTE_PAGO)
+    lados = {"A": openai(lanchonete)}
+    config = ConfigExecucao(lados, precos=PRECOS, teto=D(1000), simulador=simulador)
+    execucao_id = criar(motor_proprio, CENARIOS, config)
+    parada = continuar(motor_proprio, execucao_id, concorrencia=1)
+    assert (parada.estado, parada.concluidas) == ("interrompida", 3)
+    assert "nenhuma fala válida em 3 conversas" in parada.motivo
+    # Três tentativas por conversa, cada uma com o pior caso debitado: o custo é desconhecido.
+    assert len(servidor.pedidos) == 9
+    assert estado(motor_proprio, execucao_id)[2:] == (9 * D("3.5"), 0)
+    # As perdidas não voltam para a fila, e a retomada avança.
+    assert continuar(motor_proprio, execucao_id, concorrencia=1).concluidas == 6
+
+
+def test_cliente_que_ja_falou_nao_para_a_execucao(motor_proprio, lanchonete, cliente_llm):
+    falar = pela_persona(CENARIOS)
+    boa = sorted(CENARIOS, key=lambda c: c.id)[0]
+
+    def responder(pedido):
+        instrucao = persona(pedido.json["messages"][0]["content"])
+        return chat(falar(pedido) if instrucao == persona(_instruir(boa)) else "nada")
+
+    simulador = simular(cliente_llm(responder))
+    config = ConfigExecucao({"A": http(lanchonete)}, precos=PRECOS, simulador=simulador)
+    execucao_id = criar(motor_proprio, CENARIOS, config)
+    resumo = continuar(motor_proprio, execucao_id, concorrencia=1)
+    assert (resumo.estado, resumo.concluidas) == ("concluida", 20)

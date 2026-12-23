@@ -78,6 +78,8 @@ MOTIVO_USUARIO = "Interrompida pelo usuário."
 # No Windows, uma espera sem prazo na thread principal não atende ao Ctrl+C.
 _ESPERA = 0.2
 _INTERVALO_POSSE = 0.5
+# Conversas sem nenhuma fala válida do cliente por LLM que bastam para parar.
+_CONVERSAS_SEM_FALA = 3
 
 
 class ErroExecucao(Exception):
@@ -452,6 +454,8 @@ class _Corrida:
         self._motivo_pausa: str | None = None
         self._cortar = threading.Event()
         self._causa: str | None = None
+        self._cliente_falou = False
+        self._sem_fala = 0
         # Cada conclusão e, por último, a própria thread, quando ela termina.
         self._avisos: queue.SimpleQueue[ConversaConcluida | threading.Thread] = queue.SimpleQueue()
 
@@ -580,7 +584,27 @@ class _Corrida:
         self._avisos.put(
             ConversaConcluida(numero, resultado, vereditos, tarefa.lado, tarefa.repeticao)
         )
+        self._vigiar_cliente(resultado)
         return True
+
+    def _vigiar_cliente(self, resultado: ResultadoConversa) -> None:
+        """Para se o cliente por LLM nunca funcionou, em vez de gastar a fila inteira.
+
+        É o caso de um endereço errado que responde 200 com outra coisa. As conversas perdidas
+        ficam concluídas: assim, cada retomada avança, mesmo que a falha seja só dos cenários.
+        """
+        with self._cadeado:
+            if resultado.turnos:
+                self._cliente_falou = True
+            elif resultado.encerramento == "erro_simulador":
+                self._sem_fala += 1
+            parar = not self._cliente_falou and self._sem_fala >= _CONVERSAS_SEM_FALA
+        if parar:
+            self._interromper(
+                f"O cliente simulado não deu nenhuma fala válida em {_CONVERSAS_SEM_FALA} "
+                f"conversas. Última falha: {resultado.erro} Se o endereço ou o modelo "
+                "dele estiver errado, crie uma nova execução: a retomada usa os mesmos."
+            )
 
     def _conversar(
         self, tarefa: TarefaRetirada, cenario: Cenario, agente: AgenteGerenciado
