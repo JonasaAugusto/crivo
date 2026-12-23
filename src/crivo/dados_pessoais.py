@@ -14,12 +14,13 @@ pode parecer celular ou CPF. Entre deixar vazar e marcar demais, a escolha foi m
 """
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from typing import Any
 
 from crivo.cenarios import Cenario
 from crivo.contratos import ChamadaFerramenta, ResultadoConversa, Turno, Veredito
+from crivo.texto import normalizar
 
 # Texto colado traz espaços e hífens de vários tipos. A troca é de um caractere por um, para que
 # as posições continuem valendo no texto original. A quebra de linha é mantida.
@@ -98,6 +99,11 @@ _DO_ARROBA = re.compile(
 _NO_NOME_DO_EMAIL = re.compile(r"[\w.%+'-]")
 # "Veja @loja.nova" não é e-mail. Com espaço em volta do arroba, só valem estes finais.
 _FINAIS_COMUNS = frozenset("com br net org edu gov io app dev info invalid".split())
+
+# Onde um trecho citado pode começar ou acabar no meio de um dado. "fim" é o corte à direita.
+_CORTE = re.compile(r'(?P<fim>\.\.\.|\Z)|\A|: "')
+_MENOR_PEDACO = 4
+_MAIOR_PEDACO = 100
 
 _Trecho = tuple[int, int]
 _Detector = Callable[[str], Iterator[_Trecho]]
@@ -309,6 +315,33 @@ def mascarar(valor: Any, conhecidos: frozenset[str] = frozenset()) -> Any:
     return valor
 
 
+def _pedacos(textos: Iterable[str], conhecidos: frozenset[str]) -> dict[str, str]:
+    """Começos e fins dos dados achados, com a marca de cada um."""
+    pedacos = {}
+    for texto in textos:
+        for inicio, fim, tipo in _achar(texto):
+            if _forma_unica(tipo, texto[inicio:fim]) in conhecidos:
+                continue
+            dado = texto[inicio:fim][:_MAIOR_PEDACO]
+            for escrita in {dado, normalizar(dado)}:
+                for n in range(_MENOR_PEDACO, len(escrita)):
+                    pedacos[escrita[:n]] = pedacos[escrita[-n:]] = f"[{tipo}]"
+    return pedacos
+
+
+def _mascarar_cortado(texto: str, pedacos: dict[str, str]) -> str:
+    """Mascara o dado que o corte de um trecho deixou pela metade e, por isso, irreconhecível."""
+    for borda in reversed(list(_CORTE.finditer(texto))):
+        for n in range(_MAIOR_PEDACO, _MENOR_PEDACO - 1, -1):
+            if borda["fim"] is not None and (marca := pedacos.get(texto[: borda.start()][-n:])):
+                texto = texto[: borda.start()][:-n] + marca + texto[borda.start() :]
+                break
+            if borda["fim"] is None and (marca := pedacos.get(texto[borda.end() :][:n])):
+                texto = texto[: borda.end()] + marca + texto[borda.end() :][n:]
+                break
+    return texto
+
+
 def _proteger_turno(turno: Turno, conhecidos: frozenset[str]) -> Turno:
     chamadas = turno.chamadas
     if chamadas is not None:
@@ -326,9 +359,25 @@ def proteger(
 ) -> tuple[ResultadoConversa, list[Veredito]]:
     """Mascara tudo o que vai ser gravado ou mostrado. Chame depois de avaliar."""
     conhecidos = conhecidos_do_cenario(cenario)
+    originais = [
+        *(turno.texto for turno in resultado.turnos),
+        *(
+            t
+            for turno in resultado.turnos
+            for c in turno.chamadas or ()
+            for t in _textos(c.argumentos)
+        ),
+        *_textos(resultado.estado_final),
+        resultado.erro or "",
+    ]
+    pedacos = _pedacos(originais, conhecidos)
+
+    def mascarar_trecho(texto: str) -> str:
+        return _mascarar_cortado(mascarar_texto(texto, conhecidos), pedacos)
+
     sinais = resultado.simulador_invalido
     if sinais is not None:
-        sinais = tuple(replace(s, trecho=mascarar_texto(s.trecho, conhecidos)) for s in sinais)
+        sinais = tuple(replace(s, trecho=mascarar_trecho(s.trecho)) for s in sinais)
     protegido = replace(
         resultado,
         turnos=tuple(_proteger_turno(turno, conhecidos) for turno in resultado.turnos),
@@ -336,6 +385,4 @@ def proteger(
         erro=None if resultado.erro is None else mascarar_texto(resultado.erro, conhecidos),
         simulador_invalido=sinais,
     )
-    return protegido, [
-        replace(v, evidencia=mascarar_texto(v.evidencia, conhecidos)) for v in vereditos
-    ]
+    return protegido, [replace(v, evidencia=mascarar_trecho(v.evidencia)) for v in vereditos]

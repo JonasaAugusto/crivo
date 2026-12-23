@@ -567,3 +567,35 @@ def test_texto_de_1_mib_termina_rapido_e_mascarar_de_novo_nao_muda(pedaco):
 )
 def test_texto_comum_de_lanchonete_nao_muda(texto):
     assert mascarar_texto(texto) == texto
+
+
+def test_dado_cortado_no_trecho_ou_na_evidencia():
+    escrito = formatar("###.###.###-##", cpf())
+    email = "ana.teste@exemplo.com"
+    turnos = (Turno("cliente", f"sou {escrito}"), Turno("agente", f"certo, {email}"))
+    invalido = (SinalSimulador("inventou_fato", 1, f"sou {escrito[:9]}"),)
+    resultado = ResultadoConversa("teste", 1, turnos, "satisfeito", {}, None, invalido)
+    evidencias = [
+        f'"x" no turno 1: "sou {escrito[:12]}..."',
+        f'"x" no turno 1: "{escrito[5:]} é o meu"',
+        f'"x" no turno 2: "certo, {email[:13]}..."',
+        'total = "4900..."',
+    ]
+    protegido, vereditos = proteger(criar_cenario(), resultado, list(map(veredito, evidencias)))
+    assert protegido.simulador_invalido[0].trecho == "sou [CPF]"
+    assert [v.evidencia for v in vereditos] == [
+        '"x" no turno 1: "sou [CPF]..."',
+        '"x" no turno 1: "[CPF] é o meu"',
+        '"x" no turno 2: "certo, [E-MAIL]..."',
+        'total = "4900..."',
+    ]
+    assert proteger(criar_cenario(), protegido, vereditos) == (protegido, vereditos)
+
+
+def test_proteger_conversa_com_muitos_dados_termina_rapido():
+    turnos = (Turno("agente", "11 90000-0001 ana@exemplo.com " * 35_000),)
+    resultado = ResultadoConversa("teste", 1, turnos, "satisfeito", {})
+    vereditos = [veredito("." * 500)] * 20
+    inicio = time.perf_counter()
+    proteger(criar_cenario(), resultado, vereditos)
+    assert time.perf_counter() - inicio < 10
