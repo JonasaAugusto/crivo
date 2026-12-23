@@ -565,7 +565,7 @@ def cpf(base: str) -> str:
 # Um dado por lugar, para saber de onde veio o que vazar.
 LUGARES = ("fala", "fala_descartada", "texto", "nome", "argumento", "estado", "numero")
 LUGARES += ("erro", "modelo", "motivo")
-CPFS = {lugar: cpf(f"{i:02}34567{i:02}") for i, lugar in enumerate(LUGARES, start=1)}
+CPFS = {lugar: cpf(f"{i}34567{i}") for i, lugar in enumerate(LUGARES, start=11)}
 EMAIL, TELEFONE = "pessoa.inventada@exemplo.com", "(11) 98765-4321"
 
 
