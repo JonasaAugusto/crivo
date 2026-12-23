@@ -21,6 +21,9 @@ dependencies = [
     "typer==0.29.5",
 ]
 
+[project.scripts]
+crivo = "crivo.cli:principal"
+
 [dependency-groups]
 dev = [
     "pytest==9.2.0",

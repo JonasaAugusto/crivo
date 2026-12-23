@@ -1,7 +1,11 @@
 """Banco temporário para os testes: cada um é criado aqui e só ele é apagado no final."""
 
+import os
+import shutil
+import subprocess
+import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,6 +25,28 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if item.path.is_relative_to(PASTA):
             item.add_marker(pytest.mark.banco)
+
+
+@pytest.fixture
+def crivo(tmp_path: Path) -> Callable[..., subprocess.CompletedProcess[str]]:
+    """Chama o comando instalado, em outro processo e em uma pasta sem .env."""
+    executavel = shutil.which("crivo", path=Path(sys.executable).parent)
+    assert executavel, "o comando crivo não está instalado; execute `uv sync --locked`"
+
+    def _crivo(*argumentos: object, url: str | None = None):
+        ambiente = {k: v for k, v in os.environ.items() if k != "CRIVO_BANCO_URL"}
+        if url is not None:
+            ambiente["CRIVO_BANCO_URL"] = url
+        return subprocess.run(  # noqa: S603
+            [executavel, *map(str, argumentos)],
+            cwd=tmp_path,
+            env=ambiente,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+
+    return _crivo
 
 
 @pytest.fixture(scope="session")
@@ -60,6 +86,16 @@ def motor_vazio(servidor: Engine) -> Iterator[Engine]:
         motor = criar_motor(url)
         yield motor
         motor.dispose()
+
+
+@pytest.fixture
+def banco_proprio(servidor: Engine) -> Iterator[str]:
+    """URL de um banco migrado só deste teste, para gravações de verdade e contagens."""
+    with _banco_temporario(servidor) as url:
+        motor = criar_motor(url)
+        migrar(motor)
+        motor.dispose()
+        yield url
 
 
 @pytest.fixture(scope="session")
