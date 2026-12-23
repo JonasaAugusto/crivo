@@ -5,6 +5,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
@@ -22,6 +23,7 @@ from crivo.banco.resumo import Resumo, resumir
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.config import Config, ErroConfiguracao
+from crivo.config_remota import ConfigOpenAI, carregar_agente_remoto, descrever
 from crivo.execucao import (
     CONCORRENCIA_MAXIMA,
     MOTIVO_USUARIO,
@@ -35,10 +37,12 @@ from crivo.execucao import (
     criar,
 )
 from crivo.precos import MAXIMO_TOKENS, ErroPrecos, carregar_precos
+from crivo.rede import Politica
 from crivo.sinais import parada_ordenada
 from crivo.texto_resumo import formatar_resumo
 
 AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
+AVISO_ROTEIRO = "Cliente por roteiro, sem LLM: as falas são fixas e não representam clientes reais."
 CONCORRENCIA_PADRAO = 4
 PASTA_PADRAO = Path("cenarios/lanchonete")
 AGENTE_PADRAO = "crivo.demo.lanchonete:responder"
@@ -150,10 +154,44 @@ def _mostrar(conversa: ConversaConcluida, execucao: Resumo) -> None:
             _escrever(f"    {_limpar(veredito.evidencia)}")
 
 
-def _conectar() -> Engine:
-    motor = criar_motor(Config.carregar().banco_url.get_secret_value())
+def _conectar(config: Config | None = None) -> Engine:
+    motor = criar_motor((config or Config.carregar()).banco_url.get_secret_value())
     exigir_banco_pronto(motor)
     return motor
+
+
+def _ler_lado(
+    agente: str,
+    modelo: str | None,
+    max_entrada: int | None,
+    max_saida: int | None,
+    *,
+    opcao_modelo: str = "--modelo",
+) -> LadoConfig:
+    """Lado do agente, que é MODULO:FUNCAO ou um arquivo YAML."""
+    if Path(agente).suffix.lower() not in (".yaml", ".yml"):
+        return LadoConfig(agente, modelo, max_entrada, max_saida)
+    config = carregar_agente_remoto(Path(agente))
+    if isinstance(config, ConfigOpenAI):
+        do_arquivo = config.parametros
+        for opcao, valor, campo in (
+            (opcao_modelo, modelo, "modelo"),
+            ("--max-entrada", max_entrada, "max_entrada"),
+            ("--max-saida", max_saida, "max_saida"),
+        ):
+            if valor not in (None, certo := getattr(do_arquivo, campo)):
+                raise ErroConfiguracaoAgente(
+                    f"{opcao} é {valor}, mas em {agente} o campo {campo} é {certo}. "
+                    "Corrija o arquivo ou tire a opção."
+                )
+    return LadoConfig(descrever(config), modelo, max_entrada, max_saida, config)
+
+
+def _escolher_aviso(execucao: Resumo) -> str:
+    # O endereço vem depois do tipo; em MODULO:FUNCAO não há espaço.
+    if any(agente.startswith("openai ") for agente in execucao.agentes.values()):
+        return AVISO_ROTEIRO
+    return AVISO
 
 
 def _ler_resumo(motor: Engine, execucao_id: uuid.UUID) -> Resumo:
@@ -168,6 +206,7 @@ def _conduzir(
     motor: Engine,
     execucao: Resumo,
     *,
+    politica: Politica,
     concorrencia: int,
     teto: Decimal | None = None,
     max_entrada: int | None = None,
@@ -187,11 +226,12 @@ def _conduzir(
             max_saida=max_saida,
             ao_concluir=lambda conversa: _mostrar(conversa, execucao),
             parar=parar,
+            politica=politica,
         )
     _escrever()
     _escrever(formatar_resumo(_ler_resumo(motor, execucao.execucao_id)))
     _escrever()
-    _escrever(AVISO)
+    _escrever(_escolher_aviso(execucao))
     if final.estado == "interrompida" and final.motivo == MOTIVO_USUARIO:
         _escrever(
             f"Interrompido. Conversas concluídas: {final.concluidas} de {final.total}.\n"
@@ -277,12 +317,18 @@ def banco_migrar() -> None:
 def rodar(
     caminho: Caminho = PASTA_PADRAO,
     agente: Annotated[
-        str, typer.Option(metavar="MODULO:FUNCAO", help="Função que responde ao cliente.")
+        str,
+        typer.Option(
+            metavar="AGENTE",
+            help="Quem responde ao cliente: uma função Python, como modulo:funcao, ou um arquivo "
+            ".yaml com um agente por HTTP ou por API compatível com OpenAI.",
+        ),
     ] = AGENTE_PADRAO,
     agente_b: Annotated[
         str | None,
         typer.Option(
-            metavar="MODULO:FUNCAO", help="Segunda versão do agente, para comparar com a primeira."
+            metavar="AGENTE",
+            help="Segunda versão, nas mesmas formas, para comparar com a primeira.",
         ),
     ] = None,
     semente: Annotated[
@@ -317,7 +363,10 @@ def rodar(
     ] = None,
     modelo: Annotated[
         str | None,
-        typer.Option(metavar="NOME", help="Modelo que o agente usa. Exige --precos."),
+        typer.Option(
+            metavar="NOME",
+            help="Modelo que o agente usa. Exige --precos. Com API da OpenAI, vem do arquivo.",
+        ),
     ] = None,
     modelo_b: Annotated[
         str | None,
@@ -338,12 +387,16 @@ def rodar(
     with _erros_claros():
         # Tudo o que pode ser recusado vem antes da primeira gravação.
         cenarios = carregar_conjunto(caminho)
-        motor = _conectar()
-        lados: dict[Lado, LadoConfig] = {"A": LadoConfig(agente, modelo, max_entrada, max_saida)}
+        lados: dict[Lado, LadoConfig] = {"A": _ler_lado(agente, modelo, max_entrada, max_saida)}
         if agente_b is not None:
-            lados["B"] = LadoConfig(
-                agente_b, modelo if modelo_b is None else modelo_b, max_entrada, max_saida
+            lados["B"] = _ler_lado(
+                agente_b, modelo_b, max_entrada, max_saida, opcao_modelo="--modelo-b"
             )
+            if modelo_b is None and not isinstance(lados["B"].config, ConfigOpenAI):
+                lados["B"] = replace(lados["B"], modelo=modelo)
+        ambiente = Config.carregar()
+        politica = Politica.de_texto(ambiente.hosts_permitidos)
+        motor = _conectar(ambiente)
         config = ConfigExecucao(
             lados,
             rotulo=rotulo,
@@ -353,10 +406,15 @@ def rodar(
             teto=teto,
             precos=None if precos is None else carregar_precos(precos),
         )
-        execucao_id = criar(motor, cenarios, config)
+        execucao_id = criar(motor, cenarios, config, politica=politica)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
         _escrever(f"Execução: {execucao_id}")
-        _conduzir(motor, _ler_resumo(motor, execucao_id), concorrencia=concorrencia)
+        _conduzir(
+            motor,
+            _ler_resumo(motor, execucao_id),
+            politica=politica,
+            concorrencia=concorrencia,
+        )
 
 
 @app.command(cls=Comando)
@@ -369,13 +427,16 @@ def retomar(
 ) -> None:
     """Faz as conversas que faltam em uma execução parada."""
     with _erros_claros():
-        motor = _conectar()
+        ambiente = Config.carregar()
+        politica = Politica.de_texto(ambiente.hosts_permitidos)
+        motor = _conectar(ambiente)
         antes = _ler_resumo(motor, execucao)
         if faltam := antes.total - antes.concluidas:
             _escrever(f"Conversas já concluídas: {antes.concluidas}. Faltam: {faltam}.")
         _conduzir(
             motor,
             antes,
+            politica=politica,
             concorrencia=concorrencia,
             teto=teto,
             max_entrada=max_entrada,

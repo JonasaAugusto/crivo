@@ -1,0 +1,234 @@
+"""Agentes remotos, cliente por LLM e leitura, pelo comando, contra servidores locais."""
+
+import re
+import shutil
+import threading
+from pathlib import Path
+
+import pytest
+from sqlalchemy import inspect, select, text
+from sqlalchemy.orm import Session
+
+from crivo.banco.conexao import criar_motor
+from crivo.banco.modelos import Conversa
+from crivo.cli import AVISO, AVISO_ROTEIRO, app
+from crivo.cli_ptbr import executar_app
+from crivo.demo.servidor import criar_servidor
+
+RAIZ = Path(__file__).parents[2]
+CENARIOS = RAIZ / "cenarios" / "lanchonete"
+SIMPLES = CENARIOS / "pedido-simples.yaml"
+CHAVE, VARIAVEL = "sk-ficticia-0123456789", "CRIVO_CHAVE_TESTE"
+PRECOS = """
+moeda: BRL
+modelos:
+  lanchonete-ficticia: {entrada_por_milhao: 0, saida_por_milhao: 0}
+  livre: {entrada_por_milhao: 0, saida_por_milhao: 0}
+  pago: {entrada_por_milhao: 1.5, saida_por_milhao: 2}
+"""
+
+
+@pytest.fixture(autouse=True)
+def precos(tmp_path):
+    (tmp_path / "precos.yaml").write_text(PRECOS, encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def lanchonete():
+    """Porta da lanchonete servida por HTTP e pela API da OpenAI."""
+    servidor = criar_servidor(0)
+    thread = threading.Thread(target=servidor.serve_forever, args=(0.05,))
+    thread.start()
+    yield servidor.server_port
+    servidor.shutdown()
+    thread.join()
+    servidor.server_close()
+
+
+@pytest.fixture
+def exemplo(tmp_path, lanchonete):
+    """Copia um arquivo de `exemplos/`, trocando só a porta."""
+
+    def _exemplo(nome: str) -> str:
+        original = (RAIZ / "exemplos" / nome).read_text(encoding="utf-8")
+        assert original.count(":8010/") == 1
+        copia = original.replace(":8010/", f":{lanchonete}/")
+        (tmp_path / nome).write_text(copia, encoding="utf-8")
+        return nome
+
+    return _exemplo
+
+
+@pytest.fixture
+def yaml(tmp_path):
+    """Grava uma configuração; a de API da OpenAI já vem com modelo e máximos."""
+
+    def _yaml(nome: str, tipo: str, url: str, **campos) -> str:
+        if tipo == "openai":
+            campos = {"modelo": "livre", "max_entrada": 12000, "max_saida": 500} | campos
+            campos.setdefault("contexto", campos["max_entrada"] + campos["max_saida"])
+        linhas = [f"{campo}: {valor}\n" for campo, valor in campos.items()]
+        conteudo = f"tipo: {tipo}\nurl: {url}\n{''.join(linhas)}"
+        (tmp_path / nome).write_text(conteudo, encoding="utf-8")
+        return nome
+
+    return _yaml
+
+
+@pytest.fixture
+def aqui(banco_url, monkeypatch, capsys, tmp_path):
+    """Chama o comando neste processo, que é mais rápido. Devolve código, saída e erro."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CRIVO_BANCO_URL", banco_url)
+
+    def _aqui(*argumentos: object) -> tuple[int, str, str]:
+        codigo = executar_app(app, [*map(str, argumentos)])
+        return codigo, *capsys.readouterr()
+
+    return _aqui
+
+
+@pytest.fixture
+def recusado(aqui, motor):
+    """`rodar` precisa sair com 2, sem mostrar execução nem mudar o banco."""
+
+    def _recusado(*opcoes: object) -> str:
+        antes = tudo_que_esta_gravado(motor)
+        codigo, saida, erro = aqui("rodar", SIMPLES, "--precos", "precos.yaml", *opcoes)
+        assert (codigo, saida) == (2, ""), erro
+        assert tudo_que_esta_gravado(motor) == antes
+        return erro
+
+    return _recusado
+
+
+def tudo_que_esta_gravado(motor) -> str:
+    """Todas as colunas de todas as tabelas."""
+    with motor.connect() as conexao:
+        return "\n".join(
+            linha
+            for tabela in sorted(inspect(motor).get_table_names())
+            for linha in conexao.scalars(text(f'SELECT t::text FROM "{tabela}" t ORDER BY 1'))  # noqa: S608
+        )
+
+
+def saiu(processo, codigo: int = 0) -> str:
+    assert processo.returncode == codigo, processo.stdout + processo.stderr
+    assert "Traceback" not in processo.stderr
+    return processo.stdout
+
+
+def id_em(saida: str) -> str:
+    return re.search(r"^Execução: (\S+)$", saida, re.M)[1]
+
+
+def ler(conexao):
+    """O pedido, ou None quando o Crivo só conferiu se há quem escute."""
+    try:
+        return conexao.ler_pedido()
+    except ValueError:
+        return None
+
+
+def test_trocar_o_arquivo_troca_o_adaptador_e_nao_os_vereditos(crivo, banco_proprio, exemplo):
+    agentes = {
+        "crivo.demo.lanchonete:responder": AVISO,
+        exemplo("lanchonete-http.yaml"): AVISO,
+        exemplo("lanchonete-openai.yaml"): AVISO_ROTEIRO,
+    }
+    motor = criar_motor(banco_proprio)
+    resultados = []
+    for agente, aviso in agentes.items():
+        opcoes = ("--agente", agente, "--precos", "precos.yaml")
+        saida = saiu(crivo("rodar", CENARIOS, *opcoes, url=banco_proprio))
+        assert "Conversas: 20 de 20" in saida
+        assert saida.endswith(f"\n\n{aviso}\n")
+        with Session(motor) as sessao:
+            consulta = select(Conversa).where(Conversa.execucao_id == id_em(saida))
+            resultados.append(
+                [
+                    (
+                        [(t.papel, t.texto, t.chamadas) for t in c.turnos],
+                        [(v.criterio_id, v.resultado, v.evidencia) for v in c.vereditos],
+                    )
+                    for c in sessao.scalars(consulta.order_by(Conversa.ordem))
+                ]
+            )
+    motor.dispose()
+    assert len(resultados[0]) == 20
+    assert resultados[0] == resultados[1] == resultados[2]
+
+
+def test_compara_arquivo_com_funcao(aqui, exemplo):
+    lados = ("--agente", exemplo("lanchonete-openai.yaml"), "--agente-b", "meu.yaml")
+    shutil.copy(exemplo("lanchonete-http.yaml"), "meu.yaml")
+    # Iguais aos do arquivo, os valores são aceitos; no lado B, valem como sempre.
+    declarado = ("--modelo", "lanchonete-ficticia", "--max-entrada", 30000, "--max-saida", 1000)
+    codigo, saida, erro = aqui(
+        "rodar", SIMPLES, *lados, *declarado, "--precos", "precos.yaml", "--teto", 1
+    )
+    assert codigo == 0, erro
+    assert "Pares completos: 1 de 1" in saida
+    assert "Versão A: openai http://127.0.0.1:" in saida
+    assert "Versão B: http http://127.0.0.1:" in saida
+    assert "custo não informado" in saida
+
+
+@pytest.mark.parametrize(
+    ("opcoes", "trecho"),
+    [
+        (["--modelo", "livre"], "--modelo é livre, mas em a.yaml o campo modelo é pago"),
+        (["--max-entrada", 9], "--max-entrada é 9, mas em a.yaml o campo max_entrada é 12000"),
+        (["--max-saida", 9], "--max-saida é 9, mas em a.yaml o campo max_saida é 500"),
+        (
+            ["--agente-b", "a.yaml", "--modelo-b", "livre"],
+            "--modelo-b é livre, mas em a.yaml o campo modelo é pago",
+        ),
+    ],
+)
+def test_opcao_diferente_do_arquivo_e_recusada(recusado, yaml, opcoes, trecho):
+    yaml("a.yaml", "openai", "http://127.0.0.1:1/v1", modelo="pago")
+    assert trecho in recusado("--agente", "a.yaml", *opcoes)
+
+
+@pytest.mark.parametrize("tipo", ["http", "openai"])
+def test_agente_fora_da_lista_nao_recebe_conexao(recusado, yaml, servidor_http, monkeypatch, tipo):
+    vigiado = servidor_http(lambda conexao: None)
+    local = yaml("local.yaml", "http", vigiado.url)
+    fora = yaml("fora.yaml", tipo, f"http://bot.exemplo.com:{vigiado.porta}")
+    monkeypatch.setattr("socket.getaddrinfo", lambda *_, **__: pytest.fail("consultou o DNS"))
+    for lados in (["--agente", fora], ["--agente", local, "--agente-b", fora]):
+        erro = recusado(*lados)
+        assert f"bot.exemplo.com:{vigiado.porta} não está na lista" in erro
+        assert "CRIVO_HOSTS_PERMITIDOS" in erro
+    assert vigiado.conexoes == 0
+
+
+def test_lista_de_servidores_mal_escrita_e_explicada(recusado, monkeypatch):
+    monkeypatch.setenv("CRIVO_HOSTS_PERMITIDOS", "https://bot.exemplo.com")
+    assert "o item 1 de CRIVO_HOSTS_PERMITIDOS" in recusado()
+
+
+def test_redirecionamento_nao_e_seguido(aqui, yaml, servidor_http):
+    destino = servidor_http(lambda conexao: None)
+
+    def redirecionar(conexao):
+        if ler(conexao):
+            conexao.responder({}, status=307, cabecalhos={"Location": destino.url})
+
+    agente = yaml("a.yaml", "http", servidor_http(redirecionar).url)
+    codigo, saida, _ = aqui("rodar", SIMPLES, "--agente", agente)
+    assert codigo == 0
+    assert "encerramento: erro_agente" in saida
+    assert destino.conexoes == 0
+
+
+def test_falta_de_chave_ou_de_preco_diz_o_que_preencher(recusado, yaml, lanchonete, monkeypatch):
+    monkeypatch.delenv(VARIAVEL, raising=False)
+    base = f"http://127.0.0.1:{lanchonete}"
+    sem_chave = yaml("a.yaml", "http", f"{base}/responder", chave_env=VARIAVEL)
+    assert f"{VARIAVEL} não está definida" in recusado("--agente", sem_chave)
+    sem_preco = yaml("b.yaml", "openai", f"{base}/v1", modelo="novo")
+    erro = recusado("--agente", sem_preco)
+    assert "O modelo novo não tem preço cadastrado. Inclua" in erro
+    assert "precos.yaml" in erro
