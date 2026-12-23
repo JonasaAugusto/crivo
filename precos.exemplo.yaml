@@ -1,0 +1,16 @@
+# EXEMPLO FICTÍCIO: estes modelos não existem e os preços foram inventados.
+# Copie este arquivo e preencha com os modelos que você usa e os preços publicados pelo provedor,
+# anotando a página e a data da consulta. O Crivo não busca nem atualiza preços.
+#
+# Valores por um milhão de tokens, com ponto decimal. Um modelo gratuito precisa constar com 0.
+moeda: USD
+modelos:
+  modelo-ficticio-pequeno:
+    entrada_por_milhao: "0.10"
+    saida_por_milhao: "0.40"
+  modelo-ficticio-grande:
+    entrada_por_milhao: "2.00"
+    saida_por_milhao: "8.00"
+  modelo-ficticio-local:
+    entrada_por_milhao: 0
+    saida_por_milhao: 0

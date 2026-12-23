@@ -8,6 +8,9 @@ EstadoFala = Literal["continua", "satisfeito", "desistiu", "sem_saida"]
 Encerramento = Literal["satisfeito", "desistiu", "sem_saida", "limite_turnos", "erro_agente"]
 Resultado = Literal["passou", "falhou", "nao_avaliavel"]
 
+# Modelo informado pelo cliente que segue o roteiro, sem LLM.
+MODELO_ROTEIRO = "roteiro"
+
 
 @dataclass(frozen=True)
 class ChamadaFerramenta:
