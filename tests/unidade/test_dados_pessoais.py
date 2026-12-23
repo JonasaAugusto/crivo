@@ -138,3 +138,47 @@ def test_o_que_nao_e_cnpj():
     for numero in range(100):
         texto = f"eu vou com dois {numero:02d}"
         assert mascarar_texto(texto) == texto
+
+
+@pytest.mark.parametrize(
+    "dado",
+    [
+        "ana@exemplo.com",
+        "ANA.TESTE+lanche@Loja.Exemplo.com.br",
+        "ana_teste-1@sub-dominio.exemplo.com",
+        "joão@exemplo.com",
+        "o'teste@exemplo.com",
+        "123123@exemplo.com",
+        "ana@pedido.invalid",
+        "ana @ exemplo.com",
+        "ana@ exemplo.com",
+        "ana@\nexemplo.com",
+        "ana\n@exemplo.com",
+        "ana\uff20exemplo.com",
+        "x" * 80 + "@exemplo.com",
+    ],
+)
+def test_email(dado):
+    molduras = [m for m in MOLDURAS if "ok" not in m]
+    confere(dado, "[E-MAIL]", [*molduras, "mailto:{}", "<{}>", "{0}/{0}"])
+
+
+def test_email_colado_leva_as_palavras_vizinhas():
+    assert mascarar_texto("e-mail:ana@exemplo.comobrigada!") == "e-mail:[E-MAIL]!"
+    assert mascarar_texto("- ana@exemplo.com, bia@exemplo.com") == "- [E-MAIL], [E-MAIL]"
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "siga @loja_ficticia",
+        "veja @loja.nova hoje",
+        "2 x-salada @ 22,00",
+        "ana@localhost",
+        "@exemplo.com",
+        "o arroba (@) fica no meio. com certeza",
+        "3@1.50",
+    ],
+)
+def test_o_que_nao_e_email(texto):
+    assert mascarar_texto(texto) == texto

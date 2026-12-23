@@ -27,6 +27,7 @@ _EQUIVALENTES = str.maketrans(
     {
         **dict.fromkeys(_ESPACOS, " "),
         **dict.fromkeys(_HIFENS, "-"),
+        "\uff20": "@",
         **{chr(0xFF10 + i): str(i) for i in range(10)},
     }
 )
@@ -45,6 +46,16 @@ _CNPJ_ALFANUMERICO = re.compile(
     rf"{_SEPARADOR}[a-z\d]{{4}}{_SEPARADOR}\d{{2}}(?![a-z\d])",
     re.ASCII | re.IGNORECASE,
 )
+
+# Do arroba em diante. O nome antes dele é lido de trás para a frente, para não varrer o texto
+# inteiro a cada letra.
+_DO_ARROBA = re.compile(
+    r"(?P<antes>[ \n]{0,3})@(?P<depois>[ \n]{0,3})"
+    r"(?P<dominio>(?:[\w-]{1,63}\.){1,10}[^\W\d_]{2,24})"
+)
+_NO_NOME_DO_EMAIL = re.compile(r"[\w.%+'-]")
+# "Veja @loja.nova" não é e-mail. Com espaço em volta do arroba, só valem estes finais.
+_FINAIS_COMUNS = frozenset("com br net org edu gov io app dev info invalid".split())
 
 _Trecho = tuple[int, int]
 _Detector = Callable[[str], Iterator[_Trecho]]
@@ -93,8 +104,26 @@ def _procurar(padrao: re.Pattern[str], valido: Callable[[str], bool]) -> _Detect
     return detectar
 
 
+def _emails(texto: str) -> Iterator[_Trecho]:
+    livre = 0
+    for achado in _DO_ARROBA.finditer(texto):
+        if achado["antes"] or achado["depois"]:
+            partes = achado["dominio"].lower().split(".")[1:]
+            if _FINAIS_COMUNS.isdisjoint(partes):
+                continue
+        inicio = achado.start()
+        while inicio > livre and _NO_NOME_DO_EMAIL.match(texto[inicio - 1]):
+            inicio -= 1
+        while inicio < achado.start() and texto[inicio] in ".-'":
+            inicio += 1
+        if inicio < achado.start():
+            yield inicio, achado.end()
+            livre = achado.end()
+
+
 # A ordem importa: o que um tipo acha não é visto pelos seguintes.
 _DETECTORES: tuple[tuple[str, _Detector], ...] = (
+    ("E-MAIL", _emails),
     ("CNPJ", _procurar(_CNPJ, _cnpj_valido)),
     ("CNPJ", _procurar(_CNPJ_ALFANUMERICO, _cnpj_valido)),
     ("CPF", _procurar(_CPF, _cpf_valido)),
