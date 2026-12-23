@@ -412,7 +412,7 @@ def test_lanchonete_igual_com_e_sem_isolamento(criar):
     direto = carregar_agente(LANCHONETE)
     assert isinstance(direto, AgenteFuncao)
     cenarios = carregar_conjunto(CENARIOS)
-    assert len(cenarios) == 5
+    assert len(cenarios) == len(list(CENARIOS.glob("*.yaml")))
     for cenario in cenarios:
         semente = derivar_semente(42, cenario.id)
         resultados = [
