@@ -2,11 +2,13 @@
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -27,26 +29,140 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.banco)
 
 
+def _comando(argumentos: tuple[object, ...]) -> list[str]:
+    executavel = shutil.which("crivo", path=Path(sys.executable).parent)
+    assert executavel, "o comando crivo não está instalado; execute `uv sync --locked`"
+    return [executavel, *map(str, argumentos)]
+
+
+def _ambiente(url: str | None) -> dict[str, str]:
+    ambiente = {k: v for k, v in os.environ.items() if k != "CRIVO_BANCO_URL"}
+    return ambiente if url is None else ambiente | {"CRIVO_BANCO_URL": url}
+
+
 @pytest.fixture
 def crivo(tmp_path: Path) -> Callable[..., subprocess.CompletedProcess[str]]:
     """Chama o comando instalado, em outro processo e em uma pasta sem .env."""
-    executavel = shutil.which("crivo", path=Path(sys.executable).parent)
-    assert executavel, "o comando crivo não está instalado; execute `uv sync --locked`"
 
-    def _crivo(*argumentos: object, url: str | None = None):
-        ambiente = {k: v for k, v in os.environ.items() if k != "CRIVO_BANCO_URL"}
-        if url is not None:
-            ambiente["CRIVO_BANCO_URL"] = url
+    def _crivo(*argumentos: object, url: str | None = None, prazo: float = 30):
         return subprocess.run(  # noqa: S603
-            [executavel, *map(str, argumentos)],
+            _comando(argumentos),
             cwd=tmp_path,
-            env=ambiente,
+            env=_ambiente(url),
             capture_output=True,
             encoding="utf-8",
-            timeout=30,
+            timeout=prazo,
         )
 
     return _crivo
+
+
+def _esperar[T](condicao: Callable[[], T], prazo: float = 20) -> T:
+    """Repete a consulta até ela dar um valor verdadeiro, e o devolve."""
+    limite = time.monotonic() + prazo
+    while not (valor := condicao()):
+        assert time.monotonic() < limite, f"a condição não se cumpriu em {prazo:g} s"
+        time.sleep(0.05)
+    return valor
+
+
+@pytest.fixture(scope="session")
+def esperar() -> Callable[..., object]:
+    return _esperar
+
+
+class ComandoSolto:
+    """O comando rodando ao lado do teste.
+
+    No Windows, `crivo.exe` é um lançador. O PID do Crivo de verdade vem do agente do teste, que
+    cria um arquivo vazio chamado `<pid do pai>-<pid dele>.agente` ao ser importado.
+    """
+
+    def __init__(self, pasta: Path, argumentos: tuple[object, ...], url: str) -> None:
+        self._pasta = pasta
+        for antigo in pasta.glob("*.agente"):
+            antigo.unlink()
+        opcoes = {}
+        if sys.platform == "win32":
+            import ctypes
+
+            # Um terminal de automação pode ignorar Ctrl+C, e quem nasce dele herdaria isso.
+            ctypes.WinDLL("kernel32").SetConsoleCtrlHandler(None, False)
+            # Console próprio e oculto: o sinal enviado a ele não alcança o pytest.
+            opcoes["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+            opcoes["startupinfo"] = subprocess.STARTUPINFO(
+                dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE
+            )
+        with (pasta / "saida.txt").open("wb") as saida, (pasta / "erro.txt").open("wb") as erro:
+            self.lancador = subprocess.Popen(  # noqa: S603
+                _comando(argumentos),
+                cwd=pasta,
+                env=_ambiente(url),
+                stdin=subprocess.DEVNULL,
+                stdout=saida,
+                stderr=erro,
+                **opcoes,
+            )
+
+    def _pids(self, parte: int) -> set[int]:
+        return {int(a.stem.split("-")[parte]) for a in self._pasta.glob("*.agente")}
+
+    @property
+    def agentes(self) -> set[int]:
+        return self._pids(1)
+
+    @property
+    def pid(self) -> int:
+        (pid,) = _esperar(lambda: self._pids(0))
+        return pid
+
+    @property
+    def saida(self) -> str:
+        return (self._pasta / "saida.txt").read_text(encoding="utf-8")
+
+    @property
+    def erro(self) -> str:
+        return (self._pasta / "erro.txt").read_text(encoding="utf-8")
+
+    def interromper(self) -> None:
+        """Ctrl+C de verdade."""
+        assert self.lancador.poll() is None, self.erro
+        if sys.platform == "win32":
+            ajudante = [sys.executable, PASTA / "enviar_ctrl_c.py", str(self.pid)]
+            envio = subprocess.run(ajudante, capture_output=True, text=True, timeout=10)  # noqa: S603
+            assert envio.returncode == 0, envio.stderr
+        else:
+            os.kill(self.pid, signal.SIGINT)
+
+    def matar(self) -> None:
+        """Morte à força, sem chance de limpeza."""
+        assert self.lancador.poll() is None, self.erro
+        # No Windows, os.kill com SIGTERM é o TerminateProcess.
+        os.kill(self.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        self.lancador.wait(10)
+
+    def encerrar(self) -> None:
+        # Com o lançador vivo, o PID do Crivo ainda é dele e não de um programa alheio.
+        if self.lancador.poll() is None:
+            for pid in self._pids(0):
+                with suppress(OSError):
+                    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            self.lancador.kill()
+            self.lancador.wait(10)
+
+
+@pytest.fixture
+def crivo_solto(tmp_path: Path) -> Iterator[Callable[..., ComandoSolto]]:
+    """Inicia o comando sem esperar. O que ainda rodar no fim do teste é encerrado."""
+    iniciados: list[ComandoSolto] = []
+
+    def _iniciar(*argumentos: object, url: str) -> ComandoSolto:
+        iniciados.append(ComandoSolto(tmp_path, argumentos, url))
+        return iniciados[-1]
+
+    yield _iniciar
+    for comando in iniciados:
+        comando.encerrar()
 
 
 @pytest.fixture(scope="session")
