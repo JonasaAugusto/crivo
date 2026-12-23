@@ -2,6 +2,7 @@ import math
 import os
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -13,6 +14,8 @@ from crivo.contratos import (
     FalaInvalida,
     PararConversa,
     RespostaAgente,
+    SimuladorIndisponivel,
+    SimuladorInstavel,
     Uso,
 )
 from crivo.conversa import conversar, derivar_semente
@@ -487,3 +490,61 @@ def test_agente_que_falha_ao_encerrar_nao_leva_a_culpa_do_simulador():
 def test_erro_inesperado_do_cliente_se_propaga_na_primeira_vez():
     with pytest.raises(ZeroDivisionError):
         rodar_programado(ZeroDivisionError(), FIM)
+
+
+INSTAVEL = SimuladorInstavel("fora do ar")
+
+
+def test_provedor_que_nao_volta_para_a_execucao_sem_culpar_ninguem():
+    esperas, agente = [], AgenteProgramado()
+    with pytest.raises(SimuladorIndisponivel, match="fora do ar"):
+        rodar_programado(OI, *[INSTAVEL] * 3, FIM, agente=agente, esperar=esperas.append)
+    assert esperas == [1, 4]
+    assert agente.encerramentos == 0
+
+
+def test_provedor_que_volta_segue_a_conversa_e_a_espera_recomeca_a_cada_fala():
+    esperas = []
+    itens = (INSTAVEL, INSTAVEL, OI, INSTAVEL, FIM)
+    resultado, *_ = rodar_programado(*itens, esperar=esperas.append)
+    assert resultado.encerramento == "satisfeito"
+    assert len(resultado.turnos) == 3
+    assert esperas == [1, 4, 1]
+
+
+def test_falhas_diferentes_somam_no_maximo_tres_tentativas():
+    esperas = []
+    itens = (INSTAVEL, INVALIDA, INVALIDA, FIM)
+    resultado, _, medidas = rodar_programado(*itens, esperar=esperas.append)
+    assert resultado.encerramento == "erro_simulador"
+    assert (len(medidas), esperas) == (3, [1])
+
+
+def test_provedor_indisponivel_nao_e_tentado_de_novo():
+    esperas = []
+    with pytest.raises(SimuladorIndisponivel, match="401"):
+        rodar_programado(SimuladorIndisponivel("401"), FIM, esperar=esperas.append)
+    assert esperas == []
+
+
+def test_parar_durante_a_espera_impede_a_proxima_tentativa():
+    parar = threading.Event()
+
+    class Medidor(MedidorContador):
+        def medir(self, papel, turno, chamada):
+            if parar.is_set():
+                raise PararConversa("interrompida")
+            return super().medir(papel, turno, chamada)
+
+    medidor = Medidor()
+    with pytest.raises(PararConversa, match="interrompida"):
+        conversar(
+            montar(),
+            AgenteProgramado(),
+            ClienteProgramado(INSTAVEL, FIM),
+            conversa_id="c",
+            semente=1,
+            medidor=medidor,
+            esperar=lambda segundos: parar.set(),
+        )
+    assert len(medidor.papeis) == 1

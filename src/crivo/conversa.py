@@ -1,6 +1,7 @@
 """Laço de conversa entre cliente simulado e agente, sem banco e sem rede."""
 
 import hashlib
+import time
 from collections.abc import Callable
 from functools import partial
 from itertools import count
@@ -18,6 +19,8 @@ from crivo.contratos import (
     PararConversa,
     ResultadoConversa,
     SessaoAgente,
+    SimuladorIndisponivel,
+    SimuladorInstavel,
     Turno,
     UsuarioSimulado,
 )
@@ -27,6 +30,7 @@ if TYPE_CHECKING:
     from crivo.banco.modelos import PapelChamada
 
 TENTATIVAS = 3  # por fala do cliente simulado
+ESPERAS = (1, 4)  # segundos, após cada falha passageira do provedor dele
 
 
 def derivar_semente(semente: int, cenario_id: str) -> int:
@@ -43,6 +47,7 @@ def conversar(
     conversa_id: str,
     semente: int,
     medidor: Medidor | None = None,
+    esperar: Callable[[float], object] = time.sleep,
 ) -> ResultadoConversa:
     """Conversa até o cliente encerrar, o agente falhar ou acabar o limite de respostas.
 
@@ -50,12 +55,15 @@ def conversar(
     `erro_agente`; uma fala que continua inválida depois das tentativas vira `erro_simulador`.
     Outros erros do cliente simulado são do Crivo e se propagam, assim como PararConversa, que
     avisa que a conversa não pode continuar. Nos dois casos a sessão do agente não é encerrada.
+
+    `esperar` pode voltar antes da hora: quem interrompe a execução é o medidor.
     """
 
     def medir[T: ComUso](papel: "PapelChamada", turno: int, chamada: Callable[[], T]) -> T:
         return chamada() if medidor is None else medidor.medir(papel, turno, chamada)
 
     def ouvir_cliente(turno: int, historico: tuple[Turno, ...]) -> FalaCliente:
+        esperas = iter(ESPERAS)
         for tentativa in count(1):
             try:
                 # Cada tentativa é medida à parte, com reserva e registro próprios.
@@ -65,6 +73,10 @@ def conversar(
             except FalaInvalida:
                 if tentativa == TENTATIVAS:
                     raise
+            except SimuladorInstavel as falha:
+                if tentativa == TENTATIVAS:
+                    raise SimuladorIndisponivel(str(falha)) from falha
+                esperar(next(esperas))
 
     turnos: list[Turno] = []
     encerramento: Encerramento = "limite_turnos"
