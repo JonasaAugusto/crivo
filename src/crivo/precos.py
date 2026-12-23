@@ -205,30 +205,36 @@ def conferir_declaracao(
     max_saida: int | None,
     tabela: TabelaPrecos | None,
     teto: Decimal | None,
+    papel: str = "agente",
 ) -> PerfilChamada:
-    """Recusa o que deixaria o gasto sem controle, antes de qualquer gravação."""
+    """Recusa o que deixaria o gasto sem controle, antes de qualquer gravação.
+
+    `papel` diz, nas mensagens, de quem é o modelo a corrigir.
+    """
     if teto is not None:
         _conferir_teto(teto)
     maximos = {"entrada": max_entrada, "saída": max_saida}
     for nome, maximo in maximos.items():
         if maximo is not None and not 1 <= maximo <= MAXIMO_TOKENS:
-            raise ErroPrecos(f"O máximo de tokens de {nome} deve ficar entre 1 e {MAXIMO_TOKENS}.")
+            raise ErroPrecos(
+                f"O máximo de tokens de {nome} do {papel} deve ficar entre 1 e {MAXIMO_TOKENS}."
+            )
     if modelo is None:
         if teto is not None:
             raise ErroPrecos(
-                "O teto exige declarar o modelo do agente: sem ele, o custo é desconhecido e o "
+                f"O teto exige declarar o modelo do {papel}: sem ele, o custo é desconhecido e o "
                 "Crivo não consegue controlá-lo."
             )
         if any(maximo is not None for maximo in maximos.values()):
-            raise ErroPrecos("Os máximos de tokens exigem declarar o modelo do agente.")
+            raise ErroPrecos(f"Os máximos de tokens exigem declarar o modelo do {papel}.")
         return PerfilChamada()
 
     preco = tabela.modelos.get(modelo) if tabela else None
     if preco is None:
         if tabela is None:
-            onde = "Informe um arquivo de preços que inclua o modelo"
+            onde = f"Informe um arquivo de preços que inclua o modelo do {papel}"
         else:
-            onde = f"Inclua o modelo em {tabela.arquivo or 'um arquivo de preços'}"
+            onde = f"Inclua o modelo do {papel} em {tabela.arquivo or 'um arquivo de preços'}"
         raise ErroPrecos(
             f"O modelo {_imprimivel(modelo)} não tem preço cadastrado. {onde}; "
             "se for gratuito, use preço 0."
@@ -237,5 +243,7 @@ def conferir_declaracao(
         faltam = ["o teto de custo"] if teto is None else []
         faltam += [f"o máximo de tokens de {n}" for n, maximo in maximos.items() if maximo is None]
         if faltam:
-            raise ErroPrecos(f"O modelo {modelo} é pago. Informe também: {', '.join(faltam)}.")
+            raise ErroPrecos(
+                f"O modelo {modelo}, do {papel}, é pago. Informe também: {', '.join(faltam)}."
+            )
     return PerfilChamada(modelo, preco, max_entrada, max_saida)

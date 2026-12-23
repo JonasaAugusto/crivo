@@ -188,3 +188,20 @@ def test_declaracoes_recusadas(campos, trechos):
 def test_teto_invalido(teto):
     with pytest.raises(ErroPrecos, match="teto"):
         declarar(modelo="gratis", tabela=TABELA, teto=Decimal(teto))
+
+
+@pytest.mark.parametrize("papel", ["agente", "cliente simulado"])
+@pytest.mark.parametrize(
+    "campos",
+    [
+        {"modelo": "X"},
+        {"modelo": "X", "tabela": TABELA},
+        {"modelo": "pago", "tabela": TABELA},
+        {"modelo": "gratis", "tabela": TABELA, "max_saida": 0},
+        {"teto": Decimal(1)},
+        {"max_entrada": 1},
+    ],
+)
+def test_recusa_diz_de_quem_e_o_modelo_a_corrigir(papel, campos):
+    with pytest.raises(ErroPrecos, match=f"do {papel}"):
+        declarar(papel=papel, **campos)
