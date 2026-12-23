@@ -9,10 +9,17 @@ fatos_ocultos:
   pagamento: "pix"
 limite_turnos: 10
 criterios:
+  # O pedido inteiro: itens, status e total (2 x 2200 + 500 de entrega).
   - id: itens-certos
     tipo: estado_final
-    caminho: pedido.itens
-    igual: [{produto: x-salada, quantidade: 2}]
+    caminho: pedido
+    igual:
+      status: confirmado
+      itens: [{produto: x-salada, quantidade: 2}]
+      endereco: "Rua dos Ipês Fictícios, 10"
+      pagamento: pix
+      troco_para_centavos: null
+      total_centavos: 4900
   - id: confirmou
     tipo: ferramenta
     nome: confirmar_pedido
@@ -29,8 +36,10 @@ roteiro:
       falas: ["Só isso", "É só"]
     - quando: ["endereço"]
       falas: ["{fato:endereco}"]
-    - quando: ["pagamento", "como vai pagar"]
+    - quando: ["forma de pagamento"]
       falas: ["{fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
     - quando: ["pedido confirmado"]
       falas: ["Obrigada!"]
       encerra: satisfeito

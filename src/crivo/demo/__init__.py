@@ -1,0 +1,1 @@
+"""Agentes fictícios para demonstração."""
