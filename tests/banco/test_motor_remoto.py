@@ -565,7 +565,7 @@ def cpf(base: str) -> str:
 # Um dado por lugar, para saber de onde veio o que vazar.
 LUGARES = ("fala", "fala_descartada", "texto", "nome", "argumento", "estado", "numero")
 LUGARES += ("erro", "modelo", "motivo")
-CPFS = {lugar: cpf(f"{i}23456{i}89") for i, lugar in enumerate(LUGARES, start=1)}
+CPFS = {lugar: cpf(f"{i:02}34567{i:02}") for i, lugar in enumerate(LUGARES, start=1)}
 EMAIL, TELEFONE = "pessoa.inventada@exemplo.com", "(11) 98765-4321"
 
 
@@ -654,3 +654,52 @@ def test_dado_pessoal_nao_e_gravado_e_os_criterios_leem_o_original(
     with Session(motor_proprio) as sessao:
         sinais = sessao.scalar(select(Conversa.simulador_invalido))
     assert "[CPF]" in "".join(sinal["trecho"] for sinal in sinais)
+
+
+class AgenteLocal:
+    """Agente dentro do próprio processo, para erros que um serviço remoto não consegue causar."""
+
+    def __init__(self, responder, iniciar=lambda: None):
+        self.responder = lambda mensagem, historico: responder(mensagem)
+        self.iniciar = iniciar
+
+    def abrir(self, conversa_id, semente):
+        return self
+
+    def encerrar(self):
+        return {}
+
+    def matar(self):
+        pass
+
+    def fechar(self):
+        pass
+
+
+def test_mensagem_de_erro_com_dado_pessoal_nao_e_gravada(motor_proprio):
+    def falhar(mensagem):
+        raise RuntimeError(f"cliente {CPFS['erro']} ({EMAIL}) não encontrado")
+
+    config = ConfigExecucao({"A": LadoConfig("m:f")})
+    execucao_id = criar(
+        motor_proprio, [curto("c1"), curto("c2")], config, fabrica=lambda *_: AgenteLocal(falhar)
+    )
+    inicios = []
+
+    def iniciar():
+        inicios.append(1)
+        if len(inicios) == 2:
+            raise ErroConfiguracaoAgente(f"KeyError: {CPFS['motivo']}")
+
+    fabrica = lambda *_: AgenteLocal(falhar, iniciar)  # noqa: E731
+    parada = continuar(motor_proprio, execucao_id, concorrencia=1, fabrica=fabrica)
+    assert (parada.estado, parada.concluidas) == ("interrompida", 1)
+    assert parada.motivo == "O agente não iniciou. KeyError: [CPF]"
+    assert vazados(tudo_que_esta_gravado(motor_proprio)) == set()
+
+    assert continuar(motor_proprio, execucao_id, fabrica=fabrica).estado == "concluida"
+    assert vazados(tudo_que_esta_gravado(motor_proprio)) == set()
+    esperado = "RuntimeError: cliente [CPF] ([E-MAIL]) não encontrado"
+    for *_, erro, _, vereditos in gravadas(motor_proprio, execucao_id):
+        assert erro == esperado
+        assert vereditos == [("respondeu", "falhou", f"O agente falhou: {esperado}")]

@@ -53,7 +53,7 @@ from crivo.config_remota import (
 )
 from crivo.contratos import AgenteTestado, PararConversa, ResultadoConversa, Veredito
 from crivo.conversa import conversar
-from crivo.dados_pessoais import proteger
+from crivo.dados_pessoais import mascarar_texto, proteger
 from crivo.isolamento import AgenteIsolado
 from crivo.medidor import MedidorBanco, TetoAtingido
 from crivo.participantes import (
@@ -409,7 +409,8 @@ def _explicar(erro: BaseException) -> str:
     if isinstance(erro, KeyboardInterrupt):
         return MOTIVO_USUARIO
     if isinstance(erro, ErroConfiguracaoAgente):
-        return f"O agente não iniciou. {erro}"
+        # Pode ter a mensagem de um erro do próprio agente, com dados de alguém.
+        return mascarar_texto(f"O agente não iniciou. {erro}")
     if isinstance(erro, PararConversa | TarefaPerdida):
         return str(erro)
     if isinstance(erro, OperationalError | InterfaceError):
