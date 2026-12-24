@@ -1,6 +1,7 @@
 """Banco temporário para os testes: cada um é criado aqui e só ele é apagado no final."""
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -163,6 +164,24 @@ def crivo_solto(tmp_path: Path) -> Iterator[Callable[..., ComandoSolto]]:
     yield _iniciar
     for comando in iniciados:
         comando.encerrar()
+
+
+@pytest.fixture
+def abrir_painel(crivo_solto, banco_proprio, tmp_path) -> Callable[..., tuple[ComandoSolto, str]]:
+    """Inicia `crivo painel` no banco do teste e devolve o comando e o endereço que ele mostrou."""
+
+    def _abrir(*opcoes: object) -> tuple[ComandoSolto, str]:
+        comando = crivo_solto("painel", *opcoes, url=banco_proprio)
+        # O painel não chama agente, que é quem diria o PID. O lançador divide o console com ele.
+        (tmp_path / f"{comando.lancador.pid}-0.agente").touch()
+
+        def endereco():
+            assert comando.lancador.poll() is None, comando.erro
+            return re.search(r"^Painel aberto em (http://127\.0\.0\.1:\d+)$", comando.saida, re.M)
+
+        return comando, _esperar(endereco)[1]
+
+    return _abrir
 
 
 @pytest.fixture(scope="session")

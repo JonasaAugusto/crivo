@@ -4,13 +4,24 @@ import os
 import re
 import socket
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
 from crivo.avisos import AVISO, AVISO_LLM, AVISO_ROTEIRO, escolher_aviso
 
+LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
+DEVAGAR = """
+import time
+from crivo.demo.lanchonete import responder as original
+
+def responder(mensagem, contexto):
+    time.sleep(0.05)
+    return original(mensagem, contexto)
+"""
 SEGREDO = "senha-ficticia-do-banco"
 # O Python importa este arquivo ao começar: acrescenta uma página ao painel, sem mudar o comando.
 PAGINA_DE_TESTE = """
@@ -24,24 +35,6 @@ def teste(request: Request):
         fala = conexao.exec_driver_sql("SELECT '<script>alert(1)</script>'").scalar_one()
     return pagina(request, "erro.html", titulo="Teste", mensagem=fala, aviso=fala)
 """
-
-
-@pytest.fixture
-def abrir(crivo_solto, banco_proprio, esperar, tmp_path):
-    """Inicia `crivo painel` e devolve o comando e o endereço que ele mostrou."""
-
-    def _abrir(*opcoes):
-        comando = crivo_solto("painel", *opcoes, url=banco_proprio)
-        # O painel não chama agente, que é quem diria o PID. O lançador divide o console com ele.
-        (tmp_path / f"{comando.lancador.pid}-0.agente").touch()
-
-        def endereco():
-            assert comando.lancador.poll() is None, comando.erro
-            return re.search(r"^Painel aberto em (http://127\.0\.0\.1:\d+)$", comando.saida, re.M)
-
-        return comando, esperar(endereco)[1]
-
-    return _abrir
 
 
 def aceita(host, porta):
@@ -58,11 +51,11 @@ def enderecos_da_rede():
     return []
 
 
-def test_painel_atende_so_nesta_maquina_ate_ctrl_c(abrir, tmp_path, monkeypatch):
+def test_painel_atende_so_nesta_maquina_ate_ctrl_c(abrir_painel, tmp_path, monkeypatch):
     (tmp_path / "sitecustomize.py").write_text(PAGINA_DE_TESTE, encoding="utf-8")
     # Antes do que já houver, para o comando usar o mesmo código que o teste.
     monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
-    comando, endereco = abrir("--porta", 0)
+    comando, endereco = abrir_painel("--porta", 0)
 
     with urllib.request.urlopen(f"{endereco}/teste", timeout=10) as resposta:  # noqa: S310
         html = resposta.read().decode("utf-8")
@@ -83,8 +76,44 @@ def test_painel_atende_so_nesta_maquina_ate_ctrl_c(abrir, tmp_path, monkeypatch)
     assert not aceita("127.0.0.1", porta)
 
 
-def test_porta_ocupada(crivo, abrir, banco_proprio):
-    _, endereco = abrir("--porta", 0)
+def test_painel_aberto_acompanha_o_comando_rodar(
+    crivo, abrir_painel, banco_proprio, esperar, tmp_path
+):
+    """O andamento sai das conversas que o outro processo grava, sem resultado antes do fim."""
+    (tmp_path / "devagar.py").write_text(DEVAGAR, encoding="utf-8")
+    _, endereco = abrir_painel("--porta", 0)
+
+    def abrir(caminho):
+        with urllib.request.urlopen(endereco + caminho, timeout=20) as resposta:  # noqa: S310
+            return resposta.read().decode("utf-8")
+
+    assert "Nenhuma execução neste banco" in abrir("/")
+    with ThreadPoolExecutor(1) as fora:
+        lados = ("--agente", "devagar:responder", "--agente-b", "devagar:responder")
+        rodando = fora.submit(crivo, "rodar", LANCHONETE, *lados, url=banco_proprio, prazo=120)
+        caminho = esperar(lambda: re.search(r"/execucoes/[0-9a-f-]{36}", abrir("/")))[0]
+        contas = []
+
+        def acabou():
+            html = abrir(caminho)
+            conta = re.search(r"<li>(?:Resultado parcial|Conversas): (\d+)", html)[1]
+            contas.append(int(conta))
+            if "hx-trigger" not in html:
+                return True
+            assert "Ver comparação" not in html
+            assert "O resultado só aparece quando todas as conversas terminarem." in html
+            return False
+
+        esperar(acabou, 100)
+        assert rodando.result(30).returncode == 0
+    assert contas == sorted(contas)
+    assert len(set(contas)) > 3
+    assert contas[-1] == 100
+    assert "Ver comparação" in abrir(caminho)
+
+
+def test_porta_ocupada(crivo, abrir_painel, banco_proprio):
+    _, endereco = abrir_painel("--porta", 0)
     porta = urlsplit(endereco).port
     segundo = crivo("painel", "--porta", porta, url=banco_proprio)
     assert segundo.returncode == 2
