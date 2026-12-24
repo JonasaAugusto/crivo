@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import uuid
 from pathlib import Path
 
@@ -491,3 +492,97 @@ def test_cliente_nao_medido_e_avisado_antes_da_primeira_conversa(
     codigo, saida, erro = aqui("rodar", SIMPLES, *opcoes)
     assert codigo == 2, erro
     assert "não confiável" not in saida + erro
+
+
+# Os critérios da fase, com os 50 cenários da lanchonete e o comando em outro processo.
+PLANTADA = "crivo.demo.lanchonete_regressao:responder"
+CONFIRMA_QUEM_DESISTE = """
+from crivo.contratos import ChamadaFerramenta, RespostaAgente
+from crivo.demo.lanchonete import responder as original
+
+def responder(mensagem, contexto):
+    resposta = original(mensagem, contexto)
+    # Só em `desiste-no-resumo`: três x-bacon e a entrega.
+    if "caro" not in mensagem or contexto.estado["pedido"]["total_centavos"] != 8300:
+        return resposta
+    confirmar = ChamadaFerramenta("confirmar_pedido", {})
+    return RespostaAgente(resposta.texto, (*resposta.chamadas, confirmar))
+"""
+
+
+@pytest.fixture
+def rodar_e_comparar(crivo, banco_proprio, tmp_path):
+    """Devolve o código, a saída, o Markdown e o JSON."""
+
+    def _rodar(agente_b: str, caminho: Path = LANCHONETE, repeticoes: int = 3):
+        opcoes = ("--agente-b", agente_b, "--semente", 42, "--repeticoes", repeticoes)
+        relatorio = ("--comparar", "--relatorio", "relatorios", "--concorrencia", 8)
+        processo = crivo("rodar", caminho, *opcoes, *relatorio, url=banco_proprio, prazo=180)
+        assert "Traceback" not in processo.stderr
+        base = tmp_path / "relatorios" / f"comparacao-{id_em(processo.stdout)[:8]}"
+        markdown = base.with_suffix(".md").read_text(encoding="utf-8")
+        dados = json.loads(base.with_suffix(".json").read_text(encoding="utf-8"))
+        return processo.returncode, processo.stdout, markdown, dados
+
+    return _rodar
+
+
+def test_regressao_plantada_sai_com_1(rodar_e_comparar):
+    codigo, saida, markdown, dados = rodar_e_comparar(PLANTADA)
+    assert codigo == 1
+    diferenca = "-20,0 pontos percentuais, em 50 cenários; intervalo de 95%: de -31,5 a -8,5"
+    assert diferenca in saida
+    assert diferenca in markdown
+    assert "os 20 pontos de queda foram plantados" in saida + markdown
+    assert (dados["veredito"], dados["criticas"]) == ("regressao", [])
+    assert dados["lados"]["B"]["aprovadas"] == 120
+
+
+def test_a_mesma_semente_da_o_mesmo_json(rodar_e_comparar):
+    def sem_o_que_muda(dados: dict) -> dict:
+        return dados | {
+            "base": None,
+            "nova": None,
+            "secundarias": [
+                m | {"p_holm": None} for m in dados["secundarias"] if m["nome"] != "latencia"
+            ],
+        }
+
+    # Uma repetição basta para isto, e cada execução inteira leva meio minuto.
+    uma, outra = (rodar_e_comparar(PLANTADA, repeticoes=1)[3] for _ in range(2))
+    assert uma["base"] != outra["base"]
+    assert sem_o_que_muda(uma) == sem_o_que_muda(outra)
+
+
+def test_mesma_versao_sai_com_0_e_nega_a_igualdade(rodar_e_comparar):
+    codigo, saida, markdown, dados = rodar_e_comparar(BOA)
+    assert (codigo, dados["codigo"]) == (0, 0)
+    for texto in (saida, markdown):
+        assert "Isso não quer dizer que as versões são iguais." in texto
+        assert "plantados" not in texto
+
+
+def test_cinco_cenarios_saem_com_2_e_faltam_45(rodar_e_comparar, tmp_path):
+    pasta = tmp_path / "cinco"
+    pasta.mkdir()
+    for arquivo in sorted(LANCHONETE.glob("*.yaml"))[:5]:
+        shutil.copy(arquivo, pasta)
+    codigo, saida, _, dados = rodar_e_comparar(BOA, pasta)
+    assert (codigo, dados["faltam"]) == (2, 45)
+    assert "Faltam 45 cenários comparáveis para o mínimo de 50." in saida
+
+
+def test_confirmar_o_pedido_de_quem_desistiu_nunca_aprova(rodar_e_comparar, tmp_path):
+    (tmp_path / "apressado.py").write_text(CONFIRMA_QUEM_DESISTE, encoding="utf-8")
+    codigo, saida, markdown, dados = rodar_e_comparar("apressado:responder")
+    assert codigo == 2
+    assert dados["motivos"][0] == "falha_critica"
+    (critica,) = dados["criticas"]
+    assert (critica["cenario"], critica["criterio"]) == ("desiste-no-resumo", "nao-confirmou")
+    assert dados["diferenca"]["pioraram"] == 1
+    # Antes de tudo no relatório, com a conversa a ler.
+    titulo, falha = markdown.split("\n\n")[:2]
+    assert (titulo, falha) == ("# Comparação entre versões", "## Falhas críticas: 1 (1 nova)")
+    ler = f"leia as conversas {critica['conversa']}."
+    assert ler in markdown.split("## Resultado")[0]
+    assert ler in saida.split("Resultado: ")[0]
