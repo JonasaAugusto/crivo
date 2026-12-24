@@ -27,7 +27,7 @@
 <section aria-labelledby="versoes">
 <h2 id="versoes">{{ "Resultados e uso" if e.completa else "Uso até agora" }}</h2>
 {% if e.completa %}
-<p class="apoio">São contagens desta execução, sem margem de erro. Quem diz se uma versão é pior que a outra é a comparação, com o intervalo e o número de cenários.</p>
+<p class="apoio">São contagens só desta execução: outra rodada pode dar números diferentes. Quem diz se uma versão é pior que a outra é a comparação, com o intervalo e o número de cenários.</p>
 {% else %}
 <p class="apoio">Lido às {{ lida_as }}. O resultado só aparece quando todas as conversas terminarem.</p>
 {% endif %}

@@ -12,6 +12,9 @@
 .execucoes li:last-child { border-bottom: 0; }
 .execucoes li > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; overflow-wrap: anywhere; }
 .quem a { font-size: 1.1rem; font-weight: 600; }
+@media (max-width: 720px) {
+  .execucoes li { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+}
 .situacao { font-variant-numeric: tabular-nums; }
 
 /* O furo da peneira: cheio enquanto roda, vazado quando parou. A palavra vem sempre ao lado. */

@@ -481,7 +481,7 @@ def test_completa_mostra_os_numeros_do_resumo(endereco, banco):
     assert "Comparar com" not in resposta.texto
     # Nem taxa nem porcentagem: sem o intervalo, elas pareceriam mais certas do que são.
     assert "%" not in resposta.texto
-    assert "sem margem de erro" in resposta.texto
+    assert "outra rodada pode dar números diferentes" in resposta.texto
 
 
 def test_incompleta_mostra_uso_e_nenhum_resultado(endereco, banco):
