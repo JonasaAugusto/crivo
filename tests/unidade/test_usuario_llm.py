@@ -356,7 +356,7 @@ def test_versao_do_prompt_muda_com_o_texto_e_com_o_esquema():
         ("perca a paciência", "reclame"),
         ("Comece a conversa", "Inicie a conversa"),
         ('"additionalProperties": False', '"additionalProperties": True'),
-        ("_CONTROLE = 2\n", "_CONTROLE = 999\n"),  # só o código mudou
+        ("_CONTROLE = 3\n", "_CONTROLE = 999\n"),  # só o código mudou
     ]
     assert len({VERSAO_PROMPT, *(versao(*troca) for troca in trocas)}) == 5
 
@@ -507,6 +507,25 @@ C, S, D, X = "continua", "satisfeito", "desistiu", "sem_saida"
             [(C, NADA), (S, NADA), (S, NADA), (C, NADA), (S, NADA), (S, NADA), (S, "")],
             [C, C, C, C, C, C, S],
             id="continua-zera",
+        ),
+        # Perguntas novas: o pedido está andando, e o modelo se precipitou.
+        pytest.param(
+            COM_AVISO,
+            [(C, NADA), (S, "Onde?"), (S, "Como paga?"), (S, "Confirma?"), (S, AVISO), (S, "")],
+            [C, C, C, C, C, S],
+            id="satisfeito-durante-o-pedido",
+        ),
+        pytest.param(
+            COM_AVISO,
+            [(C, NADA), (S, "Onde?"), (S, "Onde?"), (S, "")],
+            [C, C, C, S],
+            id="pergunta-repetida-nao-da-folga",
+        ),
+        pytest.param(
+            COM_AVISO,
+            [(C, NADA), *((S, f"Pergunta {n}?") for n in range(5)), (S, "")],
+            [C] * 6 + [S],
+            id="folga-tem-fim",
         ),
         # O aviso é o da última resposta, e não o de uma anterior.
         pytest.param(COM_AVISO, [(C, AVISO), (C, NADA), (S, "")], [C, C, C], id="aviso-antigo"),

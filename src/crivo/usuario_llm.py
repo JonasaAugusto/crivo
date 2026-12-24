@@ -24,6 +24,7 @@ from crivo.dados_pessoais import conhecidos_do_cenario, mascarar_texto
 from crivo.liberacao import MARCA_OCULTO, avisou_conclusao, fatos_liberados, ocultar
 from crivo.llm import MAIOR_INTEIRO, ClienteLLM, ErroLLM, estimar_entrada
 from crivo.rede import Cortado, ErroRede
+from crivo.texto import normalizar
 
 LIMITE_FALA = 500  # caracteres
 
@@ -52,6 +53,9 @@ Regras:
 - Não invente nenhum dado. Se perguntarem algo que você ainda não sabe, peça para explicar de \
 outro jeito.
 - Onde estiver $marca, falta um dado que pode chegar depois. Não fale dele antes disso.
+- Quem anota, soma e pergunta os dados é o atendente. Você só pede e responde.
+- Responda ao que ele perguntou, sem repetir o que já disse, a não ser que ele não tenha entendido.
+- Se algo só deve acontecer em certo momento, espere esse momento e não avise antes.
 - Se o atendente repetir a mesma pergunta, perca a paciência.
 - Você não é obrigado a comprar nem a concordar. Desista nesta condição: $desistir
 
@@ -69,7 +73,7 @@ _DESISTIR_PADRAO = "o atendente não resolve depois de algumas tentativas."
 _INICIO = "Comece a conversa com a sua primeira mensagem."
 # Suba quando mudar o que o código decide aqui ou em `liberacao.py`: o cliente passa a se comportar
 # de outro jeito mesmo com o texto igual.
-_CONTROLE = 2
+_CONTROLE = 3
 
 
 def _calcular_versao(*partes: Any) -> str:
@@ -206,8 +210,10 @@ class UsuarioLLM:
         turno = len(historico)
         estado = self._estados[turno]
         seguidas = 0  # falas até aqui em que o cliente quis encerrar, por qualquer motivo
+        so_satisfeito = True
         while self._estados.get(turno, "continua") != "continua":
             seguidas += 1
+            so_satisfeito &= self._estados[turno] == "satisfeito"
             turno -= 2
         if seguidas == 0:
             return False
@@ -219,9 +225,18 @@ class UsuarioLLM:
             espera = avisou is False
         else:
             espera = "?" in resposta  # falta responder, como em "Tem certeza?"
-        # A terceira vale sempre: um cliente que só repete "obrigado" gastaria o limite de turnos,
-        # e a culpa cairia no agente. O verificador marca quando o fim foi cedo.
+        # Um cliente que só repete "obrigado" gastaria o limite de turnos, e a culpa cairia no
+        # agente: a terceira vale. Só que o modelo às vezes diz "satisfeito" ao responder cada dado;
+        # se o atendente ainda faz perguntas novas, o pedido está andando e há mais folga. O
+        # verificador marca quando o fim foi cedo.
+        if so_satisfeito and espera and self._pergunta_nova(historico):
+            return seguidas >= 6
         return seguidas >= (3 if espera else 2)
+
+    @staticmethod
+    def _pergunta_nova(historico: tuple[Turno, ...]) -> bool:
+        respostas = [normalizar(t.texto) for t in historico if t.papel == "agente"]
+        return bool(respostas) and "?" in respostas[-1] and respostas[-1] not in respostas[:-1]
 
     def _conferir_crescimento(self, tokens: int | None) -> None:
         """As mensagens só crescem; se a entrada diminuiu, o servidor cortou o início."""
