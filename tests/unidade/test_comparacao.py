@@ -233,7 +233,9 @@ def test_todo_motivo_tem_explicacao():
 
 def test_ordem_das_conversas_nao_muda_nada():
     conversas = conjunto((30, "PPF", "PFN"), (20, "PIP", "FPE"), (3, "PPP", "NNN"))
+    conversas = com_criterio(conversas, "c007", "B", {0, 1, 2})
     esperado = comparar(entrada(conversas))
+    assert esperado.criticas[0].conversa == "c007-B-0"
     for semente in range(5):
         random.Random(semente).shuffle(conversas)  # noqa: S311
         assert comparar(entrada(conversas)) == esperado
