@@ -1,5 +1,183 @@
-"""Rotulagem de conversas às cegas."""
+"""Rotulagem de conversas às cegas. É a única parte do painel que grava.
 
-from fastapi import APIRouter
+Depois de criada a rodada, o modelo só recebe `ItemCego`. Nada daqui diz de qual versão é a
+conversa, nem como ela foi avaliada, e nenhuma tela liga a rodada à execução.
+"""
+
+import uuid
+from collections.abc import Mapping
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
+from starlette.requests import Request
+from starlette.responses import RedirectResponse, Response
+
+from crivo.banco.leitura import _limpar
+from crivo.banco.modelos import Execucao, RodadaRotulo
+from crivo.banco.rotulagem import (
+    APELIDO_MAXIMO,
+    PERGUNTA_MAXIMA,
+    QUANTIDADE_MAXIMA,
+    ErroRotulagem,
+    Rodada,
+    _conferir_apelido,
+    criar_rodada,
+    listar_rodadas,
+)
+from crivo.painel.app import NaoEncontrado, pagina
+from crivo.painel.seguranca import ler_formulario
 
 rotas = APIRouter()
+
+EXECUCOES_MOSTRADAS = 50
+_PADRAO = {
+    "execucao": "",
+    "criterio": "respondeu-ao-pedido",
+    "pergunta": "Em cada fala, o atendente respondeu ao que o cliente perguntou ou pediu?",
+    "anotador": "autor",
+    "quantidade": "20",
+}
+_LIMITES = {
+    "apelido": APELIDO_MAXIMO,
+    "pergunta": PERGUNTA_MAXIMA,
+    "quantidade": QUANTIDADE_MAXIMA,
+}
+Campos = Annotated[dict[str, str], Depends(ler_formulario)]
+
+
+@rotas.get("/rotular")
+def rodadas(request: Request) -> Response:
+    return _inicio(request, _PADRAO)
+
+
+@rotas.post("/rotular")
+def criar(request: Request, campos: Campos) -> Response:
+    digitado = {nome: campos.get(nome, "") for nome in _PADRAO}
+    motor: Engine = request.app.state.motor
+    erros = _conferir(digitado)
+    if erros:
+        return _inicio(request, digitado, status=422, erros=erros)
+    execucao = uuid.UUID(digitado["execucao"])
+    try:
+        with Session(motor) as sessao, sessao.begin():
+            rodada = criar_rodada(
+                sessao,
+                execucao,
+                criterio=digitado["criterio"],
+                pergunta=digitado["pergunta"],
+                anotador=digitado["anotador"],
+                quantidade=int(digitado["quantidade"]),
+            )
+    except ErroRotulagem as erro:
+        repetida = _repetida(motor, execucao, digitado)
+        erros = {} if repetida else {"execucao": str(erro)}
+        return _inicio(request, digitado, status=422, erros=erros, repetida=repetida)
+    return _ir(f"/rotular/{rodada}/1")
+
+
+@rotas.get("/rotular/{rodada}")
+def continuar(request: Request, rodada: uuid.UUID) -> Response:
+    """Leva à primeira sem resposta. Sem nenhuma, agradece."""
+    with Session(request.app.state.motor) as sessao:
+        lida = _ler_rodada(sessao, rodada)
+    if lida.proxima is not None:
+        return _ir(f"/rotular/{rodada}/{lida.proxima}")
+    return pagina(request, "rotulagem/fim.html", rodada=lida)
+
+
+def _ir(endereco: str) -> Response:
+    # 303: recarregar a página seguinte não envia o formulário de novo.
+    return RedirectResponse(endereco, 303)
+
+
+def _ler_rodada(sessao: Session, id: uuid.UUID) -> Rodada:
+    for rodada in listar_rodadas(sessao):
+        if rodada.id == id:
+            return rodada
+    raise NaoEncontrado
+
+
+def _conferir(digitado: Mapping[str, str]) -> dict[str, str]:
+    """A mensagem de cada campo errado, todas de uma vez. `criar_rodada` confere de novo."""
+    erros = {}
+    try:
+        uuid.UUID(digitado["execucao"])
+    except ValueError:
+        erros["execucao"] = "Escolha uma execução da lista."
+    for campo, nome in (("criterio", "O critério"), ("anotador", "O apelido")):
+        try:
+            _conferir_apelido(digitado[campo], nome)
+        except ErroRotulagem as erro:
+            erros[campo] = str(erro)
+    pergunta = _limpar(digitado["pergunta"]).strip()
+    if not pergunta:
+        erros["pergunta"] = "Escreva a pergunta."
+    elif len(pergunta) > PERGUNTA_MAXIMA:
+        erros["pergunta"] = f"A pergunta deve ter até {PERGUNTA_MAXIMA} caracteres."
+    quantidade = digitado["quantidade"]
+    # O tamanho vem antes: `int` recusa, com outro erro, um número de milhares de algarismos.
+    if not (
+        quantidade.isascii()
+        and quantidade.isdecimal()
+        and len(quantidade) <= 6
+        and 1 <= int(quantidade) <= QUANTIDADE_MAXIMA
+    ):
+        erros["quantidade"] = f"Escreva um número de 1 a {QUANTIDADE_MAXIMA}."
+    return erros
+
+
+def _repetida(motor: Engine, execucao: uuid.UUID, digitado: Mapping[str, str]) -> uuid.UUID | None:
+    with Session(motor) as sessao:
+        return sessao.scalar(
+            select(RodadaRotulo.id).where(
+                RodadaRotulo.execucao_id == execucao,
+                RodadaRotulo.criterio == digitado["criterio"],
+                RodadaRotulo.anotador == digitado["anotador"],
+            )
+        )
+
+
+def _inicio(
+    request: Request,
+    digitado: Mapping[str, str],
+    *,
+    status: int = 200,
+    erros: Mapping[str, str] | None = None,
+    repetida: uuid.UUID | None = None,
+) -> Response:
+    with Session(request.app.state.motor) as sessao:
+        lidas = listar_rodadas(sessao)
+        # Só data e id: o nome da execução e o do agente já diriam o que está em teste.
+        execucoes = [
+            (str(id_), f"{criada_em.astimezone():%d/%m/%Y às %H:%M} ({str(id_)[:8]})")
+            for id_, criada_em in sessao.execute(
+                select(Execucao.id, Execucao.criada_em)
+                .where(Execucao.estado == "concluida")
+                .order_by(Execucao.criada_em.desc(), Execucao.id)
+                .limit(EXECUCOES_MOSTRADAS)
+            )
+        ]
+    return _desenhar_inicio(
+        request,
+        digitado,
+        status=status,
+        erros=erros or {},
+        repetida=repetida,
+        rodadas=lidas,
+        execucoes=execucoes,
+    )
+
+
+def _desenhar_inicio(
+    request: Request, digitado: Mapping[str, str], *, status: int, **dados: Any
+) -> Response:
+    return pagina(
+        request,
+        "rotulagem/inicio.html",
+        status=status,
+        digitado=digitado,
+        limites=_LIMITES,
+        **dados,
+    )

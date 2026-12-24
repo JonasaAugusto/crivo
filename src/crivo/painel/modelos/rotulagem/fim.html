@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block titulo %}Rodada terminada{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block conteudo %}
+<h1>Obrigado, a rodada terminou</h1>
+<p>{{ "A resposta" if rodada.total == 1 else "As " ~ rodada.total ~ " respostas" }} de <strong>{{ rodada.anotador }}</strong> para o critério <strong>{{ rodada.criterio }}</strong> {{ "está gravada" if rodada.total == 1 else "estão gravadas" }}.</p>
+<p>Elas ainda podem ser trocadas, de preferência antes de você abrir os resultados desta execução.</p>
+<p class="passos"><a class="botao" href="/rotular">Ver as rodadas</a> <a href="/rotular/{{ rodada.id }}/1">Rever desde a primeira</a></p>
+{% endblock %}

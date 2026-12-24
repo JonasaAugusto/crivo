@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% macro erro(campo) %}{% if erros[campo] is defined %}<p class="erro-campo" id="erro-{{ campo }}">{{ erros[campo] }}</p>{% endif %}{% endmacro %}
+{% macro ligado(campo) %} aria-describedby="ajuda-{{ campo }}{% if erros[campo] is defined %} erro-{{ campo }}{% endif %}"{% if erros[campo] is defined %} aria-invalid="true"{% if campo == (erros|list)[0] %} autofocus{% endif %}{% endif %}{% endmacro %}
+{% block titulo %}{% if erros or repetida %}Rodada não criada{% else %}Rotular{% endif %}{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block conteudo %}
+<h1>Rotular conversas</h1>
+<p>Você lê conversas de teste e responde a uma pergunta sobre cada uma, sem saber de qual versão do atendente ela é. As respostas servem para conferir a avaliação automática.</p>
+{% if repetida %}
+<div class="papel recado" role="alert">
+<p><strong>Esta rodada já existe.</strong> {{ digitado.anotador }} já responde ao critério {{ digitado.criterio }} nesta execução. Nada foi criado.</p>
+<p><a class="botao" href="/rotular/{{ repetida }}">Continuar a rodada</a></p>
+</div>
+{% endif %}
+{% if rodadas %}
+<section aria-labelledby="rodadas">
+<h2 id="rodadas">Rodadas</h2>
+<ul class="rodadas">
+{% for r in rodadas %}
+<li>
+<div>
+<strong>{{ r.criterio }}</strong>
+<span>{{ r.pergunta|texto }}</span>
+<span class="apoio">por {{ r.anotador }} · criada em <time datetime="{{ r.criada_em.isoformat() }}">{{ r.criada_em.astimezone().strftime("%d/%m/%Y às %H:%M") }}</time></span>
+</div>
+<div class="feito">
+<span>{{ r.feitos }} de {{ r.total }}</span>
+<progress max="{{ r.total }}" value="{{ r.feitos }}" aria-label="Respostas de {{ r.criterio }}, por {{ r.anotador }}"></progress>
+</div>
+<a class="botao" href="/rotular/{{ r.id }}{% if r.proxima is none %}/1{% endif %}" aria-label="{{ "Rever" if r.proxima is none else ("Continuar" if r.feitos else "Começar") }} {{ r.criterio }}, por {{ r.anotador }}">{{ "Rever" if r.proxima is none else ("Continuar" if r.feitos else "Começar") }}</a>
+</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
+<section aria-labelledby="nova">
+<h2 id="nova">Rodada nova</h2>
+{% if execucoes %}
+<div class="antes">
+<div class="papel combinado">
+<h3>Antes de começar</h3>
+<ul>
+<li><strong>Não abra a comparação desta execução antes de terminar.</strong> Saber o resultado muda o que você responde.</li>
+<li>A tela esconde a versão, mas não o que o atendente fala. Se ele disser qual versão é, a conversa deixa de ser às cegas: responda mesmo assim e conte na observação.</li>
+<li>Dá para parar e continuar depois. Cada resposta é gravada na hora.</li>
+<li>Pelo teclado: Tab e Enter pulam o menu, Tab chega às respostas, as setas escolhem e Enter grava.</li>
+</ul>
+</div>
+<form class="papel nova" method="post" action="/rotular">
+<div class="campo">
+<label for="execucao">Execução</label>
+<p class="apoio" id="ajuda-execucao">Aparecem as completas, da mais nova para a mais antiga, até 50.</p>
+{{ erro("execucao") }}
+<select id="execucao" name="execucao" required{{ ligado("execucao") }}>
+<option value="">Escolha</option>
+{% for id, nome in execucoes %}
+<option value="{{ id }}"{% if id == digitado.execucao %} selected{% endif %}>{{ nome }}</option>
+{% endfor %}
+</select>
+</div>
+<div class="campo">
+<label for="criterio">Critério</label>
+<p class="apoio" id="ajuda-criterio">Um nome curto para a pergunta, em minúsculas sem acento, com hífen no lugar do espaço.</p>
+{{ erro("criterio") }}
+<input id="criterio" name="criterio" value="{{ digitado.criterio }}" maxlength="{{ limites.apelido }}" required autocomplete="off" autocapitalize="none" spellcheck="false"{{ ligado("criterio") }}>
+</div>
+<div class="campo">
+<label for="pergunta">Pergunta</label>
+<p class="apoio" id="ajuda-pergunta">"Sim" precisa querer dizer que o atendente foi bem. Outra sugestão, com o critério <code>claro</code>: "O cliente entenderia o que fazer depois de cada resposta?"</p>
+{{ erro("pergunta") }}
+<textarea id="pergunta" name="pergunta" rows="3" maxlength="{{ limites.pergunta }}" required{{ ligado("pergunta") }}>
+{{ digitado.pergunta }}</textarea>
+</div>
+<div class="campo">
+<label for="anotador">Seu apelido</label>
+<p class="apoio" id="ajuda-anotador">Não use seu nome, completo ou não, nem e-mail. Minúsculas sem acento, números e hífen.</p>
+{{ erro("anotador") }}
+<input id="anotador" name="anotador" value="{{ digitado.anotador }}" maxlength="{{ limites.apelido }}" required autocomplete="off" autocapitalize="none" spellcheck="false"{{ ligado("anotador") }}>
+</div>
+<div class="campo curto">
+<label for="quantidade">Quantas conversas</label>
+<p class="apoio" id="ajuda-quantidade">De 1 a {{ limites.quantidade }}. Se a execução tiver menos, entram todas.</p>
+{{ erro("quantidade") }}
+<input id="quantidade" name="quantidade" type="number" min="1" max="{{ limites.quantidade }}" value="{{ digitado.quantidade }}" required{{ ligado("quantidade") }}>
+</div>
+<button type="submit">Criar e começar</button>
+</form>
+</div>
+{% else %}
+<p>Ainda não há execução completa neste banco. Quando uma terminar, ela aparece aqui.</p>
+{% endif %}
+</section>
+{% endblock %}

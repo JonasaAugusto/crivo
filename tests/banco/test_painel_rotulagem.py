@@ -1,0 +1,304 @@
+"""Rotular às cegas pelo painel de verdade, por HTTP. Conversas, nomes e respostas são fictícios."""
+
+import http.client
+import threading
+import uuid
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from urllib.parse import urlencode, urlsplit
+
+import pytest
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
+
+from crivo.banco.conexao import criar_motor
+from crivo.banco.modelos import (
+    Conversa,
+    LeituraSimulador,
+    RodadaRotulo,
+    Tarefa,
+    Turno,
+    Veredito,
+)
+from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
+from crivo.cenarios import Cenario
+
+PERGUNTA = "O atendente respondeu ao que o cliente pediu?"
+FALAS = (("cliente", "Quero dois x-salada."), ("agente", "Qual é o endereço?"))
+
+
+@pytest.fixture
+def banco(banco_proprio: str) -> Iterator[Engine]:
+    motor = criar_motor(banco_proprio)
+    yield motor
+    motor.dispose()
+
+
+@pytest.fixture
+def endereco(painel, banco) -> Iterator[str]:
+    with painel(banco) as aberto:
+        yield aberto
+
+
+def montar(motor, *, pares=2, estado="concluida", falas=FALAS, persona=None, objetivo=None):
+    """A x B. Tudo o que a tela não pode mostrar traz "secreto" ou um nome fácil de achar."""
+    cenario = Cenario.model_validate(
+        {
+            "id": f"cenario-secreto-{uuid.uuid4().hex[:8]}",
+            "persona": persona or {"nome": "Marina Exemplo", "descricao": "Direta."},
+            "objetivo": objetivo or "Pedir dois x-salada.",
+            "limite_turnos": 10,
+            "criterios": [{"id": "criterio-secreto", "tipo": "texto", "nao_contem": "grátis"}],
+        }
+    )
+    with Session(motor) as sessao, sessao.begin():
+        versao = registrar_versao(sessao, cenario).id
+        execucao = criar_execucao(
+            sessao,
+            lados={
+                lado: DadosLado(f"agente_secreto:{lado}", modelo=f"modelo-secreto-{lado}")
+                for lado in "AB"
+            },
+            rotulo="rotulo-secreto",
+            semente=1,
+            repeticoes=pares,
+            modo="llm",
+            simulador={"modelo": "simulador-secreto"},
+        )
+        execucao.estado = estado
+        for ordem in range(pares * 2):
+            comum = {
+                "execucao_id": execucao.id,
+                "cenario_versao_id": versao,
+                "ordem": ordem,
+                "semente": 7,
+                "tentativa": 1,
+            }
+            lado = "AB"[ordem % 2]
+            tarefa = Tarefa(lado=lado, repeticao=ordem // 2 + 1, estado="concluida", **comum)
+            sessao.add(tarefa)
+            sessao.flush()
+            conversa = Conversa(
+                tarefa_id=tarefa.id,
+                encerramento="satisfeito",
+                estado_final={"estado-secreto": 1},
+                simulador_invalido=[
+                    {"motivo": "inventou_fato", "turno": 1, "trecho": "trecho-secreto"}
+                ],
+                turnos=[
+                    Turno(
+                        ordem=i,
+                        papel=papel,
+                        texto=fala,
+                        chamadas=[{"nome": "ferramenta_secreta", "argumentos": {}}],
+                    )
+                    for i, (papel, fala) in enumerate(falas)
+                ],
+                vereditos=[
+                    Veredito(
+                        criterio_id="criterio-secreto",
+                        tipo="texto",
+                        avaliador_versao="texto@secreto",
+                        resultado="passou" if lado == "A" else "falhou",
+                        evidencia=f"evidencia-secreta-{lado}",
+                    )
+                ],
+                **comum,
+            )
+            sessao.add(conversa)
+            sessao.flush()
+            sessao.add(LeituraSimulador(conversa_id=conversa.id, invalido=False))
+        return execucao.id
+
+
+@dataclass
+class Resposta:
+    status: int
+    cabecalhos: dict[str, str]
+    html: str
+
+    @property
+    def destino(self) -> str:
+        return self.cabecalhos["location"]
+
+    @property
+    def tudo(self) -> str:
+        cabecalhos = "\n".join(f"{nome}: {valor}" for nome, valor in self.cabecalhos.items())
+        return f"{cabecalhos}\n{self.html}"
+
+
+def pedir(endereco, caminho, campos=None, *, origem=None) -> Resposta:
+    """Sem seguir redirecionamento. Com `campos`, é o formulário do próprio painel."""
+    partes = urlsplit(endereco)
+    conexao = http.client.HTTPConnection(partes.hostname, partes.port, timeout=30)
+    try:
+        if campos is None:
+            conexao.request("GET", caminho)
+        else:
+            cabecalhos = {"Content-Type": "application/x-www-form-urlencoded"}
+            if origem != "":
+                cabecalhos["Origin"] = origem or endereco
+            conexao.request("POST", caminho, urlencode(campos), cabecalhos)
+        lida = conexao.getresponse()
+        nomes = {nome.lower(): valor for nome, valor in lida.getheaders()}
+        return Resposta(lida.status, nomes, lida.read().decode("utf-8"))
+    finally:
+        conexao.close()
+
+
+@dataclass
+class Tela(HTMLParser):
+    """O que o navegador entenderia: textos, elementos e os valores do formulário."""
+
+    html: str
+    elementos: list[tuple[str, dict]] = field(default_factory=list)
+    campos: dict[str, str] = field(default_factory=dict)
+    texto: str = ""
+
+    def __post_init__(self):
+        super().__init__()
+        self._textarea = self._select = None
+        self.feed(self.html)
+
+    def handle_starttag(self, nome, atributos):
+        dados = dict(atributos)
+        self.elementos.append((nome, dados))
+        if nome == "input" and (dados.get("type") != "radio" or "checked" in dados):
+            self.campos[dados["name"]] = dados.get("value", "")
+        elif nome == "textarea":
+            self._textarea = dados["name"]
+            self.campos[self._textarea] = ""
+        elif nome == "select":
+            self._select = dados["name"]
+            self.campos.setdefault(self._select, "")
+        elif nome == "option" and "selected" in dados:
+            self.campos[self._select] = dados["value"]
+
+    def handle_endtag(self, nome):
+        if nome == "textarea":
+            # O navegador engole a primeira quebra de linha.
+            self.campos[self._textarea] = self.campos[self._textarea].removeprefix("\n")
+            self._textarea = None
+
+    def handle_data(self, dados):
+        if self._textarea:
+            self.campos[self._textarea] += dados
+        else:
+            self.texto += dados
+
+    def todos(self, nome):
+        return [dados for achado, dados in self.elementos if achado == nome]
+
+
+def nova(execucao, **campos) -> dict[str, str]:
+    padrao = {"criterio": "claro", "pergunta": PERGUNTA, "anotador": "autor", "quantidade": "20"}
+    return {"execucao": str(execucao)} | padrao | campos
+
+
+def criar(endereco, execucao, **campos) -> str:
+    """Cria pelo formulário e devolve o endereço da rodada."""
+    resposta = pedir(endereco, "/rotular", nova(execucao, **campos))
+    assert resposta.status == 303, Tela(resposta.html).texto
+    assert resposta.destino.endswith("/1")
+    return resposta.destino.removesuffix("/1")
+
+
+def rodadas(motor) -> int:
+    with Session(motor) as sessao:
+        return len(sessao.scalars(select(RodadaRotulo.id)).all())
+
+
+# Criar e continuar
+
+
+def test_formulario_de_rodada_nova(endereco, banco):
+    completa = montar(banco)
+    incompleta = montar(banco, estado="interrompida")
+    html = pedir(endereco, "/rotular").html
+    tela = Tela(html)
+    assert tela.campos == {
+        "execucao": "",
+        "criterio": "respondeu-ao-pedido",
+        "pergunta": "Em cada fala, o atendente respondeu ao que o cliente perguntou ou pediu?",
+        "anotador": "autor",
+        "quantidade": "20",
+    }
+    assert [opcao["value"] for opcao in tela.todos("option")] == ["", str(completa)]
+    assert str(completa)[:8] in tela.texto and str(incompleta)[:8] not in html
+    assert "secret" not in html and "/comparar" not in html
+    assert "Não abra a comparação desta execução antes de terminar." in tela.texto
+    assert "Se ele disser qual versão é" in tela.texto
+    assert "Não use seu nome, completo ou não, nem e-mail" in tela.texto
+
+
+def test_seletor_tem_ate_50_execucoes(endereco, banco):
+    with Session(banco) as sessao, sessao.begin():
+        for _ in range(51):
+            execucao = criar_execucao(sessao, lados={"A": DadosLado("m:a")}, rotulo=None, semente=1)
+            execucao.estado = "concluida"
+    assert len(Tela(pedir(endereco, "/rotular").html).todos("option")) == 1 + 50
+
+
+def test_sem_execucao_completa_nao_ha_formulario(endereco):
+    tela = Tela(pedir(endereco, "/rotular").html)
+    assert not tela.todos("form")
+    assert "Ainda não há execução completa" in tela.texto
+
+
+@pytest.mark.parametrize(
+    ("campo", "valor", "mensagem"),
+    [
+        ("execucao", "", "Escolha uma execução da lista."),
+        ("execucao", "x' OR 1=1", "Escolha uma execução da lista."),
+        ("criterio", "Foi Claro?", "O critério deve ter só letras minúsculas"),
+        ("anotador", "Fulana de Tal", "O apelido deve ter só letras minúsculas"),
+        ("anotador", "fulana@exemplo.com", "O apelido deve ter só letras minúsculas"),
+        ("pergunta", " \n ", "Escreva a pergunta."),
+        ("pergunta", "x" * 501, "A pergunta deve ter até 500 caracteres."),
+        ("quantidade", "0", "Escreva um número de 1 a 200."),
+        ("quantidade", "201", "Escreva um número de 1 a 200."),
+        ("quantidade", "²", "Escreva um número de 1 a 200."),
+        ("quantidade", "9" * 5000, "Escreva um número de 1 a 200."),
+    ],
+)
+def test_erro_volta_ao_formulario_com_o_que_foi_digitado(endereco, banco, campo, valor, mensagem):
+    enviado = nova(montar(banco), pergunta="Pergunta que não pode sumir?") | {campo: valor}
+    resposta = pedir(endereco, "/rotular", enviado)
+    tela = Tela(resposta.html)
+    assert resposta.status == 422
+    assert mensagem in tela.texto
+    assert tela.campos == enviado | ({"execucao": ""} if campo == "execucao" else {})
+    (errado,) = [d for n, d in tela.elementos if d.get("aria-invalid")]
+    assert errado["name"] == campo and "autofocus" in errado
+    assert f"erro-{campo}" in errado["aria-describedby"].split()
+    assert rodadas(banco) == 0
+
+
+def test_todos_os_erros_aparecem_de_uma_vez(endereco, banco):
+    resposta = pedir(endereco, "/rotular", {})
+    tela = Tela(pedir(endereco, "/rotular", {"execucao": str(montar(banco))}).html)
+    assert resposta.status == 422
+    assert len([d for _, d in tela.elementos if d.get("aria-invalid")]) == 4
+
+
+def test_execucao_que_nao_existe_ou_nao_terminou(endereco, banco):
+    montar(banco)
+    for execucao in (uuid.uuid4(), montar(banco, estado="interrompida")):
+        resposta = pedir(endereco, "/rotular", nova(execucao))
+        assert resposta.status == 422 and "erro-execucao" in resposta.html
+    assert rodadas(banco) == 0
+
+
+def test_clique_duplo_em_criar_da_uma_rodada_so(endereco, banco):
+    campos = nova(montar(banco))
+    juntos = threading.Barrier(4)
+
+    def enviar(_):
+        juntos.wait(10)
+        return pedir(endereco, "/rotular", campos).status
+
+    with ThreadPoolExecutor(4) as grupo:
+        assert sorted(grupo.map(enviar, range(4))) == [303, 422, 422, 422]
+    assert rodadas(banco) == 1
