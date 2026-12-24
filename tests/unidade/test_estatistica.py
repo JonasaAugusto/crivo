@@ -1,10 +1,13 @@
 import itertools
 import math
+import random
 from fractions import Fraction
+from statistics import fmean, stdev
 
 import pytest
 
 from crivo.estatistica import (
+    cenarios_para_concluir,
     holm,
     intervalo_pareado,
     intervalo_t,
@@ -306,3 +309,52 @@ def test_minima_detectavel_com_poucas_mudancas_da_80_por_cento_de_seis(n):
     minima = intervalo_pareado([0.0] * n).minima_detectavel
     menos_de_seis = sum(math.comb(n, i) * minima**i * (1 - minima) ** (n - i) for i in range(6))
     assert 1 - menos_de_seis == pytest.approx(0.8, abs=1e-9)
+
+
+def test_cenarios_para_concluir_pelo_t():
+    """O N devolvido é o menor que satisfaz N >= (t(0,975) + t(0,80))^2 (s / margem)^2."""
+
+    def pedido(n: int) -> float:
+        return ((quantil_t(0.975, n - 1) + quantil_t(0.8, n - 1)) * i.desvio / 0.1) ** 2
+
+    i = intervalo_pareado(cinquenta(10))
+    n = cenarios_para_concluir(i, 0.1)
+    assert pedido(n) <= n
+    assert pedido(n - 1) > n - 1
+    # Só com a normal: (1,960 + 0,842)^2 x 0,16327 / 0,01 = 128,1.
+    assert 129 <= n <= 132
+
+
+def test_cenarios_para_concluir_da_80_por_cento_de_chance():
+    """Simulação: diferença real zero, com o tamanho e o desvio da conta. Semente 20261223."""
+    n = cenarios_para_concluir(intervalo_pareado(cinquenta(10, 10)), 0.25)
+    desvio = stdev(cinquenta(10, 10))
+    sorteio = random.Random(20261223)  # noqa: S311
+    concluem = 0
+    for _ in range(2000):
+        amostra = [sorteio.gauss(0, desvio) for _ in range(n)]
+        limite = fmean(amostra) - quantil_t(0.975, n - 1) * stdev(amostra) / math.sqrt(n)
+        concluem += limite > -0.25
+    # Quatro erros-padrão de 2.000 simulações são 3,6 pontos.
+    assert concluem / 2000 == pytest.approx(0.8, abs=0.036)
+
+
+def test_cenarios_para_concluir_sem_nenhuma_mudanca():
+    # 1 - 0,025^(1/35) = 0,1000 e 1 - 0,025^(1/36) = 0,0974: 36 é o primeiro abaixo de 10 pontos.
+    parado = intervalo_pareado(cinquenta(0))
+    assert cenarios_para_concluir(parado, 0.1) == 36
+    assert intervalo_pareado([0.0] * 36).inferior > -0.1
+    assert intervalo_pareado([0.0] * 35).inferior <= -0.1
+
+
+def test_cenarios_para_concluir_com_duas_mudancas_pede_mais_que_os_atuais():
+    # Só pelo t bastariam 33; com o limite binomial, 4 em 100 dão 9,9 pontos.
+    n = cenarios_para_concluir(intervalo_pareado(cinquenta(2)), 0.1)
+    assert n == 100
+    assert limite_binomial(4, n)[1] < 0.1 < limite_binomial(4, n - 1)[1]
+
+
+@pytest.mark.parametrize("margem", [0, -0.1, 1.5, math.nan])
+def test_cenarios_para_concluir_recusa_margem_sem_sentido(margem):
+    with pytest.raises(ValueError):
+        cenarios_para_concluir(intervalo_pareado(cinquenta(2)), margem)

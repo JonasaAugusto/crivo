@@ -12,7 +12,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from statistics import fmean, stdev
+from statistics import NormalDist, fmean, stdev
 from typing import Literal
 
 MetodoIntervalo = Literal["t", "poucas_mudancas", "sem_variacao"]
@@ -265,3 +265,31 @@ def intervalo_pareado(diferencas: Sequence[float], confianca: float = 0.95) -> I
         melhoraram=melhoraram,
         minima_detectavel=minima,
     )
+
+
+def cenarios_para_concluir(intervalo: Intervalo, margem: float) -> int:
+    """Total de cenários para o limite inferior passar de -margem, se a diferença real for zero.
+
+    É aproximação, com 80% de chance: N = (t(0,975) + t(0,80))^2 * (desvio / margem)^2, em que o t
+    depende do próprio N (NIST, seção 7.2.2.2). O desvio é o observado e pode não se repetir. Com
+    poucas mudanças, o limite binomial também precisa caber na margem.
+    """
+    if not 0 < margem <= 1:
+        raise ValueError(f"A margem precisa ser maior que 0 e no máximo 1: {margem}")
+    normal = NormalDist()
+    fator = normal.inv_cdf(0.975) + normal.inv_cdf(_PODER)
+    # O t passa da normal: a conta com ela dá o ponto de partida, sempre baixo.
+    total = max(2, math.ceil((fator * intervalo.desvio / margem) ** 2))
+    while _limite_pelo_t(intervalo.desvio, total, 0.95) > margem:
+        total += 1
+    if intervalo.metodo == "t":
+        return total
+    pioraram, mudaram = intervalo.pioraram, intervalo.pioraram + intervalo.melhoraram
+    if intervalo.metodo == "sem_variacao":
+        pioraram = mudaram = 0
+    # Mantidas as proporções, ou o limite cabe na margem, ou há mudanças bastantes para o t.
+    while mudaram * total < MUDANCAS_PARA_T * intervalo.n:
+        if limite_binomial(math.ceil(pioraram * total / intervalo.n), total)[1] < margem:
+            break
+        total += 1
+    return total
