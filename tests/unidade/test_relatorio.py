@@ -14,7 +14,7 @@ from crivo.comparacao import (
     comparar,
 )
 from crivo.regra import RegraComparacao
-from crivo.relatorio import AVISO_PLANTADO, Cabecalho, em_json
+from crivo.relatorio import AVISO_PLANTADO, Cabecalho, _pontos, em_json, em_texto
 
 CABECALHO = Cabecalho(
     base="base-1",
@@ -282,3 +282,130 @@ def test_demonstracao_diz_que_os_20_pontos_foram_plantados():
         cabecalho = replace(CABECALHO, agentes=CABECALHO.agentes | {lado: plantado})
         assert lido(comparar(entrada(*REGRESSAO)), cabecalho)["demonstracao"] == AVISO_PLANTADO
     assert "20 pontos de queda foram plantados" in AVISO_PLANTADO
+
+
+def texto(comparacao, cabecalho=CABECALHO) -> str:
+    return em_texto(cabecalho, comparacao, "BRL")
+
+
+def test_texto_da_regressao():
+    assert texto(comparar(entrada(*REGRESSAO))).splitlines() == [
+        "Nenhuma falha crítica nova nem que piorou.",
+        "Resultado: a versão B piorou",
+        "Mesmo no melhor caso do intervalo, B fica abaixo de A.",
+        "Diferença (B - A): -20,0 pontos percentuais, em 50 cenários; intervalo de 95%: de -31,5 "
+        "a -8,5",
+        "Margem tolerada, fixada antes da execução: 10 pontos. Diferença mínima detectável: 16,3 "
+        "pontos, com 80% de chance de percebê-la",
+        "Nenhuma conversa se perdeu",
+    ]
+
+
+def test_texto_da_aprovacao_nega_a_igualdade():
+    linhas = texto(comparar(entrada((50, "P", "P")))).splitlines()
+    assert linhas[1:3] == [
+        "Resultado: sem regressão relevante",
+        "Se B piorou, foi menos que a margem de 10 pontos. Isso não quer dizer que as versões são "
+        "iguais.",
+    ]
+    assert "de -7,1 a +7,1" in linhas[3]
+
+
+def test_queda_menor_que_a_margem_e_dita():
+    regra = RegraComparacao(margem_pp=50)
+    linhas = texto(comparar(entrada(*REGRESSAO, regra=regra))).splitlines()
+    assert linhas[2] == "Houve queda, menor que a margem."
+
+
+def test_amostra_pequena_diz_quantos_cenarios_faltam():
+    linhas = texto(comparar(entrada((5, "P", "P")))).splitlines()
+    assert linhas[1] == "Resultado: não dá para afirmar"
+    assert "Há só 5 cenários comparáveis, e a regra pede ao menos 50." in linhas
+    assert "Faltam 45 cenários comparáveis para o mínimo de 50." in linhas
+    assert "nenhuma; com 5 cenários, nem a mudança em todos seria percebida" in linhas[-2]
+
+
+def test_falta_um_cenario_no_singular():
+    assert "Falta 1 cenário comparável para" in texto(comparar(entrada((49, "P", "P"))))
+
+
+def test_um_cenario_so_nao_mostra_numero_sem_intervalo():
+    saida = texto(comparar(entrada((1, "P", "F"))))
+    assert "Há só 1 cenário comparável" in saida
+    assert "Diferença" not in saida
+
+
+def test_execucao_incompleta_diz_como_continuar_e_nao_mostra_numeros():
+    cabecalho = replace(CABECALHO, faltam_conversas=3, retomar=("um", "dois"))
+    assert texto(comparar(entrada(*REGRESSAO, total=103)), cabecalho).splitlines() == [
+        "Falhas críticas: não conferidas, porque a execução não terminou.",
+        "Resultado: não dá para afirmar",
+        "A execução não terminou. Os números só aparecem quando todas as conversas previstas "
+        "acabarem. Faltam 3 conversas. Para continuar: crivo retomar um e crivo retomar dois",
+    ]
+
+
+def test_sem_regra_e_cliente_nao_aprovado_vem_em_destaque():
+    saida = texto(comparar(entrada(*REGRESSAO, regra=None))).splitlines()
+    assert saida[2].startswith("ATENÇÃO. Sem regra: ")
+    assert "Margem tolerada: nenhuma foi fixada antes da execução." in "\n".join(saida)
+    saida = texto(comparar(entrada((5, "P", "P"), cliente_aprovado=False))).splitlines()
+    assert saida[2].startswith("ATENÇÃO. Comparação não confiável: ")
+    assert saida[2].endswith("Use clientes por roteiro.")
+    assert "Faltam" not in "\n".join(saida)
+
+
+def test_as_conversas_a_ler_vem_primeiro_tambem_com_regressao():
+    criticas = [critica(n) for n in range(7)]
+    regressao = replace(comparar(entrada(*REGRESSAO)), criticas=tuple(criticas))
+    for comparacao in (com_criticas(*criticas), regressao):
+        linhas = texto(comparacao).splitlines()
+        assert linhas[0] == "Falhas críticas: 7 (7 novas)"
+        assert linhas[1].endswith(
+            "leia as conversas " + ", ".join(f"conversa-{n}" for n in range(5)) + " e mais 2."
+        )
+        assert linhas[2] == "- cenario-0, nao-confirmou: confirmou o pedido"
+        assert linhas[4].startswith("Resultado: ")
+
+
+def test_titulo_separa_a_nova_da_que_piorou():
+    comparacao = com_criticas(critica(1), critica(2, tipo="piorou"), critica(3, tipo="piorou"))
+    assert texto(comparacao).startswith("Falhas críticas: 3 (1 nova e 2 que pioraram)\n")
+
+
+def test_no_pior_caso_o_texto_tem_15_linhas():
+    comparacao = comparar(entrada((40, "PN", "PN"), (9, "P", "N"), cliente_aprovado=False))
+    comparacao = replace(
+        comparacao,
+        motivos=(
+            "falha_critica",
+            "cliente_nao_aprovado",
+            "poucos_cenarios",
+            "perda_alta",
+            "intervalo_largo",
+            "depende_das_perdidas",
+        ),
+        criticas=tuple(critica(n) for n in range(9)),
+    )
+    plantado = CABECALHO.agentes | {"B": "crivo.demo.lanchonete_regressao:responder"}
+    linhas = texto(comparacao, replace(CABECALHO, agentes=plantado)).splitlines()
+    assert len(linhas) <= 15
+    assert "Conversas demais se perderam (A, 40 de 89; B, 49 de 89)." in "\n".join(linhas)
+    assert linhas[-1] == AVISO_PLANTADO
+
+
+@pytest.mark.parametrize(
+    ("proporcao", "esperado"),
+    [
+        (-0.2, "-20,0"),
+        (-0.0996, "-9,96"),
+        (-0.1004, "-10,04"),
+        (-0.1, "-10,0"),
+        (-0.0001, "-0,01"),
+        (-1e-12, "0,0"),
+        (-0.0, "0,0"),
+        (0.0312, "3,1"),
+    ],
+)
+def test_arredondar_nao_muda_o_lado_da_margem_nem_o_sinal(proporcao, esperado):
+    assert _pontos(proporcao, RegraComparacao()) == esperado

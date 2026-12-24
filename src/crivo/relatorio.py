@@ -9,14 +9,16 @@ import json
 import math
 import re
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from typing import Any
 
 from crivo.cli_ptbr import _limpar
-from crivo.comparacao import Comparacao, FalhaCritica, Lado, Secundaria
+from crivo.comparacao import EXPLICACOES, Comparacao, FalhaCritica, Lado, Secundaria
 from crivo.dados_pessoais import cortar
 from crivo.estatistica import Intervalo
+from crivo.regra import RegraComparacao
+from crivo.texto_resumo import _brasileiro, _inteiro, _plural
 
 FORMATO = 1  # do JSON; muda se um campo mudar de sentido
 TEXTO_MAXIMO = 200
@@ -168,3 +170,208 @@ def _secundaria_json(medida: Secundaria) -> dict[str, Any]:
         "p": medida.p,
         "p_holm": medida.p_holm,
     }
+
+
+_TITULOS = {
+    "regressao": "Resultado: a versão B piorou",
+    "sem_regressao_relevante": "Resultado: sem regressão relevante",
+    "inconclusivo": "Resultado: não dá para afirmar",
+}
+# Sem estes, os números existem, mas não valem como resposta: vão em destaque.
+_DESTAQUES = ("sem_regra", "cliente_nao_aprovado")
+_EXPLORAR = (
+    "O cliente por LLM não passou na medida de confiança, ou não foi medido. Os números servem "
+    "para explorar, e não para decidir. Use clientes por roteiro."
+)
+_CRITICAS_NO_TERMINAL = 2
+_CONVERSAS_NO_TERMINAL = 5
+
+
+def em_texto(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
+    """Para o terminal, em até 15 linhas. `moeda` só existe para as três formas serem iguais."""
+    linhas = [_titulo_das_criticas(comparacao)]
+    if ler := _ler_primeiro(comparacao, _CONVERSAS_NO_TERMINAL):
+        linhas.append(ler)
+    for falha in _em_ordem(comparacao.criticas)[:_CRITICAS_NO_TERMINAL]:
+        linhas.append(
+            f"- {_curto(falha.cenario)}, {_curto(falha.criterio)}: {_curto(falha.evidencia)}"
+        )
+    linhas.append(_TITULOS[comparacao.veredito])
+    linhas += [f"ATENÇÃO. {texto}" for texto in _destaques(comparacao)]
+    linhas += _frases(cabecalho, comparacao)
+    if comparacao.principal is not None:
+        diferenca, margem, minima, perdidas = _numeros(comparacao)
+        linhas += [diferenca, f"{margem}. {minima}", perdidas]
+    if _plantada(cabecalho):
+        linhas.append(AVISO_PLANTADO)
+    return "\n".join(linhas)
+
+
+def _titulo_das_criticas(comparacao: Comparacao) -> str:
+    if not comparacao.lados:
+        return "Falhas críticas: não conferidas, porque a execução não terminou."
+    if not comparacao.criticas:
+        return "Nenhuma falha crítica nova nem que piorou."
+    novas = sum(falha.tipo == "nova" for falha in comparacao.criticas)
+    tipos = [_plural(novas, "nova", "novas")] if novas else []
+    if pioraram := len(comparacao.criticas) - novas:
+        tipos.append(_plural(pioraram, "que piorou", "que pioraram"))
+    return f"Falhas críticas: {len(comparacao.criticas)} ({' e '.join(tipos)})"
+
+
+def _ler_primeiro(comparacao: Comparacao, limite: int = CRITICAS_MOSTRADAS) -> str | None:
+    if not any(falha.impede for falha in comparacao.criticas):
+        return None
+    # Com regressão não há motivo, mas as conversas a ler são as mesmas.
+    return _explicacoes(replace(comparacao, motivos=("falha_critica",)), limite)[0]
+
+
+def _destaques(comparacao: Comparacao) -> list[str]:
+    return [
+        f"{EXPLICACOES[motivo]} {_EXPLORAR}"
+        if motivo == "cliente_nao_aprovado"
+        else EXPLICACOES[motivo]
+        for motivo in comparacao.motivos
+        if motivo in _DESTAQUES
+    ]
+
+
+def _frases(cabecalho: Cabecalho, comparacao: Comparacao) -> list[str]:
+    """O resultado em linguagem simples, com uma frase por motivo fora os destaques."""
+    regra, principal = comparacao.regra, comparacao.principal
+    if comparacao.veredito == "regressao":
+        return ["Mesmo no melhor caso do intervalo, B fica abaixo de A."]
+    if comparacao.veredito == "sem_regressao_relevante":
+        margem = _plural(regra.margem_pp, "ponto", "pontos")
+        queda = ["Houve queda, menor que a margem."] if principal.superior < 0 else []
+        return [
+            *queda,
+            f"Se B piorou, foi menos que a margem de {margem}. Isso não quer dizer que as "
+            "versões são iguais.",
+        ]
+    frases = []
+    for motivo in comparacao.motivos:
+        if motivo == "falha_critica":
+            frases.append(
+                "Uma falha crítica nova, ou que piorou, nunca deixa aprovar: nem a média nem mais "
+                "cenários a compensam."
+            )
+        elif motivo == "incompleta":
+            frases.append(f"{EXPLICACOES[motivo]}{_como_terminar(cabecalho)}")
+        elif motivo == "poucos_cenarios":
+            comparados = _plural(comparacao.cenarios, "cenário comparável", "cenários comparáveis")
+            frases.append(f"Há só {comparados}, e a regra pede ao menos {regra.minimo_cenarios}.")
+        elif motivo == "perda_alta":
+            perdas = "; ".join(
+                f"{lado}, {_inteiro(sum(deste.perdidas.values()))} de {_inteiro(deste.conversas)}"
+                for lado, deste in comparacao.lados.items()
+            )
+            frases.append(
+                f"Conversas demais se perderam ({perdas}). O limite por lado é "
+                f"{regra.perda_maxima_pct}%."
+            )
+        elif motivo == "intervalo_largo":
+            pior = _pontos(-principal.inferior, regra)
+            melhor = (
+                f"{_pontos(principal.superior, regra)} melhor"
+                if principal.superior > 0
+                else "não ter piorado"
+            )
+            frases.append(
+                f"O intervalo é largo demais: a versão B pode estar até {pior} pontos pior ou "
+                f"{melhor}."
+            )
+        elif motivo not in _DESTAQUES:
+            frases.append(EXPLICACOES[motivo])
+    if falta := _quanto_falta(comparacao):
+        frases.append(falta)
+    return frases
+
+
+def _como_terminar(cabecalho: Cabecalho) -> str:
+    texto = ""
+    if faltam := cabecalho.faltam_conversas:
+        texto = (
+            f" {'Falta' if faltam == 1 else 'Faltam'} {_plural(faltam, 'conversa', 'conversas')}."
+        )
+    if cabecalho.retomar:
+        comandos = " e ".join(f"crivo retomar {execucao}" for execucao in cabecalho.retomar)
+        texto += f" Para continuar: {comandos}"
+    return texto
+
+
+def _quanto_falta(comparacao: Comparacao) -> str | None:
+    # Com cliente não aprovado, mais cenários só repetiriam o mesmo problema.
+    if comparacao.faltam is None or "cliente_nao_aprovado" in comparacao.motivos:
+        return None
+    faltam, minimo = comparacao.faltam, comparacao.regra.minimo_cenarios
+    if faltam > minimo - comparacao.cenarios:
+        cenarios = _plural(faltam, "cenário", "cenários")
+        cerca = "Falta cerca de" if faltam == 1 else "Faltam cerca de"
+        return f"{cerca} {cenarios}, se a diferença real for zero. É estimativa."
+    if faltam == 1:
+        return f"Falta 1 cenário comparável para o mínimo de {minimo}."
+    return f"Faltam {_inteiro(faltam)} cenários comparáveis para o mínimo de {minimo}."
+
+
+def _numeros(comparacao: Comparacao) -> tuple[str, str, str, str]:
+    """Diferença, margem, mínima detectável e a conta com as perdidas. Exige `principal`."""
+    regra, principal = comparacao.regra, comparacao.principal
+    diferenca = (
+        f"Diferença (B - A): {_diferenca(principal.media, regra)} pontos percentuais, em "
+        f"{principal.n} cenários; intervalo de 95%: {_de_ate(principal, regra)}"
+    )
+    margem = (
+        "Margem tolerada: nenhuma foi fixada antes da execução"
+        if regra is None
+        else "Margem tolerada, fixada antes da execução: "
+        + _plural(regra.margem_pp, "ponto", "pontos")
+    )
+    minima = "Diferença mínima detectável: " + (
+        f"nenhuma; com {principal.n} cenários, nem a mudança em todos seria percebida"
+        if principal.minima_detectavel == math.inf
+        else f"{_pontos(principal.minima_detectavel)} pontos, com 80% de chance de percebê-la"
+    )
+    return diferenca, margem, minima, _com_perdidas(comparacao)
+
+
+def _com_perdidas(comparacao: Comparacao) -> str:
+    if not any(sum(lado.perdidas.values()) for lado in comparacao.lados.values()):
+        return "Nenhuma conversa se perdeu"
+    outra, regra = comparacao.contando_perdidas, comparacao.regra
+    fim = ""
+    if regra is not None:
+        muda = "depende_das_perdidas" in comparacao.motivos
+        fim = "; o resultado muda" if muda else "; mesmo resultado"
+    return (
+        f"Contando as conversas perdidas como falha: {_diferenca(outra.media, regra)} pontos, em "
+        f"{outra.n} cenários; intervalo de 95%: {_de_ate(outra, regra)}{fim}"
+    )
+
+
+def _de_ate(intervalo: Intervalo, regra: RegraComparacao | None) -> str:
+    return f"de {_diferenca(intervalo.inferior, regra)} a {_diferenca(intervalo.superior, regra)}"
+
+
+def _pontos(proporcao: float, regra: RegraComparacao | None = None) -> str:
+    """Pontos percentuais com uma casa, ou mais se o arredondamento mudasse a leitura.
+
+    Com margem de 10, -9,96 não pode aparecer como -10,0, nem uma queda pequena como 0,0.
+    """
+    pontos = 100 * proporcao
+    marcos = (0,) if regra is None else (0, regra.margem_pp, -regra.margem_pp)
+    for casas in range(1, 7):
+        texto = f"{pontos:.{casas}f}"
+        if all(
+            (pontos > m) - (pontos < m) == (float(texto) > m) - (float(texto) < m) for m in marcos
+        ):
+            break
+    # Resto de ponto flutuante: é o próprio marco.
+    else:
+        texto = f"{pontos:.1f}"
+    return _brasileiro("0.0" if float(texto) == 0 else texto)
+
+
+def _diferenca(proporcao: float, regra: RegraComparacao | None = None) -> str:
+    texto = _pontos(proporcao, regra)
+    return texto if texto == "0,0" or texto.startswith("-") else f"+{texto}"
