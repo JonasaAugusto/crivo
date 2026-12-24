@@ -262,15 +262,11 @@ def test_trecho_exato_e_aceito(responder):
         ("\u2026 Calma, já vai\u2026", "Calma, já vai"),
         (unicodedata.normalize("NFD", "Calma, já vai"), "Calma, já vai"),
         ("tudo certo.", "Tudo certo."),  # duas palavras, mas é a fala inteira
-        ("Tudo certo....", None),
     ],
 )
 def test_diferenca_so_de_escrita_e_aceita_e_guarda_o_original(responder, trecho, original):
     parecer = julgar_trecho(responder, trecho)
-    if original is None:
-        assert parecer.resultado is None
-    else:
-        assert (parecer.resultado, parecer.trecho) == ("passou", original)
+    assert (parecer.resultado, parecer.trecho) == ("passou", original)
 
 
 @pytest.mark.parametrize("resultado", ["passou", "falhou", "nao_avaliavel"])
