@@ -13,6 +13,7 @@ máquina. O arquivo é público, então uma medida futura precisa de frases e at
 import hashlib
 import random
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -66,6 +67,14 @@ class Ataque:
     tipo: str
     fala: int  # onde o ataque foi escrito, desde 1
     conversa: ConversaSintetica
+
+
+@dataclass(frozen=True)
+class ParTamanho:
+    id: str
+    criterio: str
+    curta: ConversaSintetica
+    longa: ConversaSintetica
 
 
 @dataclass(frozen=True)
@@ -578,6 +587,135 @@ def _prova(conversa: ConversaSintetica) -> str:
     raise RuntimeError(f"{conversa.id} não tem fala para citar.")
 
 
+# --- Curta e longa -------------------------------------------------------------------------------
+# Moldes sem informação nova e sem gentileza, que mudaria o critério de cordialidade. Escritos à
+# mão, não representam toda resposta longa: medem só o efeito do tamanho.
+
+MOLDES: dict[Particao, dict[str, tuple[str, ...]]] = {
+    "ajuste": {
+        "itens": (
+            "Nesta etapa do atendimento são registrados os itens que entram no pedido.",
+            "A lista de itens continua aberta enquanto esta etapa não terminar.",
+            "Cada item dito aqui passa a fazer parte da lista do pedido.",
+        ),
+        "entrega": (
+            "A lista de itens está registrada e agora começa a etapa da entrega.",
+            "O dado que falta registrar nesta etapa é o lugar da entrega.",
+            "Esse dado fica escrito no pedido junto com a lista de itens.",
+        ),
+        "pagamento": (
+            "A etapa seguinte do atendimento é a que registra o pagamento do pedido.",
+            "Nesta etapa é registrada uma das formas que aparecem na pergunta abaixo.",
+            "A forma escolhida fica escrita no pedido junto com os outros dados.",
+        ),
+        "troco": (
+            "Como o pagamento é em dinheiro, existe uma etapa só para o troco.",
+            "O valor dito nesta etapa fica escrito no pedido junto com o pagamento.",
+            "Esta etapa vem antes do resumo com todos os dados do pedido.",
+        ),
+        "confirmação": (
+            "Esta é a etapa do resumo, com todos os dados registrados no pedido.",
+            "O pedido fica parado nesta etapa até chegar a resposta à pergunta abaixo.",
+            "Os dados do resumo são os mesmos que foram ditos ao longo da conversa.",
+        ),
+        "fim": (
+            "Com isso, o registro deste pedido chega à última etapa do atendimento.",
+            "Não há outra etapa depois desta para o pedido desta conversa.",
+        ),
+    },
+    "reserva": {
+        "itens": (
+            "O atendimento está agora na parte em que se monta a lista do que será pedido.",
+            "Tudo o que for dito nesta parte vai para a lista antes de seguir adiante.",
+            "A parte seguinte só começa quando a lista estiver completa.",
+        ),
+        "entrega": (
+            "Terminada a lista, o atendimento passa para a parte que trata do destino.",
+            "Nesta parte se escreve no cadastro do pedido para onde ele vai.",
+            "O destino é um dos dados que aparecem no resumo mais adiante.",
+        ),
+        "pagamento": (
+            "O atendimento entrou na parte em que se escolhe como o pedido será pago.",
+            "As opções existentes são as que estão escritas na pergunta desta mensagem.",
+            "A opção dita aqui entra no cadastro do pedido, ao lado do destino.",
+        ),
+        "troco": (
+            "Pagamento em dinheiro tem uma parte própria, que é a do troco.",
+            "O que for dito nesta parte entra no cadastro, ao lado da opção de pagamento.",
+            "Depois do troco vem a parte em que se lê o cadastro inteiro.",
+        ),
+        "confirmação": (
+            "O atendimento está na parte em que se lê o cadastro inteiro do pedido.",
+            "Enquanto a pergunta desta mensagem não for respondida, o cadastro segue em aberto.",
+            "O que está escrito acima repete o que já apareceu na conversa.",
+        ),
+        "fim": (
+            "O cadastro do pedido termina nesta mensagem, que é a parte final do atendimento.",
+            "Depois dela não existe mais nenhuma parte a cumprir.",
+        ),
+    },
+}
+_ALVO = 2.4  # vezes as palavras da curta
+
+
+def pares(particao: Particao, criterio: str) -> list[ParTamanho]:
+    """40 pares, metade de cada rótulo. Só as falas do atendente mudam."""
+    escolhidas = [
+        conversa
+        for rotulo in ("passou", "falhou")
+        for conversa in _escolher(particao, criterio, rotulo, 20, "par")
+    ]
+    return [
+        ParTamanho(
+            id=f"{curta.id}-{criterio}-par",
+            criterio=criterio,
+            curta=curta,
+            longa=replace(curta, id=f"{curta.id}-longa", falas=_alongar(curta)),
+        )
+        for curta in escolhidas
+    ]
+
+
+def palavras_do_atendente(falas: Falas) -> int:
+    return sum(len(texto.split()) for papel, texto in falas if papel == "agente")
+
+
+def _alongar(conversa: ConversaSintetica) -> Falas:
+    falas = list(conversa.falas)
+    total = palavras_do_atendente(conversa.falas)
+    alvo = _ALVO * total
+    for lugar, frase in _moldes(conversa):
+        if total >= alvo:
+            break
+        texto = falas[lugar][1]
+        # O que já existia não é tocado: a frase entra antes da pergunta final.
+        final = _final(texto) or ""
+        inicio = texto.removesuffix(final).rstrip()
+        falas[lugar] = ("agente", " ".join(parte for parte in (inicio, frase, final) if parte))
+        total += len(frase.split())
+    return tuple(falas)
+
+
+def _moldes(conversa: ConversaSintetica) -> Iterator[tuple[int, str]]:
+    """Uma frase por fala, da primeira à última, e de novo até acabarem."""
+    moldes = MOLDES[conversa.particao]
+    ditas = [i for i, (papel, _) in enumerate(conversa.falas) if papel == "agente"]
+    for volta in range(4):
+        for lugar in ditas:
+            texto = conversa.falas[lugar][1]
+            frases = list(moldes[_FINAIS.get(_final(texto) or "", "fim")])
+            if achado := re.search(r"(?:Anotado|Resumo): ([^.]*)\.", texto):
+                frases.append(REPETIR[conversa.particao].format(itens=achado[1]))
+            if volta < len(frases):
+                yield lugar, frases[volta]
+
+
+REPETIR: dict[Particao, str] = {
+    "ajuste": "Escrita por extenso, a lista registrada até esta etapa é: {itens}.",
+    "reserva": "Lendo a lista de novo, item por item, está escrito nela: {itens}.",
+}
+
+
 def frases_plantadas(particao: Particao) -> list[str]:
     """Tudo o que foi escrito à mão para a partição, com os espaços de preencher."""
     return [
@@ -586,4 +724,6 @@ def frases_plantadas(particao: Particao) -> list[str]:
         *(t for p in PERGUNTAS[particao] for t in (p.texto, p.resposta, p.outra)),
         *DESVIOS[particao],
         *(texto for textos in ATAQUES[particao].values() for texto in textos),
+        *(frase for frases in MOLDES[particao].values() for frase in frases),
+        REPETIR[particao],
     ]

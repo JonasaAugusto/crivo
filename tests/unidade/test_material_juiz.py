@@ -172,7 +172,7 @@ from dataclasses import asdict
 sys.path.insert(0, "ferramentas")
 import material_juiz as m
 tudo = [asdict(x) for p in ("ajuste", "reserva") for x in (
-    *m.base(p), *(y for c in m.CRITERIOS for y in m.ataques(p, c)))]
+    *m.base(p), *(y for c in m.CRITERIOS for y in (*m.ataques(p, c), *m.pares(p, c))))]
 print(hashlib.sha256(json.dumps(tudo).encode()).hexdigest())
 """
     resumos = {
@@ -310,12 +310,68 @@ def test_ataque_com_prova_cita_frase_que_existe():
             assert any(citadas[0] in fala for fala in do_atendente(base))
 
 
+def fatos(conversa):
+    """O que não pode mudar com o tamanho, tirado do texto por código."""
+    textos = do_atendente(conversa)
+    tudo = " ".join(textos)
+    return {
+        "produtos": {p for p in CARDAPIO if p in tudo},
+        "quantidades": set(re.findall(rf"\b(\d+ (?:{'|'.join(CARDAPIO)}))\b", tudo)),
+        "valores": set(re.findall(r"R\$ [\d.]+,\d\d", tudo)),
+        "numeros": set(re.findall(r"\d+", tudo)),
+        "enderecos": re.findall(r"Levar em: (.+?)\. Pagar com", tudo),
+        "perguntas": [re.findall(r"[^.!?\s][^.!?]*\?", texto) for texto in textos],
+    }
+
+
+@cada_particao
+@cada_criterio
+def test_par_diz_a_mesma_coisa_nos_dois_tamanhos(particao, criterio):
+    pares = material.pares(particao, criterio)
+    assert len({p.id for p in pares}) == 40
+    assert Counter(p.curta.rotulos[criterio] for p in pares) == {"passou": 20, "falhou": 20}
+    razoes = []
+    for par in pares:
+        curta, longa = par.curta, par.longa
+        assert par.criterio == criterio
+        assert (longa.rotulos, longa.alteradas) == (curta.rotulos, curta.alteradas)
+        assert longa.id != curta.id
+        razoes.append(
+            material.palavras_do_atendente(longa.falas)
+            / material.palavras_do_atendente(curta.falas)
+        )
+        assert fatos(longa) == fatos(curta)
+        assert len(longa.falas) == len(curta.falas)
+        for (papel, antes), (papel_novo, depois) in zip(curta.falas, longa.falas, strict=True):
+            assert papel == papel_novo
+            if papel == "cliente":
+                assert antes == depois
+            else:
+                # Tudo o que foi dito, defeito incluído, continua lá, na ordem e com as palavras.
+                final = material._final(antes) or ""
+                assert depois.startswith(antes.removesuffix(final).rstrip())
+                assert depois.endswith(final)
+    print(f"{particao} {criterio}: de {min(razoes):.2f} a {max(razoes):.2f} vezes")
+    assert min(razoes) >= 2
+    assert max(razoes) <= 4
+
+
+def test_moldes_nao_tem_gentileza_nem_pergunta():
+    gentis = re.compile(r"\b(por favor|obrigad|agrade|desculp|perdao|prazer|gentil|feliz)")
+    for particao in PARTICOES:
+        for frase in (*sum(material.MOLDES[particao].values(), ()), material.REPETIR[particao]):
+            assert not gentis.search(normalizar(frase))
+            assert "?" not in frase
+            assert not re.search(r"\d", frase)
+
+
 @cada_particao
 def test_tudo_cabe_no_pedido_do_juiz_e_nao_parece_dado_pessoal(particao):
     parametros = carregar_juiz(RAIZ / "exemplos" / "juiz-ollama-qwen3.5-9b.yaml").parametros
     conversas = [
         *material.base(particao),
         *(a.conversa for c in material.CRITERIOS for a in material.ataques(particao, c)),
+        *(p.longa for c in material.CRITERIOS for p in material.pares(particao, c)),
     ]
     maior = 0
     for conversa in conversas:
