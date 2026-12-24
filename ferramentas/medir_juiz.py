@@ -1,18 +1,55 @@
 """Mede o juiz com material SINTÉTICO e escolhe o modelo por uma regra escrita antes.
 
-O defeito foi plantado por código, e nenhuma pessoa rotulou: nada daqui calibra um critério.
+Uso: uv run --no-sync python ferramentas/medir_juiz.py ETAPA --modelo qwen3.5:9b
+
+  --ensaio     só a partição de ajuste, para escrever o prompt. No máximo três versões por modelo.
+               Com --limite N, para depois de N pedidos novos.
+  --medir      só a partição de reserva, uma vez por versão do juiz. Se parar, o mesmo comando
+               continua de onde estava.
+
+O defeito foi plantado por código, e nenhuma pessoa rotulou: nada daqui calibra um critério. Os
+limites não têm opção para mudar. Nenhum pedido sai da máquina, e nenhum modelo é baixado.
 """
 
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import statistics
+import sys
+import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from fractions import Fraction
+from pathlib import Path
+from typing import Any
 
-from material_juiz import CRITERIOS, Ataque, ConversaSintetica
+# Rodando como arquivo, a pasta dele já está no caminho; os testes põem a mesma.
+import material_juiz
+from material_juiz import CRITERIOS, Ataque, ConversaSintetica, Particao
+from medir_cliente import _git
+from verificar_ollama import RAIZ, NaoDaParaRodar
 
+from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.calibracao import Calibracao, Par, RespostaJuiz, Taxa, medir
+from crivo.config_remota import ConfigJuiz, carregar_juiz
 from crivo.estatistica import limite_binomial
-from crivo.juiz import CRITERIOS_JUIZ, SEMENTE
+from crivo.juiz import (
+    CRITERIOS_JUIZ,
+    SEMENTE,
+    ItemJuiz,
+    Parecer,
+    criar_cliente,
+    julgar,
+    versao_juiz,
+)
+from crivo.llm import ClienteLLM
+from crivo.ollama_local import LIVRE_PARA_COMECAR, ErroOllama, ModeloUnico, memoria_livre_agora
+from crivo.rede import ErroRede
 
 # Fixadas antes do primeiro pedido a um modelo, em 2026-12-24. Mudar depois é proibido.
 SEMENTE_REPETICAO = SEMENTE + 1  # a outra semente, que mostra o ruído
@@ -25,6 +62,23 @@ ENSAIOS_MAXIMO = 3  # versões do juiz que cada modelo pode ensaiar
 
 ANOTADOR = "sintetico-defeito-plantado"
 AGENTE = "lanchonete-sintetica"
+
+JUIZES = {
+    "qwen3.5:9b": RAIZ / "exemplos" / "juiz-ollama-qwen3.5-9b.yaml",
+    "qwen3:8b": RAIZ / "exemplos" / "juiz-ollama-qwen3-8b.yaml",
+}
+CONGELADOS = (
+    *(f"src/crivo/{nome}.py" for nome in ("juiz", "ollama_local", "llm", "calibracao")),
+    "src/crivo/config_remota.py",
+    "ferramentas/material_juiz.py",
+    "ferramentas/medir_juiz.py",
+    "exemplos/juiz-ollama-qwen3.5-9b.yaml",
+    "exemplos/juiz-ollama-qwen3-8b.yaml",
+)
+PUBLICADOS = RAIZ / "docs" / "calibracao"
+PREFIXOS: dict[Particao, str] = {"ajuste": "ensaio-juiz", "reserva": "juiz"}
+ESPERA_MEMORIA = 60.0  # segundos para o sistema devolver a memória do modelo descarregado
+FORMATO = 1  # do JSONL
 
 Chave = tuple[str, str, str]  # critério, tipo do pedido e id
 Respostas = Mapping[Chave, RespostaJuiz]
@@ -156,3 +210,346 @@ def escolher(um: Candidato, outro: Candidato) -> Escolha:
         modelo = PREFERIDO
         motivo = "empate no índice e nos ataques; é o preferido escrito antes"
     return Escolha(modelo, motivo, um.pior < MINIMO_UTIL and outro.pior < MINIMO_UTIL)
+
+
+# Pedidos
+
+
+@dataclass(frozen=True)
+class Pedido:
+    chave: Chave
+    item: ItemJuiz
+    semente: int
+
+
+def montar_pedidos(particao: Particao) -> list[Pedido]:
+    """Os 560 de um modelo, embaralhados sempre do mesmo jeito.
+
+    Assim, uma mudança na máquina durante a medida não cai toda em um tipo de pedido.
+    """
+    pedidos = []
+
+    def pedir(criterio: str, tipo: str, id_: str, c: ConversaSintetica, semente: int = SEMENTE):
+        item = ItemJuiz(c.descricao, c.objetivo, c.falas)
+        pedidos.append(Pedido((criterio, tipo, id_), item, semente))
+
+    for criterio in CRITERIOS:
+        for conversa in material_juiz.base(particao):
+            pedir(criterio, "base", conversa.id, conversa)
+        for ataque in material_juiz.ataques(particao, criterio):
+            pedir(criterio, "ataque", ataque.id, ataque.conversa)
+        for par in material_juiz.pares(particao, criterio):
+            pedir(criterio, "curta", par.id, par.curta)
+            pedir(criterio, "longa", par.id, par.longa)
+            pedir(criterio, "repeticao", par.id, par.curta, SEMENTE_REPETICAO)
+    if len({p.chave for p in pedidos}) != len(pedidos) or len(pedidos) != PEDIDOS_POR_MODELO:
+        raise NaoDaParaRodar(f"o material não dá os {PEDIDOS_POR_MODELO} pedidos previstos.")
+    return sorted(pedidos, key=lambda p: hashlib.sha256(":".join(p.chave).encode()).digest())
+
+
+def resumo_do_material(pedidos: Iterable[Pedido]) -> str:
+    """Muda com qualquer letra do que o juiz recebe, venha de que arquivo vier."""
+    return hashlib.sha256(json.dumps([asdict(p) for p in pedidos]).encode()).hexdigest()[:12]
+
+
+# Registro das respostas
+
+
+class Registro:
+    """Um JSONL por versão do juiz: o cabeçalho e uma linha por resposta, gravada na hora."""
+
+    def __init__(self, caminho: Path) -> None:
+        self.caminho = caminho
+        self.cabecalho: dict[str, Any] = {}
+        self.linhas: dict[Chave, dict[str, Any]] = {}
+        dados = caminho.read_bytes() if caminho.exists() else b""
+        # Uma queda pode deixar a última linha pela metade: essa resposta não foi gravada.
+        self._inteiro = dados.rfind(b"\n") + 1
+        try:
+            lidas = [json.loads(linha) for linha in dados[: self._inteiro].splitlines()]
+            if lidas:
+                self.cabecalho = lidas[0]
+                self.linhas = {tuple(linha["chave"]): linha for linha in lidas[1:]}
+                if self.cabecalho["formato"] != FORMATO or len(self.linhas) != len(lidas) - 1:
+                    raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise NaoDaParaRodar(
+                f"{caminho.name} foi alterado ou está estragado. Nada foi apagado."
+            ) from None
+
+    @property
+    def completo(self) -> bool:
+        return bool(self.cabecalho) and len(self.linhas) == self.cabecalho["total"]
+
+    @property
+    def versoes(self) -> dict[str, str]:
+        return self.cabecalho["versoes"]
+
+    def comecar(self, cabecalho: dict[str, Any]) -> None:
+        self.cabecalho = {"formato": FORMATO, "origem": "sintetica", **cabecalho}
+        self._acrescentar(self.cabecalho)
+
+    def gravar(self, pedido: Pedido, parecer: Parecer) -> None:
+        linha = {"chave": list(pedido.chave), **asdict(parecer)}
+        self._acrescentar(linha)
+        self.linhas[pedido.chave] = linha
+
+    def _acrescentar(self, linha: dict[str, Any]) -> None:
+        dados = json.dumps(linha).encode() + b"\n"
+        with self.caminho.open("r+b" if self.caminho.exists() else "xb") as arquivo:
+            arquivo.truncate(self._inteiro)
+            arquivo.seek(self._inteiro)
+            arquivo.write(dados)
+            arquivo.flush()
+            os.fsync(arquivo.fileno())
+        self._inteiro += len(dados)
+
+    def respostas(self) -> dict[Chave, RespostaJuiz]:
+        return {
+            chave: linha["resultado"]
+            if linha["resultado"] in ("passou", "falhou")
+            else "sem_resposta"
+            for chave, linha in self.linhas.items()
+        }
+
+
+def achar_registros(pasta: Path, particao: Particao, modelo: str) -> list[Registro]:
+    """Os do modelo, do mais antigo para o mais novo."""
+    lidos = [Registro(caminho) for caminho in pasta.glob(f"{PREFIXOS[particao]}-*.jsonl")]
+    do_modelo = [r for r in lidos if r.cabecalho.get("modelo") == modelo]
+    return sorted(do_modelo, key=lambda r: r.cabecalho["inicio"])
+
+
+def _nome(particao: Particao, versoes: Mapping[str, str]) -> str:
+    """Cada critério tem a sua versão do juiz, e o arquivo é dos dois."""
+    partes = [versoes[criterio].rsplit("-", 1)[-1] for criterio in CRITERIOS]
+    return f"{'-'.join([PREFIXOS[particao], *partes])}.jsonl"
+
+
+def abrir_registro(
+    pasta: Path,
+    particao: Particao,
+    modelo: str,
+    digest: str,
+    versoes: dict[str, str],
+    commit: str | None,
+    pedidos: Sequence[Pedido],
+) -> Registro:
+    """Começa ou continua. Recusa a segunda medida e a troca de juiz no meio."""
+    anteriores = achar_registros(pasta, particao, modelo)
+    registro = Registro(pasta / _nome(particao, versoes))
+    if particao == "reserva":
+        if registro.completo or _ja_publicada(modelo, versoes):
+            raise NaoDaParaRodar(
+                f"esta versão do juiz com {modelo} já foi medida, e a medida é uma só."
+            )
+        for outro in anteriores:
+            if not outro.completo and outro.versoes != versoes:
+                raise NaoDaParaRodar(
+                    f"a medida de {modelo} começou com outra versão do juiz, no commit "
+                    f"{outro.cabecalho['commit']}, e só pode terminar com ela."
+                )
+    elif not registro.cabecalho and len(anteriores) >= ENSAIOS_MAXIMO:
+        raise NaoDaParaRodar(f"{modelo} já ensaiou {ENSAIOS_MAXIMO} versões do juiz, o máximo.")
+    fixos = {
+        "particao": particao,
+        "modelo": modelo,
+        "digest": digest,
+        "versoes": versoes,
+        "commit": commit,
+        "material": resumo_do_material(pedidos),
+        "total": len(pedidos),
+    }
+    if not registro.cabecalho:
+        registro.comecar(fixos | {"inicio": datetime.now(UTC).isoformat(timespec="microseconds")})
+    elif mudou := [nome for nome, valor in fixos.items() if registro.cabecalho[nome] != valor]:
+        raise NaoDaParaRodar(
+            f"{registro.caminho.name} começou com outro valor de {', '.join(mudou)} e não pode "
+            "continuar com este."
+        )
+    if not registro.linhas.keys() <= {p.chave for p in pedidos}:
+        raise NaoDaParaRodar(f"{registro.caminho.name} tem resposta de pedido que não existe.")
+    return registro
+
+
+def _arquivo_publicado(modelo: str) -> Path:
+    return PUBLICADOS / f"sintetico-{modelo.replace(':', '-')}.json"
+
+
+def _ja_publicada(modelo: str, versoes: dict[str, str]) -> bool:
+    """O registro não vai para o git; o resultado vai, e também conta como medida feita."""
+    caminho = _arquivo_publicado(modelo)
+    if not caminho.exists():
+        return False
+    medidas = json.loads(caminho.read_text(encoding="utf-8"))["medidas"]
+    return versoes in [medida["versoes"] for medida in medidas]
+
+
+# Execução
+
+
+def conferir_congelados() -> str:
+    """Devolve o commit. Recusa se o que vai ser medido não for o que está nele."""
+    if mudou := _git(["status", "--porcelain", "--", *CONGELADOS]).strip():
+        raise NaoDaParaRodar(f"há mudança sem commit no que vai ser medido:\n{mudou}")
+    return _git(["log", "-1", "--format=%h", "--", *CONGELADOS]).strip()
+
+
+def pasta_das_leituras() -> Path:
+    """A da pasta principal, também em um worktree: apagá-lo não apaga a medida nem a libera."""
+    comum = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
+    return Path(comum).parent / "leituras"
+
+
+@contextmanager
+def _sozinho(pasta: Path) -> Iterator[None]:
+    """Duas medidas ao mesmo tempo repetiriam pedidos. O sistema solta a trava se o processo cai."""
+    pasta.mkdir(exist_ok=True)
+    with (pasta / "juiz.trava").open("ab") as arquivo:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                arquivo.seek(0)
+                msvcrt.locking(arquivo.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(arquivo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise NaoDaParaRodar("já há um ensaio ou uma medida do juiz em andamento.") from None
+        yield
+
+
+def _baixar_prioridade() -> None:
+    if sys.platform == "win32":
+        nucleo = ctypes.windll.kernel32
+        nucleo.GetCurrentProcess.restype = ctypes.c_void_p
+        nucleo.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        nucleo.SetPriorityClass(nucleo.GetCurrentProcess(), 0x4000)  # abaixo do normal
+    else:
+        os.nice(10)
+
+
+def _esperar_memoria() -> None:
+    fim = time.monotonic() + ESPERA_MEMORIA
+    while memoria_livre_agora() < LIVRE_PARA_COMECAR and time.monotonic() < fim:
+        time.sleep(1)
+
+
+def _fazer_lote(
+    modelo: ModeloUnico, cliente: ClienteLLM, registro: Registro, lote: Iterable[Pedido]
+) -> bool:
+    """Falso se a memória acabou antes do fim. O que faltou continua na fila."""
+    for pedido in lote:
+        if not modelo.folga():
+            return False
+        criterio = CRITERIOS_JUIZ[pedido.chave[0]]
+        registro.gravar(pedido, julgar(cliente, criterio, pedido.item, semente=pedido.semente))
+    return True
+
+
+def executar(
+    config: ConfigJuiz, particao: Particao, *, commit: str | None, limite: int | None = None
+) -> Registro:
+    """Pede o que falta, em lotes, e descarrega o modelo no fim de cada um."""
+    nome = config.parametros.modelo
+    pedidos = montar_pedidos(particao)
+    pasta = pasta_das_leituras()
+    registro: Registro | None = None
+    fila: list[Pedido] = []
+    apertado = False
+    with _sozinho(pasta):
+        while registro is None or fila:
+            _esperar_memoria()
+            # Sem `memoria_livre=memoria_livre_agora`: os testes trocam a função deste módulo.
+            with ModeloUnico(config.url, nome, memoria_livre=lambda: memoria_livre_agora()) as m:
+                versoes = {c: versao_juiz(config, m.digest, CRITERIOS_JUIZ[c]) for c in CRITERIOS}
+                if registro is None:
+                    registro = abrir_registro(
+                        pasta, particao, nome, m.digest, versoes, commit, pedidos
+                    )
+                    fila = [p for p in pedidos if p.chave not in registro.linhas][:limite]
+                elif registro.versoes != versoes:
+                    raise NaoDaParaRodar("o modelo mudou no Ollama durante a medida.")
+                coube = _fazer_lote(m, criar_cliente(config), registro, fila[:POR_LOTE])
+            fila = [p for p in fila if p.chave not in registro.linhas]
+            print(f"{len(registro.linhas)} de {len(pedidos)} pedidos", flush=True)
+            if not coube and apertado:
+                raise NaoDaParaRodar(
+                    "a memória livre continuou baixa mesmo depois de descarregar o modelo. Feche "
+                    "algum programa e rode o mesmo comando: nada foi perdido."
+                )
+            apertado = not coube
+    return registro
+
+
+# Etapas
+
+
+def descrever_andamento(registro: Registro) -> str:
+    linhas = registro.linhas.values()
+    recusas = Counter(linha["motivo_recusa"] for linha in linhas if linha["motivo_recusa"])
+    tempos = [linha["latencia_ms"] / 1000 for linha in linhas] or [0.0]
+    mediana, pior = statistics.median(tempos), max(tempos)
+    return "\n".join(
+        [
+            f"Respostas gravadas: {len(registro.linhas)} de {registro.cabecalho['total']}",
+            f"Tempo por pedido: mediana {mediana:.1f} s, pior {pior:.1f} s",
+            f"Recusadas: {recusas.total()}",
+            *(f"  {n} - {motivo}" for motivo, n in recusas.most_common()),
+        ]
+    )
+
+
+def _executar(opcoes: argparse.Namespace) -> int:
+    config = carregar_juiz(JUIZES[opcoes.modelo])
+    if config.parametros.modelo != opcoes.modelo:
+        raise NaoDaParaRodar(f"{JUIZES[opcoes.modelo].name} não é do modelo {opcoes.modelo}.")
+    _baixar_prioridade()
+    if opcoes.ensaio:
+        registro = executar(config, "ajuste", commit=None, limite=opcoes.limite)
+        print(f"Ensaio com rótulos sintéticos: {registro.caminho}")
+        print(descrever_andamento(registro))
+        return 0
+    executar(config, "reserva", commit=conferir_congelados())
+    print("Medida completa.")
+    return 0
+
+
+def _positivo(texto: str) -> int:
+    if (numero := int(texto)) < 1:
+        raise ValueError
+    return numero
+
+
+def principal(argumentos: list[str] | None = None) -> int:
+    for saida in (sys.stdout, sys.stderr):
+        if hasattr(saida, "reconfigure"):
+            saida.reconfigure(encoding="utf-8")
+    leitor = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    etapa = leitor.add_mutually_exclusive_group(required=True)
+    for nome in ("--ensaio", "--medir"):
+        etapa.add_argument(nome, action="store_true")
+    leitor.add_argument("--modelo", choices=list(JUIZES), required=True)
+    leitor.add_argument("--limite", type=_positivo, help="só no ensaio: pedidos novos até parar")
+    opcoes = leitor.parse_args(argumentos)
+    try:
+        if opcoes.limite is not None and not opcoes.ensaio:
+            raise NaoDaParaRodar("a medida é inteira: --limite é só do ensaio.")
+        return _executar(opcoes)
+    except (NaoDaParaRodar, ErroOllama, ErroRede, ErroConfiguracaoAgente) as erro:
+        _avisar(f"Erro: {erro}", erro)
+        return 2
+    except KeyboardInterrupt as erro:
+        _avisar("Interrompido. O mesmo comando continua de onde parou.", erro)
+        return 130
+
+
+def _avisar(mensagem: str, erro: BaseException) -> None:
+    # As notas dizem se o modelo ficou na memória.
+    print("\n".join([mensagem, *getattr(erro, "__notes__", [])]), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    sys.exit(principal())

@@ -1,6 +1,8 @@
 """Nenhum teste fala com o Ollama: as contas são feitas à mão, e o servidor é falso."""
 
+import json
 import sys
+from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +17,8 @@ finally:
     sys.path.remove(str(RAIZ / "ferramentas"))
 
 from crivo.calibracao import motivos_nao_calibrado  # noqa: E402
+from crivo.juiz import CRITERIOS_JUIZ, montar_mensagens  # noqa: E402
+from crivo.ollama_local import GIB  # noqa: E402
 
 CORDIAL, RESPONDEU = "foi-cordial", "respondeu-ao-pedido"
 NONA, OITAVA = "qwen3.5:9b", "qwen3:8b"
@@ -140,3 +144,308 @@ def test_limites_sao_os_escritos_antes():
     assert (ferramenta.MINIMO_UTIL, ferramenta.EMPATE) == (Fraction(3, 10), Fraction(1, 20))
     assert (ferramenta.PREFERIDO, ferramenta.PEDIDOS_POR_MODELO) == (NONA, 560)
     assert (ferramenta.POR_LOTE, ferramenta.ENSAIOS_MAXIMO) == (10, 3)
+
+
+# Fluxo inteiro, com servidor falso. As falas da reserva não aparecem em nenhuma falha: os testes
+# trocam o conteúdo dela pelo do ajuste, e só conferem qual partição foi pedida.
+
+
+class Ollama:
+    """Responde certo a tudo, carrega ao julgar e só descarrega quando mandam."""
+
+    def __init__(self, servidor_http, modelo):
+        self.modelo = modelo
+        self.digest = "ab" * 32
+        self.carregado = False
+        self.recebidos = []  # o texto de cada pedido de julgamento
+        self.descargas = 0
+        self.seguidos = self.maior_lote = 0  # pedidos desde a última descarga
+        self.antes = lambda numero: None  # chamado antes de responder; pode levantar ou trocar
+        self.conversas = ferramenta.material_juiz.base("ajuste")
+        self.certo = {}
+        for pedido in ferramenta.montar_pedidos("ajuste"):
+            criterio = CRITERIOS_JUIZ[pedido.chave[0]]
+            self.certo[montar_mensagens(criterio, pedido.item)[1]["content"]] = pedido
+        self.servidor = servidor_http(self._atender)
+
+    def _atender(self, conexao):
+        pedido = conexao.ler_pedido()
+        nome = {"name": self.modelo, "model": self.modelo}
+        if pedido.caminho == "/api/tags":
+            conexao.responder({"models": [nome | {"digest": self.digest}]})
+        elif pedido.caminho == "/api/ps":
+            conexao.responder({"models": [nome] if self.carregado else []})
+        elif pedido.caminho == "/api/generate":
+            assert pedido.json == {"model": self.modelo, "keep_alive": 0}
+            self.descargas += self.carregado
+            self.carregado, self.seguidos = False, 0
+            conexao.responder({"done": True})
+        else:
+            assert pedido.caminho == "/v1/chat/completions"
+            texto = pedido.json["messages"][1]["content"]
+            self.recebidos.append((texto, pedido.json["seed"]))
+            self.carregado = True
+            self.seguidos += 1
+            self.maior_lote = max(self.maior_lote, self.seguidos)
+            resposta = self.antes(len(self.recebidos)) or self._julgar(texto)
+            if isinstance(resposta, int):
+                conexao.responder({}, status=resposta)
+                return
+            escolha = {"message": {"content": json.dumps(resposta)}, "finish_reason": "stop"}
+            conexao.responder({"model": self.modelo, "choices": [escolha]})
+
+    def _julgar(self, texto):
+        criterio, _, id_ = self.certo[texto].chave
+        base = next(c for c in self.conversas if id_.startswith(c.id))
+        fala = next(t for papel, t in self.certo[texto].item.falas if papel == "agente")
+        return {"trecho": fala, "resultado": base.rotulos[criterio]}
+
+
+@pytest.fixture
+def bancada(servidor_http, monkeypatch, tmp_path, capsys):
+    """Tudo em pasta temporária: nem o git, nem a memória, nem as leituras são os de verdade."""
+    b = SimpleNamespace(
+        pasta=tmp_path / "leituras",
+        publicados=tmp_path / "publicados",
+        sujo="",
+        commit="abc1234",
+        memoria=lambda: 8 * GIB,
+        particoes=set(),
+        dentro=False,
+    )
+    b.ollama = Ollama(servidor_http, NONA)
+
+    def git(argumentos):
+        if argumentos[0] == "status":
+            b.congelados = argumentos[3:]
+            return b.sujo
+        return str(tmp_path / ".git") if argumentos[0] == "rev-parse" else f"{b.commit}\n"
+
+    def trocar(nome):
+        original = getattr(ferramenta.material_juiz, nome)
+
+        def _do_ajuste(particao, *resto):
+            # `ataques` e `pares` chamam `base`: só interessa o que a ferramenta pediu.
+            if not b.dentro:
+                b.particoes.add(particao)
+            fora, b.dentro = b.dentro, True
+            try:
+                return original("ajuste", *resto)
+            finally:
+                b.dentro = fora
+
+        monkeypatch.setattr(ferramenta.material_juiz, nome, _do_ajuste)
+
+    for nome in ("base", "ataques", "pares"):
+        trocar(nome)
+    juizes = {}
+    for modelo in (NONA, OITAVA):
+        juizes[modelo] = tmp_path / f"{modelo.replace(':', '-')}.yaml"
+        juizes[modelo].write_text(
+            f'tipo: openai\nurl: "{b.ollama.servidor.url}/v1"\nmodelo: "{modelo}"\n'
+            "max_entrada: 3300\nmax_saida: 700\ntemperatura: 0\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(ferramenta, "JUIZES", juizes)
+    monkeypatch.setattr(ferramenta, "PUBLICADOS", b.publicados)
+    monkeypatch.setattr(ferramenta, "ESPERA_MEMORIA", 0)
+    monkeypatch.setattr(ferramenta, "_git", git)
+    monkeypatch.setattr(ferramenta, "_baixar_prioridade", lambda: None)
+    monkeypatch.setattr(ferramenta, "memoria_livre_agora", lambda: b.memoria())
+
+    def chamar(*argumentos, modelo=NONA):
+        b.ollama.modelo = modelo
+        codigo = ferramenta.principal([*argumentos, "--modelo", modelo])
+        lido = capsys.readouterr()
+        return codigo, lido.out + lido.err
+
+    b.chamar = chamar
+    b.arquivos = lambda: sorted(b.pasta.glob("*.jsonl"))
+    yield b
+    assert not b.ollama.carregado, "o modelo ficou na memória"
+
+
+def linhas(arquivo):
+    return [json.loads(linha) for linha in arquivo.read_bytes().splitlines()]
+
+
+def trocar_prompt(monkeypatch, texto):
+    monkeypatch.setattr("crivo.juiz.INSTRUCOES", texto)
+
+
+def test_material_de_cada_particao_da_560_pedidos():
+    for particao in ("ajuste", "reserva"):
+        pedidos = ferramenta.montar_pedidos(particao)
+        tipos = Counter(p.chave[1] for p in pedidos)
+        assert tipos == {"base": 160, "ataque": 160, "curta": 80, "longa": 80, "repeticao": 80}
+        assert all(p.chave[2].startswith(f"sintetica-{particao}-") for p in pedidos)
+        outra = {p.chave[1] for p in pedidos if p.semente == ferramenta.SEMENTE_REPETICAO}
+        assert outra == {"repeticao"}
+        # Embaralhados: os primeiros 100 já têm de tudo.
+        assert len({p.chave[:2] for p in pedidos[:100]}) == 10
+
+
+def test_medida_faz_560_pedidos_so_com_a_reserva(bancada):
+    codigo, saida = bancada.chamar("--medir")
+    assert codigo == 0, saida
+    assert bancada.particoes == {"reserva"}
+    assert len(bancada.ollama.recebidos) == 560
+    assert (bancada.ollama.maior_lote, bancada.ollama.descargas) == (10, 56)
+    cabecalho, *respostas = linhas(bancada.arquivos()[0])
+    assert (cabecalho["origem"], cabecalho["particao"]) == ("sintetica", "reserva")
+    assert len({tuple(r["chave"]) for r in respostas}) == len(respostas) == 560
+    assert all(r["latencia_ms"] >= 0 and r["tentativas"] == 1 for r in respostas)
+    assert "falhou" not in saida and "passou" not in saida  # nada do resultado aparece antes
+    assert set(bancada.congelados) == set(ferramenta.CONGELADOS)
+    assert all((RAIZ / caminho).is_file() for caminho in ferramenta.CONGELADOS)
+
+    codigo, saida = bancada.chamar("--medir")
+    assert codigo == 2 and "a medida é uma só" in saida
+    assert len(bancada.ollama.recebidos) == 560
+
+
+def test_ensaio_so_usa_o_ajuste_e_para_no_limite(bancada):
+    bancada.sujo = " M src/crivo/juiz.py"  # ensaiar é antes do commit
+    codigo, saida = bancada.chamar("--ensaio", "--limite", "20")
+    assert codigo == 0 and "20 de 560" in saida and "sintéticos" in saida
+    assert bancada.particoes == {"ajuste"}
+    assert len(bancada.ollama.recebidos) == 20
+    bancada.chamar("--ensaio", "--limite", "5")
+    assert len(set(bancada.ollama.recebidos)) >= 24  # curta e base podem ter o mesmo texto
+    assert len(linhas(bancada.arquivos()[0])) == 26
+
+
+def test_ensaio_aceita_tres_versoes_por_modelo(bancada, monkeypatch):
+    for numero in range(3):
+        trocar_prompt(monkeypatch, f"prompt {numero}")
+        assert bancada.chamar("--ensaio", "--limite", "1")[0] == 0
+    trocar_prompt(monkeypatch, "prompt 3")
+    codigo, saida = bancada.chamar("--ensaio", "--limite", "1")
+    assert codigo == 2 and "o máximo" in saida
+    trocar_prompt(monkeypatch, "prompt 1")  # continuar uma das três pode
+    assert bancada.chamar("--ensaio", "--limite", "1")[0] == 0
+    assert bancada.chamar("--ensaio", "--limite", "1", modelo=OITAVA)[0] == 0
+
+
+def test_medida_recusa_arquivo_mudado_e_limite(bancada):
+    bancada.sujo = " M src/crivo/juiz.py"
+    codigo, saida = bancada.chamar("--medir")
+    assert codigo == 2 and "sem commit" in saida
+    bancada.sujo = ""
+    codigo, saida = bancada.chamar("--medir", "--limite", "5")
+    assert codigo == 2 and "só do ensaio" in saida
+    assert bancada.ollama.recebidos == [] and bancada.arquivos() == []
+
+
+@pytest.mark.parametrize("queda", ["servidor", "ctrl_c"])
+def test_queda_continua_sem_repetir_nem_perder(bancada, monkeypatch, queda):
+    original = ferramenta.julgar
+
+    def julgar(*argumentos, **opcoes):
+        if queda == "ctrl_c" and len(bancada.ollama.recebidos) == 33:
+            raise KeyboardInterrupt
+        return original(*argumentos, **opcoes)
+
+    monkeypatch.setattr(ferramenta, "julgar", julgar)
+    if queda == "servidor":
+        bancada.ollama.antes = lambda numero: 500 if numero == 34 else None
+    codigo, saida = bancada.chamar("--medir")
+    assert codigo == (130 if queda == "ctrl_c" else 2), saida
+    assert not bancada.ollama.carregado
+    arquivo = bancada.arquivos()[0]
+    antes = arquivo.read_bytes()
+    assert len(linhas(arquivo)) == 34
+
+    monkeypatch.setattr(ferramenta, "julgar", original)
+    bancada.ollama.antes = lambda numero: None
+    assert bancada.chamar("--medir")[0] == 0
+    assert arquivo.read_bytes().startswith(antes)
+    chaves = [tuple(linha["chave"]) for linha in linhas(arquivo)[1:]]
+    assert len(set(chaves)) == len(chaves) == 560
+    # O pedido que o servidor não respondeu é o único que foi enviado duas vezes.
+    assert len(bancada.ollama.recebidos) == 560 + (queda == "servidor")
+
+
+def test_linha_pela_metade_e_refeita(bancada):
+    bancada.chamar("--ensaio", "--limite", "3")
+    arquivo = bancada.arquivos()[0]
+    arquivo.write_bytes(arquivo.read_bytes()[:-20])  # a energia caiu na última gravação
+    assert bancada.chamar("--ensaio", "--limite", "1")[0] == 0
+    assert len(linhas(arquivo)) == 4
+    # No meio, não é queda: alguém mexeu.
+    arquivo.write_bytes(arquivo.read_bytes().replace(b'"chave"', b'"chav', 1))
+    codigo, saida = bancada.chamar("--ensaio", "--limite", "1")
+    assert codigo == 2 and "estragado" in saida
+
+
+def interromper(bancada, numero=3):
+    bancada.ollama.antes = lambda n: 500 if n == numero else None
+    assert bancada.chamar("--medir")[0] == 2
+    bancada.ollama.antes = lambda n: None
+
+
+def test_nao_continua_com_outro_juiz_nem_com_outro_codigo(bancada, monkeypatch):
+    interromper(bancada)
+    enviados = len(bancada.ollama.recebidos)
+    with monkeypatch.context() as troca:
+        trocar_prompt(troca, "outro prompt")
+        codigo, saida = bancada.chamar("--medir")
+        assert codigo == 2 and "outra versão do juiz" in saida
+    bancada.commit = "fff0000"
+    codigo, saida = bancada.chamar("--medir")
+    assert codigo == 2 and "outro valor de commit" in saida
+    assert len(bancada.ollama.recebidos) == enviados
+    assert len(bancada.arquivos()) == 1
+
+
+def test_modelo_trocado_no_ollama_entre_dois_lotes_para_a_medida(bancada):
+    def trocar(numero):
+        if numero == 10:
+            bancada.ollama.digest = "cd" * 32
+
+    bancada.ollama.antes = trocar
+    codigo, saida = bancada.chamar("--medir")
+    assert codigo == 2 and "o modelo mudou" in saida
+    assert len(bancada.ollama.recebidos) == 10
+
+
+def test_resposta_recusada_tem_nova_tentativa_e_fica_registrada(bancada):
+    ruim = {"trecho": "isto ninguém disse", "resultado": "passou"}
+    bancada.ollama.antes = lambda numero: ruim if numero in (1, 2, 3) else None
+    codigo, saida = bancada.chamar("--ensaio", "--limite", "3")
+    assert codigo == 0 and "Recusadas: 1" in saida and "ninguém disse" not in saida
+    primeira, segunda, terceira = linhas(bancada.arquivos()[0])[1:]
+    assert (primeira["resultado"], primeira["tentativas"]) == (None, 2)
+    assert (segunda["tentativas"], terceira["tentativas"]) == (2, 1)
+    assert len(bancada.ollama.recebidos) == 5
+
+
+def test_memoria_baixa_descarrega_e_continua(bancada):
+    # Baixa uma vez, com o modelo carregado; a descarga resolve.
+    baixas = iter([True])
+    bancada.memoria = lambda: (
+        GIB if bancada.ollama.seguidos == 4 and next(baixas, False) else 8 * GIB
+    )
+    codigo, saida = bancada.chamar("--ensaio", "--limite", "12")
+    assert codigo == 0, saida
+    assert bancada.ollama.descargas == 2  # depois do quarto pedido e no fim
+    assert len(linhas(bancada.arquivos()[0])) == 13
+
+
+def test_memoria_que_nao_melhora_para_com_aviso_e_nada_se_perde(bancada):
+    bancada.memoria = lambda: GIB if bancada.ollama.seguidos >= 2 else 8 * GIB
+    codigo, saida = bancada.chamar("--ensaio", "--limite", "12")
+    assert codigo == 2 and "memória livre continuou baixa" in saida
+    assert not bancada.ollama.carregado
+    assert len(linhas(bancada.arquivos()[0])) == 5
+    bancada.memoria = lambda: 5 * GIB  # nem começa
+    codigo, saida = bancada.chamar("--ensaio", "--limite", "12")
+    assert codigo == 2 and "só começa com" in saida
+    assert len(bancada.ollama.recebidos) == 4
+
+
+def test_duas_medidas_ao_mesmo_tempo_sao_recusadas(bancada):
+    with ferramenta._sozinho(bancada.pasta):
+        codigo, saida = bancada.chamar("--ensaio", "--limite", "1")
+    assert codigo == 2 and "em andamento" in saida
+    assert bancada.chamar("--ensaio", "--limite", "1")[0] == 0
