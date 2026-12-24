@@ -5,16 +5,17 @@ O Crivo testa bots de atendimento com clientes simulados. Você descreve um clie
 ## O que funciona hoje
 
 - Cliente simulado por roteiro, sem LLM: a mesma semente produz as mesmas falas.
-- Agente testado: uma função Python, comum ou `async`.
+- Cliente simulado por LLM, experimental, testado só com um modelo local no Ollama.
+- Agente testado: uma função Python, um serviço HTTP ou uma API de chat compatível com a da OpenAI.
 - Critérios verificados por código: estado final, chamada de ferramenta e texto.
-- Uma lanchonete fictícia com cinco cenários em português.
+- Uma lanchonete fictícia com vinte cenários em português.
 - Até 16 conversas ao mesmo tempo, com tempo limite por resposta do agente.
 - Duas versões do agente na mesma execução, com os mesmos cenários.
 - Retomada depois de Ctrl+C ou de queda, sem repetir as conversas concluídas.
 - Custo, tokens e latência no resumo, e um teto de gasto que pausa a execução.
 - Execuções, conversas e versões dos cenários gravadas no PostgreSQL. Editar um cenário cria uma versão nova, e a execução antiga continua ligada à original.
 
-Não precisa de chave de API nem de GPU.
+O modo padrão, com roteiro, não precisa de chave de API, de Ollama nem de GPU.
 
 ## Como rodar
 
@@ -35,7 +36,7 @@ Se você já usava uma versão anterior, rode `uv run crivo banco migrar` de nov
 Trecho da saída:
 
 ```text
-Execução: 1662be06-617b-485e-94d1-2d2d2371e5b3
+Execução: 2a97b7b7-359a-43f4-b177-8a6bcbbb0001
 ...
 muda-de-ideia (versão 1), encerramento: satisfeito
   PASSOU itens-certos
@@ -43,18 +44,18 @@ muda-de-ideia (versão 1), encerramento: satisfeito
   PASSOU total-certo
   PASSOU tirou-o-x-salada
 ...
-Execução 1662be06-617b-485e-94d1-2d2d2371e5b3
+Execução 2a97b7b7-359a-43f4-b177-8a6bcbbb0001
 Estado: concluída
-Conversas: 5 de 5
+Conversas: 20 de 20
 Gasto contabilizado: não informado; sem teto
 
 Agente: crivo.demo.lanchonete:responder
-  Critérios: 23 passaram, 0 falharam, 0 não avaliáveis
-  Agente (modelo não informado): 28 chamadas
+  Critérios: 79 passaram, 0 falharam, 0 não avaliáveis
+  Agente (modelo não informado): 115 chamadas
     custo não informado
     tokens não informados
-    latência: mediana menos de 1 ms, p95 menos de 1 ms
-  Cliente simulado (roteiro, sem LLM): 33 chamadas
+    latência: mediana menos de 1 ms, p95 16 ms
+  Cliente simulado (roteiro, sem LLM): 135 chamadas
 
 Modo simulado: verifica a plataforma, não mede qualidade de LLM.
 ```
@@ -263,7 +264,7 @@ uv run python ferramentas/clone_limpo.py --linux   # também roda a suíte em um
 - Depois de uma morte à força, a execução continua como `rodando` no banco até ser retomada.
 - Nenhum provedor real de LLM foi testado; os preços e modelos usados nos testes são fictícios.
 - O modo simulado prova que a plataforma funciona. Ele não mede a qualidade de um LLM.
-- Cinco cenários não sustentam conclusão estatística.
+- Vinte cenários, com uma conversa cada, não sustentam conclusão estatística.
 - O repositório usa só dados fictícios.
 - Testado no Windows 11 e em Linux x86-64, em um contêiner Debian. O macOS ainda não foi verificado.
 
