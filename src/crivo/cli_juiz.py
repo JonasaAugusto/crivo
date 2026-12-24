@@ -30,14 +30,14 @@ from crivo.cli import (
     _ROTULOS,
     IdExecucao,
     _conectar,
-    _conferir_segredo,
     _erros_claros,
     _escrever,
     _ler_criterio_juiz,
+    _ler_juiz,
     juiz,
 )
 from crivo.cli_ptbr import Comando, _limpar
-from crivo.config_remota import ConfigJuiz, carregar_juiz
+from crivo.config_remota import ConfigJuiz
 from crivo.execucao import ErroExecucao
 from crivo.juiz import CRITERIOS_JUIZ, criar_cliente, julgar, versao_juiz
 from crivo.ollama_local import ErroOllama, ModeloUnico
@@ -64,13 +64,6 @@ ArquivoJuiz = Annotated[
         show_default=False,
     ),
 ]
-
-
-def _ler_juiz(arquivo: Path) -> ConfigJuiz:
-    config = carregar_juiz(arquivo)
-    _conferir_segredo(config.url, f"o campo url de {arquivo}")
-    _conferir_segredo(config.parametros.modelo, f"o campo modelo de {arquivo}")
-    return config
 
 
 @juiz.command("reavaliar", cls=Comando)

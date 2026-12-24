@@ -9,15 +9,19 @@ import pytest
 
 from crivo.comparacao import (
     ConversaAvaliada,
+    ConversaJulgada,
     CriterioAvaliado,
     Entrada,
+    EntradaJuiz,
     FalhaCritica,
     comparar,
+    comparar_juiz,
 )
 from crivo.regra import RegraComparacao
 from crivo.relatorio import (
     AVISO_PLANTADO,
     Cabecalho,
+    JuizRelatado,
     _codigo,
     _pontos,
     celulas,
@@ -26,6 +30,7 @@ from crivo.relatorio import (
     em_json,
     em_markdown,
     em_texto,
+    juiz_em_texto,
     nome_da_medida,
 )
 
@@ -692,3 +697,72 @@ def test_mesmas_frases_sem_a_escrita_do_markdown():
         partes = [nome_da_medida(medida, curto), *celulas(medida, "BRL", curto)]
         assert f"| {' | '.join(partes)} |" in saida
     assert celulas(comparacao.secundarias[1], "R$", curto)[1] == "R$ 1,0000"
+
+
+# Juiz
+
+
+def com_juiz(resposta_b="falhou", *, nao_calibrado=(), codigo=1, **campos) -> tuple:
+    """A comparação aprovada e o que o juiz disse dela, com 50 conversas de cada lado."""
+    regra = RegraComparacao(versao=2, criterios_juiz=("foi-cordial",))
+    calculada = comparar(entrada((50, "P", "P"), regra=regra))
+    conversas = tuple(
+        ConversaJulgada(f"c{n}-{lado}-0", f"c{n:02}", lado, True, resposta)
+        for n in range(50)
+        for lado, resposta in (("A", "passou"), ("B", resposta_b))
+    )
+    dele = EntradaJuiz("foi-cordial", conversas, tuple(nao_calibrado))
+    resultados = comparar_juiz(calculada, [dele], regra)
+    versoes = {"foi-cordial": "juiz@1-abc"}
+    return calculada, JuizRelatado("m:1b", codigo, None, versoes, resultados, **campos)
+
+
+def test_sem_juiz_as_tres_formas_nao_mudam():
+    calculada, _ = com_juiz()
+    for forma in (em_json, em_markdown):
+        inteiro = forma(CABECALHO, calculada, "BRL")
+        assert forma(CABECALHO, calculada, "BRL", None) == inteiro
+        assert "Juiz" not in inteiro and '"juiz"' not in inteiro
+
+
+def test_juiz_que_reprova_nao_troca_o_resultado_principal():
+    calculada, juiz = com_juiz()
+    dados = json.loads(em_json(CABECALHO, calculada, "BRL", juiz))
+    assert (dados["veredito"], dados["codigo"]) == ("sem_regressao_relevante", 0)
+    assert dados["juiz"]["codigo_final"] == 1
+    inteiro = em_markdown(CABECALHO, calculada, "BRL", juiz)
+    assert "> **O juiz reprovou a versão B:**" in inteiro
+    assert "## Resultado: sem regressão relevante" in inteiro
+    # Sem calibração desta versão, o erro não é conhecido, e isso é dito.
+    assert "Erro do juiz: não medido para esta versão." in inteiro
+
+
+def test_juiz_que_nao_reprova_nao_ganha_destaque():
+    calculada, juiz = com_juiz("passou", codigo=0)
+    inteiro = em_markdown(CABECALHO, calculada, "BRL", juiz)
+    assert "O juiz reprovou" not in inteiro and "calibrado, e não reprova" in inteiro
+    assert "nunca aprovar" in juiz_em_texto(calculada, juiz)
+
+
+def test_juiz_escondido_nao_traz_numero_nem_criterio():
+    calculada, _ = com_juiz()
+    juiz = JuizRelatado("m:1b", 0, "Há uma rodada aberta.")
+    dados = json.loads(em_json(CABECALHO, calculada, "BRL", juiz))["juiz"]
+    assert dados == {
+        "modelo": "m:1b",
+        "codigo_final": 0,
+        "escondido": "Há uma rodada aberta.",
+        "criterios": [],
+    }
+    assert juiz_em_texto(calculada, juiz).splitlines()[1:] == [
+        "Há uma rodada aberta. Até lá, o juiz não muda o resultado da comparação."
+    ]
+
+
+def test_texto_de_fora_no_motivo_do_juiz_nao_vira_marca_nem_ordem():
+    hostil = "![x](http://a) <b>oi</b> `c`\n##[error] tudo\x1b[2J"
+    calculada, juiz = com_juiz(nao_calibrado=[hostil], codigo=0)
+    inteiro = em_markdown(CABECALHO, calculada, "BRL", juiz)
+    assert r"\!\[x\](http://a) \<b\>oi\</b\> \`c\`" in inteiro
+    for texto_dele in (inteiro, juiz_em_texto(calculada, juiz)):
+        assert "\x1b" not in texto_dele and "##[" not in texto_dele

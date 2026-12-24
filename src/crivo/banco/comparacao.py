@@ -9,25 +9,39 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Row, func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
+from crivo.banco.julgamento import resultado_do_juiz_escondido
 from crivo.banco.modelos import (
     CenarioVersao,
     Chamada,
     Conversa,
     Execucao,
     ExecucaoLado,
+    Julgamento,
     Lado,
     Tarefa,
+    Turno,
     Veredito,
 )
 from crivo.clientes_medidos import aprovado
-from crivo.comparacao import ConversaAvaliada, CriterioAvaliado, Entrada, Situacao
+from crivo.comparacao import (
+    ConversaAvaliada,
+    ConversaJulgada,
+    CriterioAvaliado,
+    Entrada,
+    RespostaJuiz,
+    Situacao,
+)
+from crivo.juiz import CRITERIOS_JUIZ, versao_juiz
 from crivo.regra import ErroRegra, RegraComparacao, de_json
+
+if TYPE_CHECKING:  # carregaria os adaptadores, que o painel não pode ter
+    from crivo.config_remota import ConfigJuiz
 
 DIFERENCAS_MOSTRADAS = 20
 
@@ -394,3 +408,84 @@ def _custo(linha: Row) -> Decimal | None:
 def _latencia(linha: Row) -> float | None:
     """Média das respostas do agente na conversa. Como no resumo, chamada que falhou não conta."""
     return float(linha.latencia) if 0 < linha.concluidas == linha.com_latencia else None
+
+
+@dataclass(frozen=True)
+class JuizLido:
+    escondido: str | None  # por que ninguém pode ver ainda; neste caso, o resto fica vazio
+    versoes: dict[str, str | None]  # critério -> versão do juiz; nula se não dá para saber
+    conversas: dict[str, tuple[ConversaJulgada, ...]]  # critério -> todas as da comparação
+
+
+def ler_juiz(sessao: Session, origem: Origem, entrada: Entrada, config: "ConfigJuiz") -> JuizLido:
+    """O que esta versão exata do juiz já respondeu sobre as conversas comparadas.
+
+    O Ollama não é consultado: o digest do modelo é o gravado com os julgamentos. Se houver mais de
+    um, vale o do julgamento mais novo feito com esta configuração, mesmo que falte julgar parte.
+    """
+    ids = {origem.base, origem.nova}
+    if escondido := resultado_do_juiz_escondido(sessao, ids):
+        return JuizLido(escondido, {}, {})
+    julgamentos = sessao.execute(
+        select(
+            Julgamento.conversa_id,
+            Julgamento.criterio,
+            Julgamento.versao_juiz,
+            Julgamento.digest_modelo,
+            Julgamento.resultado,
+        )
+        .join(Conversa, Conversa.id == Julgamento.conversa_id)
+        .where(Conversa.execucao_id.in_(ids), Julgamento.modelo == config.parametros.modelo)
+        .order_by(Julgamento.id.desc())
+    ).all()
+    versoes = _versoes_do_juiz(julgamentos, config)
+    dadas: dict[tuple[str, str], RespostaJuiz] = {
+        (str(j.conversa_id), j.criterio): "sem_resposta"
+        if j.resultado in (None, "nao_avaliavel")
+        else j.resultado
+        for j in julgamentos
+        if versoes.get(j.criterio) == j.versao_juiz
+    }
+    com_atendente = set(
+        map(
+            str,
+            sessao.scalars(
+                select(Turno.conversa_id)
+                .join(Conversa, Conversa.id == Turno.conversa_id)
+                .where(Conversa.execucao_id.in_(ids), Turno.papel == "agente")
+                .distinct()
+            ),
+        )
+    )
+
+    def responder(conversa: ConversaAvaliada, criterio: str) -> RespostaJuiz | None:
+        # As que `juiz reavaliar` nunca julga não podem contar como falta.
+        if conversa.situacao == "erro_simulador" or conversa.id not in com_atendente:
+            return "sem_resposta"
+        return dadas.get((conversa.id, criterio))
+
+    return JuizLido(
+        escondido=None,
+        versoes=versoes,
+        conversas={
+            criterio: tuple(
+                ConversaJulgada(
+                    c.id, c.cenario, c.lado, c.situacao == "valida", responder(c, criterio)
+                )
+                for c in entrada.conversas
+            )
+            for criterio in CRITERIOS_JUIZ
+        },
+    )
+
+
+def _versoes_do_juiz(julgamentos: Sequence[Row], config: "ConfigJuiz") -> dict[str, str | None]:
+    """`julgamentos` do mais novo para o mais antigo."""
+    feitas = {(j.criterio, j.versao_juiz) for j in julgamentos}
+    candidatas = [
+        {c.id: versao_juiz(config, digest, c) for c in CRITERIOS_JUIZ.values()}
+        for digest in dict.fromkeys(j.digest_modelo for j in julgamentos)
+    ]
+    # Sem nenhuma feita, a mais nova ainda serve para dizer que o juiz mudou.
+    desta = (versoes for versoes in candidatas if feitas & set(versoes.items()))
+    return next(desta, candidatas[0] if candidatas else dict.fromkeys(CRITERIOS_JUIZ))

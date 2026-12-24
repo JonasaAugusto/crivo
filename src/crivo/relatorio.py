@@ -8,20 +8,23 @@ passa por `curto`.
 import json
 import math
 import re
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from crivo.avisos import escolher_aviso
+from crivo.calibracao import Calibracao, Taxa
 from crivo.cli_ptbr import _limpar
 from crivo.comparacao import (
     EXPLICACOES,
+    EXPLICACOES_JUIZ,
     Comparacao,
     Entrada,
     FalhaCritica,
     Lado,
     LadoComparado,
+    ResultadoJuiz,
     Secundaria,
 )
 from crivo.dados_pessoais import cortar
@@ -111,7 +114,24 @@ def em_ordem(criticas: Sequence[FalhaCritica]) -> list[FalhaCritica]:
     return sorted(criticas, key=lambda falha: not falha.impede)
 
 
-def em_json(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
+@dataclass(frozen=True)
+class JuizRelatado:
+    """O que o juiz por LLM acrescenta à comparação. Sem ele, nada muda nos relatórios."""
+
+    modelo: str
+    codigo: int  # o que o comando devolve: o da comparação, ou 1 se o juiz reprovar
+    escondido: str | None = None
+    versoes: Mapping[str, str | None] = field(default_factory=dict)
+    resultados: tuple[ResultadoJuiz, ...] = ()
+    # Por critério, só a que é desta versão e desta pergunta: a de outra não diz o erro deste juiz.
+    calibracoes: Mapping[str, Calibracao] = field(default_factory=dict)
+    # Critérios com calibração de outra versão.
+    mudou: frozenset[str] = frozenset()
+
+
+def em_json(
+    cabecalho: Cabecalho, comparacao: Comparacao, moeda: str, juiz: JuizRelatado | None = None
+) -> str:
     """A mesma entrada dá os mesmos bytes. O que não se sabe é `null`, com o campo presente.
 
     Diferenças e taxas são proporções, de -1 a 1; dinheiro é texto decimal. Lança ValueError com
@@ -156,6 +176,8 @@ def em_json(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
         if comparacao.lados
         else None,
     }
+    if juiz is not None:
+        dados["juiz"] = _juiz_json(juiz)
     return json.dumps(dados, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
 
 
@@ -445,11 +467,15 @@ NOTA_DAS_MEDIDAS = (
 )
 
 
-def em_markdown(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
+def em_markdown(
+    cabecalho: Cabecalho, comparacao: Comparacao, moeda: str, juiz: JuizRelatado | None = None
+) -> str:
     """O primeiro bloco basta para quem não conhece estatística."""
     partes = ["# Comparação entre versões", "\n".join(_criticas_md(cabecalho, comparacao))]
     if plantada(cabecalho):
         partes.append(_destaque(AVISO_PLANTADO))
+    if juiz is not None and juiz.codigo != comparacao.codigo:
+        partes.append(_destaque(f"O juiz reprovou a versão B: {_JUIZ_REPROVOU}"))
     partes.append(f"## {TITULOS[comparacao.veredito]}")
     partes += [_destaque(texto) for texto in destaques(comparacao)]
     partes += frases(cabecalho, comparacao)
@@ -468,6 +494,8 @@ def em_markdown(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str
                 f"Em um cenário só, e por isso sem intervalo nem número: {_lista(sem_numero)}"
             )
         partes.append(NOTA_DAS_MEDIDAS)
+    if juiz is not None:
+        partes += [f"## {_TITULO_JUIZ}", _juiz_md(comparacao, juiz)]
     partes += ["## Como ler", "\n".join(f"- {linha}" for linha in como_ler(cabecalho, comparacao))]
     return "\n\n".join(partes) + "\n"
 
@@ -639,3 +667,144 @@ def como_ler(cabecalho: Cabecalho, comparacao: Comparacao, codigo: Escrita = _co
         origem = f"A na {origem}, B na execução {codigo(cabecalho.nova)}"
     linhas.append(f"Origem: {origem}, com {repeticoes} por cenário.")
     return linhas
+
+
+# O juiz por LLM
+
+_TITULO_JUIZ = "Juiz (LLM), decisão separada da métrica principal"
+_JUIZ_REPROVOU = "o comando sai com 1, mesmo com o resultado da métrica principal abaixo."
+_JUIZ_MUDOU = "mudou o prompt, o modelo ou um parâmetro do juiz"
+
+
+def juiz_em_texto(comparacao: Comparacao, juiz: JuizRelatado) -> str:
+    linhas = [f"{_TITULO_JUIZ}: {curto(juiz.modelo)}"]
+    for titulo, detalhes in _criterios_do_juiz(comparacao, juiz):
+        linhas += [f"- {titulo}", *(f"  {detalhe}" for detalhe in detalhes)]
+    return "\n".join([*linhas, _efeito_do_juiz(comparacao, juiz)])
+
+
+def _juiz_md(comparacao: Comparacao, juiz: JuizRelatado) -> str:
+    linhas = [f"Modelo: {_codigo(juiz.modelo)}", ""]
+    for titulo, detalhes in _criterios_do_juiz(comparacao, juiz, _sem_marcas):
+        linhas += [f"- {titulo}", *(f"  - {detalhe}" for detalhe in detalhes)]
+    if juiz.resultados:
+        linhas.append("")
+    return "\n".join([*linhas, _efeito_do_juiz(comparacao, juiz)])
+
+
+def _sem_marcas(texto: str) -> str:
+    """Frase com partes de fora, como o nome de um arquivo, que o Markdown mostra ao pé da letra."""
+    return re.sub(r"([\\`*_\[\]<>|!#&])", r"\\\1", curto(texto))
+
+
+def _efeito_do_juiz(comparacao: Comparacao, juiz: JuizRelatado) -> str:
+    if juiz.escondido:
+        return f"{juiz.escondido} Até lá, o juiz não muda o resultado da comparação."
+    if not any(resultado.situacao == "reprova" for resultado in juiz.resultados):
+        return "O juiz não muda o resultado da comparação. Ele só pode reprovar, nunca aprovar."
+    if juiz.codigo == comparacao.codigo:
+        return "O juiz também reprova a versão B."
+    return "O juiz reprovou a versão B: o comando sai com 1."
+
+
+def _criterios_do_juiz(
+    comparacao: Comparacao, juiz: JuizRelatado, escrever: Escrita = curto
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Por critério, a situação e os detalhes. De fora, só os motivos de não estar calibrado."""
+    criterios = []
+    for resultado in juiz.resultados:
+        detalhes = []
+        if resultado.situacao == "reprova":
+            situacao = "reprova a versão B"
+        elif resultado.situacao == "sem_efeito":
+            situacao = "calibrado, e não reprova"
+        elif resultado.criterio in juiz.mudou:
+            situacao = f"não calibrado: {_JUIZ_MUDOU}; não reprova o CI"
+        else:
+            situacao = "não calibrado; não reprova o CI"
+        detalhes += [escrever(motivo) for motivo in resultado.nao_calibrado]
+        for motivo in resultado.motivos:
+            # Quem não terminou de julgar não precisa ler que a queda não apareceu.
+            if motivo == "queda_nao_mostrada" and resultado.intervalo is None:
+                continue
+            detalhes.append(EXPLICACOES_JUIZ[motivo])
+            if motivo == "faltam_julgamentos":
+                detalhes.append(f"Conversas por julgar: {_inteiro(resultado.faltam)}.")
+        if resultado.intervalo is not None:
+            detalhes.append(_diferenca_do_juiz(comparacao, resultado))
+        detalhes += [
+            f"{lado}: {_inteiro(deste.passou)} passaram, {_inteiro(deste.falhou)} falharam e "
+            f"{_inteiro(deste.sem_resposta)} ficaram sem resposta, de {_inteiro(deste.conversas)}."
+            for lado, deste in resultado.lados.items()
+        ]
+        detalhes.append(_erro_do_juiz(juiz.calibracoes.get(resultado.criterio)))
+        if versao := juiz.versoes.get(resultado.criterio):
+            detalhes.append(f"Versão do juiz: {versao}")
+        criterios.append((f"{resultado.criterio}: {situacao}", tuple(detalhes)))
+    return criterios
+
+
+def _diferenca_do_juiz(comparacao: Comparacao, resultado: ResultadoJuiz) -> str:
+    intervalo, regra = resultado.intervalo, comparacao.regra
+    confianca = _brasileiro(f"{resultado.confianca_pct:g}")
+    return (
+        f"Diferença (B - A) nas aprovadas pelo juiz: {_diferenca(intervalo.media, regra)} pontos "
+        f"percentuais, em {intervalo.n} cenários; intervalo de {confianca}%: "
+        f"{_de_ate(intervalo, regra)}."
+    )
+
+
+def _erro_do_juiz(calibracao: Calibracao | None) -> str:
+    if calibracao is None:
+        return "Erro do juiz: não medido para esta versão."
+    geral = calibracao.geral
+    sintetico = calibracao.origem == "sintetica"
+    quem = "rótulos sintéticos, que nenhuma pessoa deu" if sintetico else "rótulos de pessoa"
+    return (
+        f"Erro do juiz, medido com {quem}: "
+        f"reprovou {_taxa_com_intervalo(geral.sensibilidade)} das conversas que deviam falhar "
+        f"(sensibilidade) e aprovou {_taxa_com_intervalo(geral.especificidade)} das que deviam "
+        "passar (especificidade)."
+    )
+
+
+def _taxa_com_intervalo(taxa: Taxa) -> str:
+    if taxa.valor is None:
+        return "0 de 0"
+    valor, inferior, superior = (
+        _brasileiro(f"{100 * v:.1f}") for v in (taxa.valor, taxa.inferior, taxa.superior)
+    )
+    return (
+        f"{_inteiro(taxa.acertos)} de {_inteiro(taxa.total)} ({valor}%, intervalo de 95%: de "
+        f"{inferior}% a {superior}%)"
+    )
+
+
+def _juiz_json(juiz: JuizRelatado) -> dict[str, Any]:
+    def criterio_json(resultado: ResultadoJuiz) -> dict[str, Any]:
+        intervalo = _intervalo_json(resultado.intervalo)
+        calibracao = juiz.calibracoes.get(resultado.criterio)
+        return {
+            "criterio": resultado.criterio,
+            "versao_juiz": juiz.versoes.get(resultado.criterio),
+            "situacao": resultado.situacao,
+            "nao_calibrado": [curto(motivo) for motivo in resultado.nao_calibrado],
+            "juiz_mudou": resultado.criterio in juiz.mudou,
+            "motivos": list(resultado.motivos),
+            "faltam": resultado.faltam,
+            "lados": {lado: asdict(deste) for lado, deste in resultado.lados.items()} or None,
+            "diferenca": intervalo and intervalo | {"confianca_pct": resultado.confianca_pct},
+            "erro_do_juiz": calibracao
+            and {
+                "origem": calibracao.origem,
+                "sensibilidade": asdict(calibracao.geral.sensibilidade),
+                "especificidade": asdict(calibracao.geral.especificidade),
+            },
+        }
+
+    return {
+        "modelo": curto(juiz.modelo),
+        "codigo_final": juiz.codigo,
+        "escondido": juiz.escondido,
+        "criterios": [criterio_json(resultado) for resultado in juiz.resultados],
+    }

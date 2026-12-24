@@ -1,11 +1,12 @@
 """Linha de comando. Só lê argumentos, chama o restante do Crivo e imprime."""
 
+import json
 import os
 import re
 import sys
 import traceback
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from decimal import Decimal
@@ -20,22 +21,27 @@ from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.avisos import escolher_aviso
-from crivo.banco.comparacao import ErroComparacao, carregar
+from crivo.banco.comparacao import ErroComparacao, Origem, carregar, ler_juiz
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
 from crivo.banco.leitura import ErroLeitura, gravar, ler_respostas, preparar
 from crivo.banco.modelos import Lado
 from crivo.banco.resumo import Resumo, resumir
+from crivo.calibracao import Calibracao, ErroCalibracao, motivos_nao_calibrado
+from crivo.calibracao import de_json as calibracao_de_json
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
 from crivo.clientes_medidos import aprovado
+from crivo.comparacao import Comparacao, Entrada, EntradaJuiz, codigo_com_juiz, comparar_juiz
 from crivo.comparacao import comparar as calcular
 from crivo.config import Config, ErroConfiguracao
 from crivo.config_remota import (
     ConfigAgente,
     ConfigHttp,
+    ConfigJuiz,
     ConfigOpenAI,
     ConfigSimulador,
     carregar_agente_remoto,
+    carregar_juiz,
     carregar_simulador,
     descrever,
 )
@@ -63,7 +69,15 @@ from crivo.regra import (
     ErroRegra,
     RegraComparacao,
 )
-from crivo.relatorio import em_json, em_markdown, em_texto, montar_cabecalho, sem_ordem
+from crivo.relatorio import (
+    JuizRelatado,
+    em_json,
+    em_markdown,
+    em_texto,
+    juiz_em_texto,
+    montar_cabecalho,
+    sem_ordem,
+)
 from crivo.sinais import parada_ordenada
 from crivo.texto_resumo import _dinheiro, formatar_resumo
 
@@ -294,7 +308,9 @@ def _conferir_segredo(texto: str | None, onde: str) -> None:
         _escrever(f"Aviso: {onde} tem um trecho com cara de chave. {como}", erro=True)
 
 
-def _conferir_arquivo(config: ConfigAgente | ConfigSimulador, arquivo: str | Path) -> None:
+def _conferir_arquivo(
+    config: ConfigAgente | ConfigSimulador | ConfigJuiz, arquivo: str | Path
+) -> None:
     _conferir_segredo(config.url, f"o campo url de {arquivo}")
     if not isinstance(config, ConfigHttp):
         _conferir_segredo(config.parametros.modelo, f"o campo modelo de {arquivo}")
@@ -304,6 +320,12 @@ def _conferir_arquivo(config: ConfigAgente | ConfigSimulador, arquivo: str | Pat
 
 def _ler_simulador(arquivo: Path) -> ConfigSimulador:
     config = carregar_simulador(arquivo)
+    _conferir_arquivo(config, arquivo)
+    return config
+
+
+def _ler_juiz(arquivo: Path) -> ConfigJuiz:
+    config = carregar_juiz(arquivo)
     _conferir_arquivo(config, arquivo)
     return config
 
@@ -756,25 +778,103 @@ def _gravar_relatorio(base: Path, conteudos: dict[str, str]) -> list[Path]:
     return gravados
 
 
+def _ler_calibracoes(arquivos: Sequence[Path]) -> tuple[dict[str, Calibracao], tuple[str, ...]]:
+    """As calibrações por critério e o que há de errado com os arquivos.
+
+    Um arquivo que não serve deixa o critério sem calibração, e não vira erro do comando: sem prova
+    de que o juiz acerta, o resultado é o mesmo de não ter juiz.
+    """
+    lidas: dict[str, list[Calibracao]] = {}
+    problemas = []
+    for arquivo in arquivos:
+        try:
+            lida = calibracao_de_json(json.loads(arquivo.read_text(encoding="utf-8")))
+        except OSError as erro:
+            problemas.append(f"Não foi possível ler {arquivo} ({type(erro).__name__}).")
+        except ErroCalibracao as erro:
+            problemas.append(f"{arquivo} não serve: {erro}")
+        except (ValueError, RecursionError):
+            problemas.append(f"{arquivo} não é um JSON válido.")
+        else:
+            lidas.setdefault(lida.criterio, []).append(lida)
+    for criterio, iguais in lidas.items():
+        if len(iguais) > 1:
+            problemas.append(f"Há mais de uma calibração do critério {criterio}.")
+    return {c: iguais[0] for c, iguais in lidas.items() if len(iguais) == 1}, tuple(problemas)
+
+
+def _consultar_juiz(
+    sessao: Session,
+    origem: Origem,
+    entrada: Entrada,
+    comparacao: Comparacao,
+    config: ConfigJuiz,
+    arquivos: Sequence[Path],
+) -> JuizRelatado:
+    """Junta o que o juiz já respondeu à comparação pronta. Nenhum modelo é chamado."""
+    modelo = config.parametros.modelo
+    lido = ler_juiz(sessao, origem, entrada, config)
+    if lido.escondido:
+        return JuizRelatado(modelo, comparacao.codigo, lido.escondido)
+    calibracoes, problemas = _ler_calibracoes(arquivos)
+    entradas, deste, mudou = [], {}, set()
+    for id_, criterio in CRITERIOS_JUIZ.items():
+        calibracao, versao = calibracoes.get(id_), lido.versoes[id_]
+        motivos = motivos_nao_calibrado(
+            calibracao, versao_juiz=versao or "desconhecido", pergunta=criterio.pergunta
+        )
+        if calibracao is None:
+            motivos += problemas
+        elif calibracao.versao_juiz != versao:
+            mudou.add(id_)
+        elif calibracao.pergunta == criterio.pergunta:
+            deste[id_] = calibracao
+        entradas.append(EntradaJuiz(id_, lido.conversas[id_], motivos))
+    declarados = entrada.regra.criterios_juiz if entrada.regra else ()
+    # O que ninguém declarou nem julgou só encheria a tela.
+    com_algo = [
+        e
+        for e in entradas
+        if e.criterio in declarados or any(c.resposta in ("passou", "falhou") for c in e.conversas)
+    ]
+    resultados = comparar_juiz(comparacao, com_algo or entradas, entrada.regra)
+    return JuizRelatado(
+        modelo=modelo,
+        codigo=codigo_com_juiz(comparacao, resultados),
+        versoes=lido.versoes,
+        resultados=resultados,
+        calibracoes=deste,
+        mudou=frozenset(mudou),
+    )
+
+
 def _comparar(
-    motor: Engine, base: uuid.UUID, nova: uuid.UUID | None, pasta: Path | None
+    motor: Engine,
+    base: uuid.UUID,
+    nova: uuid.UUID | None,
+    pasta: Path | None,
+    juiz: ConfigJuiz | None = None,
+    calibracoes: Sequence[Path] = (),
 ) -> NoReturn:
     """Mostra a comparação, grava o relatório e sai com o código do veredito."""
     with Session(motor) as sessao:
         origem, entrada = carregar(sessao, base, nova)
-    comparacao = calcular(entrada)
+        comparacao = calcular(entrada)
+        do_juiz = juiz and _consultar_juiz(sessao, origem, entrada, comparacao, juiz, calibracoes)
     cabecalho = montar_cabecalho(origem, entrada)
     _escrever(em_texto(cabecalho, comparacao, entrada.moeda))
+    if do_juiz:
+        _escrever(f"\n{juiz_em_texto(comparacao, do_juiz)}")
     _escrever(f"\n{cabecalho.aviso}")
     if pasta is not None:
         nome = "-".join(["comparacao", *(str(i)[:8] for i in (base, nova) if i is not None)])
         conteudos = {
-            ".md": em_markdown(cabecalho, comparacao, entrada.moeda),
-            ".json": em_json(cabecalho, comparacao, entrada.moeda),
+            ".md": em_markdown(cabecalho, comparacao, entrada.moeda, do_juiz),
+            ".json": em_json(cabecalho, comparacao, entrada.moeda, do_juiz),
         }
         for caminho in _gravar_relatorio(pasta / nome, conteudos):
             _escrever(f"Relatório: {caminho}")
-    raise typer.Exit(comparacao.codigo)
+    raise typer.Exit(do_juiz.codigo if do_juiz else comparacao.codigo)
 
 
 @app.command(cls=ComandoQueCompara)
@@ -797,12 +897,30 @@ def comparar(
             show_default=False,
         ),
     ] = None,
+    juiz: Annotated[
+        Path | None,
+        typer.Option(
+            metavar="ARQUIVO",
+            help="Junta o que este juiz por LLM já respondeu em `crivo juiz reavaliar`. Ele só "
+            "pode reprovar, e só se estiver calibrado e declarado antes.",
+        ),
+    ] = None,
+    calibracao: Annotated[
+        list[Path] | None,
+        typer.Option(
+            metavar="ARQUIVO",
+            help="Calibração do juiz, em JSON. Repita para usar uma por critério.",
+        ),
+    ] = None,
     relatorio: PastaRelatorio = None,
 ) -> None:
     """Diz se a versão B piorou. Sai com 0 se não, 1 se sim, 2 se não dá para afirmar e 3 se
     houve erro."""
+    if calibracao and juiz is None:
+        raise typer.BadParameter("exige também --juiz", param_hint="'--calibracao'")
     with _erros_claros(codigo=CODIGO_ERRO_COMPARACAO):
-        _comparar(_conectar(), base, nova, relatorio)
+        config = None if juiz is None else _ler_juiz(juiz)
+        _comparar(_conectar(), base, nova, relatorio, config, calibracao or ())
 
 
 @app.command(cls=Comando)
