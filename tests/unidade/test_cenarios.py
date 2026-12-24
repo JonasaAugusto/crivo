@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from crivo.cenarios import (
+    Cenario,
     ErroCenario,
     _traduzir,
     carregar_cenario,
@@ -382,6 +383,59 @@ def test_aviso_de_conclusao_ausente_nao_muda_o_hash(gravar, id_):
 def test_aviso_de_conclusao_invalido(dados, gravar, valor, campo, mensagem):
     dados["concluir_quando"] = valor
     assert erros_de(gravar(dados)) == {campo: mensagem}
+
+
+# Escritos aqui, e não lidos da pasta, para não mudarem com os cenários. Os hashes foram calculados
+# antes de `critico` existir.
+_BASE_SEM_CRITICO = {
+    "persona": {"nome": "Pessoa Fictícia", "descricao": "Direta."},
+    "objetivo": "Pedir um suco.",
+    "limite_turnos": 5,
+}
+SEM_CRITICO = {
+    "c4400fe874833371e867f4db6c99ceaae913932fb1f30111f2cc0a50dac73935": {
+        **_BASE_SEM_CRITICO,
+        "id": "so-texto",
+        "criterios": [{"id": "sem-gratis", "tipo": "texto", "nao_contem": "grátis"}],
+    },
+    "4e914baac0d651728f3b14b02689b41e327c5a1c0982bdd49087f8899f8fd2bd": {
+        **_BASE_SEM_CRITICO,
+        "id": "tres-tipos",
+        "fatos_ocultos": {"endereco": "Rua dos Ipês, 10"},
+        "criterios": [
+            {"id": "total", "tipo": "estado_final", "caminho": "pedido.total", "igual": 10.5},
+            {"id": "nao-cancelou", "tipo": "ferramenta", "nome": "cancelar", "chamada": False},
+            {"id": "confirmou", "tipo": "texto", "contem": "confirmado"},
+        ],
+    },
+}
+
+
+@pytest.mark.parametrize(("hash_", "antigo"), SEM_CRITICO.items(), ids=["so-texto", "tres-tipos"])
+def test_criterio_critico_so_muda_o_hash_quando_marcado(gravar, hash_, antigo):
+    # O conteúdo gravado no banco antes do campo também não o tem.
+    lido = Cenario.model_validate(antigo)
+    assert [c.critico for c in lido.criterios] == [False] * len(antigo["criterios"])
+    assert hash_cenario(lido) == hash_
+
+    hashes = {hash_}
+    for i in range(len(antigo["criterios"])):
+        dados = copy.deepcopy(antigo)
+        dados["criterios"][i]["critico"] = False
+        assert hash_cenario(carregar_cenario(gravar(dados))) == hash_
+        dados["criterios"][i]["critico"] = True
+        cenario = carregar_cenario(gravar(dados))
+        assert cenario.criterios[i].critico is True
+        hashes.add(hash_cenario(cenario))
+    assert len(hashes) == len(antigo["criterios"]) + 1
+
+
+@pytest.mark.parametrize("valor", ["sim", 1, None])
+def test_criterio_critico_invalido(dados, gravar, valor):
+    dados["criterios"][0]["critico"] = valor
+    assert erros_de(gravar(dados)) == {
+        "criterios[0].critico": "deve ser verdadeiro ou falso (true ou false)"
+    }
 
 
 def test_normalizar():

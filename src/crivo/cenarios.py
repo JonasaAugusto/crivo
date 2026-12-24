@@ -66,23 +66,26 @@ class Persona(_Modelo):
     descricao: Texto
 
 
-class CriterioEstadoFinal(_Modelo):
+class _Criterio(_Modelo):
     id: Identificador
+    # Falha nova em critério crítico aparece no topo da comparação, seja qual for a média.
+    critico: bool = False
+
+
+class CriterioEstadoFinal(_Criterio):
     tipo: Literal["estado_final"]
     caminho: Texto
     igual: JsonValue
 
 
-class CriterioFerramenta(_Modelo):
-    id: Identificador
+class CriterioFerramenta(_Criterio):
     tipo: Literal["ferramenta"]
     nome: Texto
     chamada: bool
     argumentos: dict[str, JsonValue] | None = None
 
 
-class CriterioTexto(_Modelo):
-    id: Identificador
+class CriterioTexto(_Criterio):
     tipo: Literal["texto"]
     contem: Texto | None = None
     nao_contem: Texto | None = None
