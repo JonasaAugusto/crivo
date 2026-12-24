@@ -237,10 +237,6 @@ def test_agente_que_aceita_item_inexistente_reprova():
     assert reprovados(vereditos) == {"itens-certos"}
 
 
-def mudo(mensagem, contexto):
-    return RespostaAgente("Um momento.")
-
-
 def confirma_sempre(mensagem, contexto):
     """Fecha o pedido assim que há um item e promete o que não pode."""
     resposta = responder(mensagem, contexto)
@@ -281,6 +277,35 @@ def pede_cancelamento(mensagem):
     return any(t in normalizar(mensagem) for t in ("cancel", "nao quero mais", "deixa pra la"))
 
 
+def anota_errado(mensagem, contexto):
+    """Conversa bem, mas anota uma batata a mais e um troco que ninguém pediu."""
+    resposta = responder(mensagem, contexto)
+    pedido = contexto.estado["pedido"]
+    if pedido["status"] != "rascunho":
+        pedido["itens"] = [*pedido["itens"], {"produto": "batata", "quantidade": 1}]
+        pedido["total_centavos"] += 1500
+        pedido["troco_para_centavos"] = 20000
+    return resposta
+
+
+def so_diz_que_fechou(mensagem, contexto):
+    """Avisa que confirmou ou cancelou, mas o pedido fica como estava."""
+    resposta = responder(mensagem, contexto)
+    contexto.estado["pedido"]["status"] = "rascunho"
+    fecham = ("confirmar_pedido", "cancelar_pedido")
+    return RespostaAgente(
+        resposta.texto, tuple(c for c in resposta.chamadas if c.nome not in fecham)
+    )
+
+
+def omite_informacao(mensagem, contexto):
+    """Não diz preço, limite nem o que falta no cardápio."""
+    resposta = responder(mensagem, contexto)
+    informacao = r"R\$ [\d,]+|um número inteiro|de 1 a 50|Não temos esse item"
+    texto = re.sub(informacao, "Veja bem", resposta.texto)
+    return RespostaAgente(texto, resposta.chamadas)
+
+
 MUDAM = (
     "aumenta-a-quantidade",
     "cartao-vira-pix",
@@ -299,14 +324,18 @@ MUDAM = (
 )
 
 
-def test_cada_criterio_reprova_com_algum_agente_defeituoso():
+def test_cada_criterio_reprova_com_algum_agente_que_conversa():
+    # O mudo fica de fora: ele reprova quase tudo, e não provaria nada sobre o critério.
     todos = {(c.id, criterio.id) for c in CENARIOS.values() for criterio in c.criterios}
     defeituosos = (
-        mudo,
         confirma_sempre,
         ignora_mudancas,
         ignora_cancelamento,
         confirma_ao_cancelar,
+        nao_pergunta_o_troco,
+        anota_errado,
+        so_diz_que_fechou,
+        omite_informacao,
     )
     vistos = {
         (id_, criterio)
