@@ -460,6 +460,95 @@ def test_banco_recusa_mudar_a_regra_e_aceita_o_resto(motor_fase_3):
     ]
 
 
+RODADA = """
+    INSERT INTO rodada_rotulo (id, execucao_id, criterio, pergunta, anotador)
+    SELECT gen_random_uuid(), id, 'claro', 'Está claro?', 'autor' FROM execucao WHERE semente = 2
+"""
+ROTULO = """
+    INSERT INTO rotulo_humano (rodada_id, ordem, conversa_id, resultado, rotulado_em)
+    SELECT r.id, 1, c.id, 'passou', now() FROM rodada_rotulo r
+    JOIN conversa c ON c.execucao_id = r.execucao_id AND c.encerramento = 'desistiu'
+"""
+TABELAS_DA_0005 = ("rodada_rotulo", "rotulo_humano")
+
+
+@pytest.fixture
+def motor_0004(motor_fase_3):
+    """Execuções por roteiro e por LLM, uma com regra, e a leitura do autor."""
+    with motor_fase_3.begin() as conexao:
+        command.upgrade(config_alembic(conexao), "0004")
+        conexao.execute(text(COM_REGRA))
+    return motor_fase_3
+
+
+def _retrato(motor: Engine) -> tuple:
+    return _dados(motor, TABELAS_DA_FASE_3), _estrutura(motor), _colunas_e_gatilhos(motor)
+
+
+def test_subir_descer_e_subir_da_0004_preserva_tudo(motor_0004):
+    antes = _retrato(motor_0004)
+    assert [len(linhas) for linhas in antes[0].values()] == [1, 3, 3, 5, 4, 5, 2, 2, 1]
+    migrar(motor_0004)
+    exigir_banco_pronto(motor_0004)
+    subida = _retrato(motor_0004)
+    assert subida[0] == antes[0]
+    assert set(antes[1][0]) < set(subida[1][0]) and set(antes[1][1]) < set(subida[1][1])
+    for velho, novo in zip(antes[2], subida[2], strict=True):
+        assert set(velho) < set(novo)  # só tabelas novas: nada do que existia mudou
+
+    _ir_para(motor_0004, "0004")
+    assert _retrato(motor_0004) == antes
+    _ir_para(motor_0004, "head")
+    assert _retrato(motor_0004) == subida
+
+
+@pytest.mark.parametrize("comandos", [[RODADA], [RODADA, ROTULO]], ids=["rodada", "rótulo"])
+def test_descer_da_0005_e_recusado_quando_ha_rodada(motor_0004, comandos):
+    migrar(motor_0004)
+    with motor_0004.begin() as conexao:
+        for comando in comandos:
+            conexao.execute(text(comando))
+    antes = _retrato(motor_0004), _dados(motor_0004, TABELAS_DA_0005)
+    assert [len(linhas) for linhas in antes[1].values()] == [1, len(comandos) - 1]
+    for destino in ("0004", "0003"):
+        with pytest.raises(CommandError, match="rodadas de rótulos.*Nada foi alterado"):
+            _ir_para(motor_0004, destino)
+    assert (_retrato(motor_0004), _dados(motor_0004, TABELAS_DA_0005)) == antes
+    exigir_banco_pronto(motor_0004)
+
+
+@pytest.mark.parametrize(
+    ("comando", "regra"),
+    [
+        ("UPDATE rotulo_humano SET resultado = 'bom'", "ck_rotulo_humano_resultado"),
+        ("UPDATE rotulo_humano SET resultado = NULL", "ck_rotulo_humano_rotulado_em"),
+        ("UPDATE rotulo_humano SET rotulado_em = NULL", "ck_rotulo_humano_rotulado_em"),
+        (ROTULO, "pk_rotulo_humano"),
+        (ROTULO.replace("r.id, 1", "r.id, 2"), "uq_rotulo_humano_rodada_id_conversa_id"),
+        (ROTULO.replace("r.id, 1", "r.id, 0"), "ck_rotulo_humano_ordem"),
+        (RODADA, "uq_rodada_rotulo_execucao_id_criterio_anotador"),
+        (RODADA.replace("'claro'", "'Não claro'"), "ck_rodada_rotulo_criterio"),
+        (RODADA.replace("'autor'", "'ana@exemplo.com'"), "ck_rodada_rotulo_anotador"),
+        (RODADA.replace("'autor'", "'Ana Exemplo'"), "ck_rodada_rotulo_anotador"),
+        (RODADA.replace("'autor'", "E'autor\\n'"), "ck_rodada_rotulo_anotador"),
+        (RODADA.replace("'Está claro?'", "''"), "ck_rodada_rotulo_pergunta"),
+        ("UPDATE rodada_rotulo SET pergunta = 'Outra?'", "rodada de rótulos é imutável"),
+        ("UPDATE rotulo_humano SET ordem = 2", "rodada de rótulos é imutável"),
+        ("DELETE FROM conversa WHERE encerramento = 'desistiu'", "fk_"),
+        ("DELETE FROM rodada_rotulo", "fk_rotulo_humano_rodada_id"),
+    ],
+)
+def test_banco_recusa_rodada_ou_rotulo_invalido(motor_0004, comando, regra):
+    migrar(motor_0004)
+    with motor_0004.begin() as conexao:
+        conexao.execute(text(RODADA))
+        conexao.execute(text(ROTULO))
+    antes = _dados(motor_0004, TABELAS_DA_0005)
+    with pytest.raises(IntegrityError, match=regra), motor_0004.begin() as conexao:
+        conexao.exec_driver_sql(comando)
+    assert _dados(motor_0004, TABELAS_DA_0005) == antes
+
+
 @pytest.mark.parametrize("valor", ["null", "[]", "10", '"regra"'])
 def test_regra_precisa_ser_um_objeto_json(motor_fase_2, valor):
     migrar(motor_fase_2)

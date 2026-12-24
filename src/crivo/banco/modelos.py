@@ -63,6 +63,10 @@ def _dinheiro(coluna: str) -> CheckConstraint:
     return CheckConstraint(f"{coluna} >= 0 AND {coluna} <> 'NaN'", name=coluna)
 
 
+def _apelido(coluna: str) -> CheckConstraint:
+    return CheckConstraint(f"{coluna} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'", name=coluna)
+
+
 class CenarioVersao(Base):
     """Conteúdo de um cenário. Um gatilho no banco impede alterar ou apagar."""
 
@@ -249,6 +253,47 @@ class LeituraSimulador(Base):
     invalido: Mapped[bool]
     observacao: Mapped[str | None]
     lida_em: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class RodadaRotulo(Base):
+    """Uma pergunta para uma pessoa responder às cegas. Um gatilho no banco impede mudar."""
+
+    __tablename__ = "rodada_rotulo"
+    __table_args__ = (
+        UniqueConstraint("execucao_id", "criterio", "anotador"),
+        _apelido("criterio"),
+        CheckConstraint("pergunta <> ''", name="pergunta"),
+        _apelido("anotador"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    execucao_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("execucao.id", ondelete="RESTRICT"))
+    criterio: Mapped[str]
+    # O texto que a pessoa leu: é a versão do critério.
+    pergunta: Mapped[str]
+    anotador: Mapped[str]  # apelido
+    criada_em: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class RotuloHumano(Base):
+    """Uma conversa da rodada. A versão do cenário é a da conversa. A escolha é imutável."""
+
+    __tablename__ = "rotulo_humano"
+    __table_args__ = (
+        UniqueConstraint("rodada_id", "conversa_id"),
+        _minimo("ordem", 1),
+        _um_de("resultado", Resultado),
+        CheckConstraint("(resultado IS NULL) = (rotulado_em IS NULL)", name="rotulado_em"),
+    )
+
+    rodada_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("rodada_rotulo.id", ondelete="RESTRICT"), primary_key=True
+    )
+    ordem: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    conversa_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversa.id", ondelete="RESTRICT"))
+    resultado: Mapped[str | None]  # nulo = ainda sem resposta
+    observacao: Mapped[str | None]
+    rotulado_em: Mapped[datetime | None]
 
 
 class Chamada(Base):
