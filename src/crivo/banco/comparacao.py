@@ -69,32 +69,148 @@ class _Lida:
 def carregar(
     sessao: Session, base: uuid.UUID, nova: uuid.UUID | None = None
 ) -> tuple[Origem, Entrada]:
-    """Lê os lados A e B de uma execução. Lança ErroComparacao ou ErroIncompativel.
+    """Lê A e B de uma execução, ou de duas: `base` é A e `nova` é B.
 
-    Exige uma sessão sem transação aberta: abre e encerra a sua, para todas as consultas verem o
-    mesmo instante. Uma execução parada no meio é lida, com menos conversas que o previsto.
+    Lança ErroComparacao, ou ErroIncompativel com tudo o que é diferente. Exige uma sessão sem
+    transação aberta: abre e encerra a sua, para todas as consultas verem o mesmo instante. Uma
+    execução parada no meio é lida, com menos conversas que o previsto.
     """
+    if nova == base:
+        raise ErroComparacao(
+            "A base e a nova são a mesma execução. Informe duas diferentes, ou uma só que já "
+            "tenha os lados A e B."
+        )
     with sessao.begin():
         sessao.connection(
             execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True}
         )
-        lida = _ler_execucao(sessao, base)
-        if "B" not in lida.agentes:
-            raise ErroComparacao(
-                f"A execução {base} só tem o lado A. Informe também a segunda execução."
-            )
-        vereditos = _ler_vereditos(sessao, [base])
-        if diferencas := _comparar_avaliadores(vereditos):
+        lidas = [_ler_execucao(sessao, i) for i in (base, nova) if i is not None]
+        _conferir_lados(lidas)
+        vereditos = _ler_vereditos(sessao, [lida.dados.id for lida in lidas])
+        diferencas = [] if nova is None else _comparar_execucoes(*lidas)
+        diferencas += _comparar_avaliadores(vereditos)
+        if diferencas:
             raise ErroIncompativel(diferencas)
+        primeira, ultima = lidas[0], lidas[-1]
+        if nova is None:
+            agentes, conversas = primeira.agentes, _ler_conversas(sessao, primeira, vereditos)
+        else:
+            agentes = {"A": primeira.agentes["A"], "B": ultima.agentes["A"]}
+            conversas = _ler_conversas(sessao, primeira, vereditos, "A")
+            conversas += _ler_conversas(sessao, ultima, vereditos, "B")
         origem = Origem(
             base=base,
-            nova=base,
-            agentes=dict(lida.agentes),
-            repeticoes=lida.dados.repeticoes,
-            estado=dict.fromkeys(lida.agentes, lida.dados.estado),
-            intercaladas=True,
+            nova=ultima.dados.id,
+            agentes=agentes,
+            repeticoes=primeira.dados.repeticoes,
+            estado={"A": primeira.dados.estado, "B": ultima.dados.estado},
+            intercaladas=nova is None,
         )
-        return origem, _montar(lida, lida.total, _ler_conversas(sessao, lida, vereditos))
+        simulado = primeira.dados.modo == "simulado"
+        return origem, Entrada(
+            regra=primeira.regra,
+            simulado=simulado,
+            moeda=next((x.dados.moeda for x in lidas if x.dados.com_precos), primeira.dados.moeda),
+            cliente_aprovado=simulado or aprovado(primeira.dados.simulador),
+            total=sum(lida.total for lida in lidas),
+            conversas=tuple(conversas),
+        )
+
+
+def _conferir_lados(lidas: Sequence[_Lida]) -> None:
+    if len(lidas) == 1:
+        if "B" not in lidas[0].agentes:
+            raise ErroComparacao(
+                f"A execução {lidas[0].dados.id} só tem o lado A. Informe também a segunda "
+                "execução."
+            )
+        return
+    for lida in lidas:
+        if "B" in lida.agentes:
+            raise ErroComparacao(
+                f"A execução {lida.dados.id} já tem os lados A e B e não se junta a outra. "
+                "Informe só ela, ou duas execuções de um lado só."
+            )
+
+
+def _comparar_execucoes(base: _Lida, nova: _Lida) -> list[str]:
+    """Tudo o que é diferente e não devia. O agente é o que se compara, e por isso não entra."""
+    colunas = {
+        "semente": "semente",
+        "repeticoes": "repetições",
+        "tempo_turno_s": "tempo limite por resposta, em segundos",
+    }
+    diferencas = _comparar_cenarios(base.versoes.values(), nova.versoes.values())
+    diferencas += _comparar_simuladores(base.dados, nova.dados)
+    for coluna, nome in colunas.items():
+        na_base, na_nova = getattr(base.dados, coluna), getattr(nova.dados, coluna)
+        if na_base != na_nova:
+            diferencas.append(f"{nome}: {na_base} na base e {na_nova} na nova")
+    diferencas += _comparar_regras(base.regra, nova.regra)
+    # Sem tabela de preços não há custo, e a moeda gravada é só o padrão da coluna.
+    if base.dados.com_precos and nova.dados.com_precos and (base.dados.moeda != nova.dados.moeda):
+        diferencas.append(f"moeda: {base.dados.moeda} na base e {nova.dados.moeda} na nova")
+    return diferencas
+
+
+def _comparar_cenarios(base: Iterable[Row], nova: Iterable[Row]) -> list[str]:
+    na_base = {versao.cenario_id: versao.numero for versao in base}
+    na_nova = {versao.cenario_id: versao.numero for versao in nova}
+    diferencas = []
+    for cenario in sorted(na_base.keys() | na_nova.keys()):
+        if cenario not in na_nova:
+            diferencas.append(f"só na base: `{cenario}`")
+        elif cenario not in na_base:
+            diferencas.append(f"só na nova: `{cenario}`")
+        elif na_base[cenario] != na_nova[cenario]:
+            diferencas.append(
+                f"cenário `{cenario}`: versão {na_base[cenario]} na base e {na_nova[cenario]} na "
+                "nova"
+            )
+    return diferencas
+
+
+def _comparar_simuladores(base: Row, nova: Row) -> list[str]:
+    """Só o nome do campo: o valor pode ser uma URL interna."""
+    if base.modo != nova.modo:
+        clientes = {"simulado": "por roteiro", "llm": "por LLM"}
+        return [f"cliente simulado: {clientes[base.modo]} na base e {clientes[nova.modo]} na nova"]
+    na_base, na_nova = base.simulador or {}, nova.simulador or {}
+    versoes = {
+        "versao_prompt": "versão das instruções do cliente",
+        "versao_verificador": "versão do verificador do cliente",
+    }
+    diferentes = sorted(
+        campo
+        # O nome da variável da chave muda de uma máquina para outra, e o cliente é o mesmo.
+        for campo in (na_base.keys() | na_nova.keys()) - {"chave_env"}
+        if campo not in na_base or campo not in na_nova or na_base[campo] != na_nova[campo]
+    )
+    return [
+        f"simulador: a {versoes[campo]} é diferente"
+        if campo in versoes
+        else f"simulador: o campo `{campo}` é diferente"
+        for campo in diferentes
+    ]
+
+
+def _comparar_regras(base: RegraComparacao | None, nova: RegraComparacao | None) -> list[str]:
+    if base is None or nova is None:
+        if base is nova:
+            return []
+        com, sem = ("nova", "base") if base is None else ("base", "nova")
+        return [f"regra: a {sem} é antiga e está sem regra, e a {com} tem uma"]
+    # Os outros campos só têm um valor possível.
+    nomes = {
+        "margem_pp": ("margem", " pp"),
+        "minimo_cenarios": ("mínimo de cenários", ""),
+        "perda_maxima_pct": ("perda máxima", "%"),
+    }
+    return [
+        f"{nome}: {getattr(base, campo)}{unidade} na base e {getattr(nova, campo)}{unidade} na nova"
+        for campo, (nome, unidade) in nomes.items()
+        if getattr(base, campo) != getattr(nova, campo)
+    ]
 
 
 def _ler_execucao(sessao: Session, execucao_id: uuid.UUID) -> _Lida:
@@ -103,8 +219,11 @@ def _ler_execucao(sessao: Session, execucao_id: uuid.UUID) -> _Lida:
             Execucao.id,
             Execucao.modo,
             Execucao.estado,
+            Execucao.semente,
             Execucao.repeticoes,
+            Execucao.tempo_turno_s,
             Execucao.moeda,
+            Execucao.precos.is_not(None).label("com_precos"),
             Execucao.simulador,
             Execucao.regra,
         ).where(Execucao.id == execucao_id)
@@ -269,15 +388,3 @@ def _custo(linha: Row) -> Decimal | None:
 def _latencia(linha: Row) -> float | None:
     """Média das respostas do agente na conversa. Como no resumo, chamada que falhou não conta."""
     return float(linha.latencia) if 0 < linha.concluidas == linha.com_latencia else None
-
-
-def _montar(lida: _Lida, total: int, conversas: Iterable[ConversaAvaliada]) -> Entrada:
-    simulado = lida.dados.modo == "simulado"
-    return Entrada(
-        regra=lida.regra,
-        simulado=simulado,
-        moeda=lida.dados.moeda,
-        cliente_aprovado=simulado or aprovado(lida.dados.simulador),
-        total=total,
-        conversas=tuple(conversas),
-    )

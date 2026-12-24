@@ -77,7 +77,9 @@ def gravar(motor, cenarios, conversas=None, *, lados="A", agente="modulo", **cam
     with Session(motor) as sessao, sessao.begin():
         versoes = [(c, registrar_versao(sessao, c).id) for c in cenarios]
         dados = {
-            "lados": {lado: DadosLado(f"{agente}:{lado.lower()}") for lado in lados},
+            "lados": lados
+            if isinstance(lados, dict)
+            else {lado: DadosLado(f"{agente}:{lado.lower()}") for lado in lados},
             "rotulo": None,
             "semente": 42,
             "regra": REGRA,
@@ -396,3 +398,199 @@ def test_recusa_transacao_aberta(motor):
         sessao.execute(select(1))
         with pytest.raises(InvalidRequestError):
             carregar(sessao, execucao_id)
+
+
+def test_duas_execucoes_viram_a_base_e_a_nova(motor):
+    cenario = novo_cenario()
+    base = gravar(motor, [cenario], {("A", 0, 1): {"resultados": ("falhou", "passou")}})
+    nova = gravar(motor, [cenario], agente="outro")
+    origem, entrada = ler(motor, base, nova)
+    assert origem == Origem(
+        base=base,
+        nova=nova,
+        agentes={"A": "modulo:a", "B": "outro:a"},
+        repeticoes=1,
+        estado={"A": "concluida", "B": "concluida"},
+        intercaladas=False,
+    )
+    assert [(c.id, c.lado, c.criterios[0].resultado) for c in entrada.conversas] == [
+        (*ids(motor, base), "A", "falhou"),
+        (*ids(motor, nova), "B", "passou"),
+    ]
+    assert (entrada.total, entrada.regra) == (2, RegraComparacao())
+    assert not comparar(entrada).fora
+
+
+def test_uma_das_duas_parada_no_meio_carrega_incompleta(motor):
+    cenario = novo_cenario()
+    origem, entrada = ler(
+        motor, gravar(motor, [cenario]), gravar(motor, [cenario], {("A", 0, 1): None})
+    )
+    assert origem.estado == {"A": "concluida", "B": "interrompida"}
+    assert comparar(entrada).motivos == ("incompleta",)
+
+
+def diferencas(motor, base, nova) -> tuple[str, ...]:
+    with pytest.raises(ErroIncompativel) as erro:
+        ler(motor, base, nova)
+    assert all(diferenca in str(erro.value) for diferenca in erro.value.diferencas)
+    assert "CRIVO_CHAVE" not in str(erro.value)
+    return erro.value.diferencas
+
+
+def test_versoes_diferentes_do_mesmo_cenario_sao_recusadas(motor):
+    cenario = novo_cenario()
+    editado = novo_cenario(cenario.id, objetivo="Pedir três x-salada.")
+    base, nova = gravar(motor, [cenario]), gravar(motor, [editado])
+    assert diferencas(motor, base, nova) == (
+        f"cenário `{cenario.id}`: versão 1 na base e 2 na nova",
+    )
+    assert diferencas(motor, nova, base) == (
+        f"cenário `{cenario.id}`: versão 2 na base e 1 na nova",
+    )
+
+
+def test_so_a_marca_de_critico_mudou_e_ainda_assim_recusa(motor):
+    """As conversas saem iguais, e sem a recusa a diferença passaria despercebida."""
+    cenario = novo_cenario()
+    criterios = [c.model_dump(mode="json") for c in cenario.criterios]
+    criterios[0]["critico"] = True
+    marcado = novo_cenario(cenario.id, criterios=criterios)
+    base, nova = gravar(motor, [cenario]), gravar(motor, [marcado])
+    assert diferencas(motor, base, nova) == (
+        f"cenário `{cenario.id}`: versão 1 na base e 2 na nova",
+    )
+
+
+def test_cenario_em_um_lado_so(motor):
+    comum, um, outro = novo_cenario(), novo_cenario(), novo_cenario()
+    base, nova = gravar(motor, [comum, um]), gravar(motor, [comum, outro])
+    assert set(diferencas(motor, base, nova)) == {
+        f"só na base: `{um.id}`",
+        f"só na nova: `{outro.id}`",
+    }
+
+
+@pytest.mark.parametrize(
+    ("na_base", "na_nova", "esperadas"),
+    [
+        ({}, {"semente": 7}, ["semente: 42 na base e 7 na nova"]),
+        ({}, {"repeticoes": 3}, ["repetições: 1 na base e 3 na nova"]),
+        (
+            {},
+            {"tempo_turno_s": 90},
+            ["tempo limite por resposta, em segundos: 60 na base e 90 na nova"],
+        ),
+        ({}, {"regra": REGRA | {"margem_pp": 15}}, ["margem: 10 pp na base e 15 pp na nova"]),
+        (
+            {},
+            {"regra": REGRA | {"minimo_cenarios": 80, "perda_maxima_pct": 5}},
+            [
+                "mínimo de cenários: 50 na base e 80 na nova",
+                "perda máxima: 20% na base e 5% na nova",
+            ],
+        ),
+        ({"regra": None}, {}, ["regra: a base é antiga e está sem regra, e a nova tem uma"]),
+        ({}, {"regra": None}, ["regra: a nova é antiga e está sem regra, e a base tem uma"]),
+        (
+            {},
+            {"modo": "llm", "simulador": SIMULADOR},
+            ["cliente simulado: por roteiro na base e por LLM na nova"],
+        ),
+        (
+            {"moeda": "BRL", "precos": {}},
+            {"moeda": "USD", "precos": {}},
+            ["moeda: BRL na base e USD na nova"],
+        ),
+        (
+            {},
+            {"semente": 7, "regra": REGRA | {"margem_pp": 15}},
+            ["semente: 42 na base e 7 na nova", "margem: 10 pp na base e 15 pp na nova"],
+        ),
+    ],
+)
+def test_cada_diferenca_e_recusada_e_as_juntas_aparecem_juntas(motor, na_base, na_nova, esperadas):
+    cenario = novo_cenario()
+    base, nova = gravar(motor, [cenario], **na_base), gravar(motor, [cenario], **na_nova)
+    assert diferencas(motor, base, nova) == tuple(esperadas)
+
+
+@pytest.mark.parametrize(
+    ("mudanca", "esperada"),
+    [
+        ({"modelo": "outro"}, "simulador: o campo `modelo` é diferente"),
+        ({"url": "http://127.0.0.1:9/v1"}, "simulador: o campo `url` é diferente"),
+        ({"topo": None}, "simulador: o campo `topo` é diferente"),
+        ({"versao_prompt": "x"}, "simulador: a versão das instruções do cliente é diferente"),
+        ({"versao_verificador": "x"}, "simulador: a versão do verificador do cliente é diferente"),
+    ],
+)
+def test_simulador_diferente_e_recusado_sem_mostrar_o_valor(motor, mudanca, esperada):
+    cenario = novo_cenario()
+    base = gravar(motor, [cenario], modo="llm", simulador=SIMULADOR)
+    outra_chave = {"chave_env": "CRIVO_CHAVE_OUTRA"}
+    nova = gravar(motor, [cenario], modo="llm", simulador=SIMULADOR | outra_chave | mudanca)
+    assert diferencas(motor, base, nova) == (esperada,)
+
+
+def test_avaliador_diferente_entre_execucoes_e_dito_uma_vez(motor):
+    cenarios = [novo_cenario(), novo_cenario()]
+    novos = {("A", i, 1): {"avaliador": "texto@2"} for i in range(2)}
+    base, nova = gravar(motor, cenarios), gravar(motor, cenarios, novos, semente=7)
+    assert diferencas(motor, base, nova) == (
+        "semente: 42 na base e 7 na nova",
+        "avaliador do critério `respondeu`: `texto@1` e `texto@2`",
+        "avaliador do critério `sem-promessa`: `texto@1` e `texto@2`",
+    )
+
+
+def test_mostra_20_diferencas_e_conta_as_outras(motor):
+    comum = novo_cenario()
+    base = gravar(motor, [comum, *(novo_cenario() for _ in range(23))])
+    lista = diferencas(motor, base, gravar(motor, [comum]))
+    assert len(lista) == 21
+    assert lista[-1] == "diferenças que não couberam aqui: 3"
+
+
+def test_o_que_e_do_agente_ou_da_maquina_nao_impede(motor):
+    cenario = novo_cenario()
+
+    def do_agente(url, chave):
+        return {"A": DadosLado(f"http {url}", config={"url": url, "chave_env": chave})}
+
+    base = gravar(
+        motor,
+        [cenario],
+        lados=do_agente("http://um", "CRIVO_CHAVE_UM"),
+        modo="llm",
+        simulador=SIMULADOR,
+    )
+    nova = gravar(
+        motor,
+        [cenario],
+        lados=do_agente("http://dois", "CRIVO_CHAVE_DOIS"),
+        modo="llm",
+        simulador=SIMULADOR | {"chave_env": "CRIVO_CHAVE_OUTRA"},
+        moeda="BRL",
+        precos={},
+    )
+    origem, entrada = ler(motor, base, nova)
+    assert origem.agentes == {"A": "http http://um", "B": "http http://dois"}
+    # A base não tem preços, e a moeda dela é só o padrão da coluna.
+    assert entrada.moeda == "BRL"
+
+
+def test_duas_execucoes_antigas_continuam_sem_regra(motor):
+    cenario = novo_cenario()
+    execucoes = [gravar(motor, [cenario], regra=None) for _ in range(2)]
+    assert comparar(ler(motor, *execucoes)[1]).motivos == ("sem_regra",)
+
+
+def test_recusa_a_mesma_duas_vezes_e_a_que_ja_tem_dois_lados(motor):
+    cenario = novo_cenario()
+    um_lado, dois_lados = gravar(motor, [cenario]), gravar(motor, [cenario], lados="AB")
+    with pytest.raises(ErroComparacao, match="mesma execução"):
+        ler(motor, um_lado, um_lado)
+    for par in ((um_lado, dois_lados), (dois_lados, um_lado)):
+        with pytest.raises(ErroComparacao, match=f"{dois_lados} já tem os lados A e B"):
+            ler(motor, *par)
