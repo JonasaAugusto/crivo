@@ -1,0 +1,13 @@
+# Juiz por um modelo local no Ollama. Antes, baixe: ollama pull qwen3.5:9b
+# Mudar qualquer valor daqui, menos a url e o prazo, muda a versão do juiz e perde a calibração.
+tipo: openai
+url: http://127.0.0.1:11434/v1
+modelo: qwen3.5:9b
+max_entrada: 3300
+max_saida: 700
+contexto: 4096
+temperatura: 0
+# Sem isto, o modelo gasta os tokens de saída raciocinando e a resposta vem vazia ou cortada.
+raciocinio: none
+# Segundos por pedido. O primeiro demora mais, porque o Ollama ainda carrega o modelo.
+prazo: 120

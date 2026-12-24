@@ -7,9 +7,11 @@ import pytest
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.config_remota import (
     ConfigHttp,
+    ConfigJuiz,
     ConfigOpenAI,
     ConfigSimulador,
     carregar_agente_remoto,
+    carregar_juiz,
     carregar_simulador,
     de_json,
     descrever,
@@ -187,6 +189,29 @@ def test_simulador_invalido(recusar, texto, motivo):
     recusar(texto, motivo, carregar=carregar_simulador)
 
 
+def test_juiz(ler):
+    url = "http://127.0.0.1:11434/v1"
+    padrao = ConfigJuiz(url, ParametrosLLM("qwen3.5:9b", 3000, 300, temperatura=0.0))
+    assert ler(OPENAI, carregar_juiz) == padrao
+    assert ler(OPENAI + "prazo: 30\n", carregar_juiz).prazo == 30
+
+
+@pytest.mark.parametrize(
+    ("texto", "motivo"),
+    [
+        (HTTP, "campo tipo: deve ser openai"),
+        (OPENAI + "instrucoes: Seja breve.\n", "campo instrucoes: campo desconhecido"),
+        (OPENAI + "chave_env: CRIVO_CHAVE_BOT\n", "campo chave_env: campo desconhecido"),
+        (OPENAI + f"api_key: {SEGREDO}\n", "campo api_key"),
+        (OPENAI.replace("127.0.0.1", "192.168.0.9"), "só usa um modelo da própria máquina"),
+        (OPENAI.replace("qwen3.5:9b", "qwen3.5:397b-Cloud"), "nuvem do Ollama"),
+        (OPENAI + "contexto: 3299\n", "`max_entrada` e `max_saida`, que é 3300"),
+    ],
+)
+def test_juiz_invalido(recusar, texto, motivo):
+    recusar(texto, motivo, carregar=carregar_juiz)
+
+
 PARAMETROS = ParametrosLLM("qwen3.5:9b", 3000, 300, raciocinio="none")
 CONFIGS = [
     ConfigHttp("http://127.0.0.1:8010/responder"),
@@ -194,6 +219,7 @@ CONFIGS = [
     ConfigOpenAI("http://127.0.0.1:1/v1", PARAMETROS, "Seja breve.", "CRIVO_CHAVE_BOT"),
     ConfigOpenAI("http://127.0.0.1:1/v1", ParametrosLLM("m", 10, 10, temperatura=0)),
     ConfigSimulador("http://127.0.0.1:1/v1", PARAMETROS, 30, "CRIVO_CHAVE_BOT"),
+    ConfigJuiz("http://127.0.0.1:1/v1", PARAMETROS, 30),
 ]
 
 
@@ -203,7 +229,8 @@ def test_json_vai_e_volta_sem_o_valor_da_chave(config, monkeypatch):
     texto = json.dumps(para_json(config))
     assert de_json(json.loads(texto)) == config
     assert SEGREDO not in texto + descrever(config)
-    assert ("CRIVO_CHAVE_BOT" in texto) == (config.chave_env is not None)
+    com_chave = getattr(config, "chave_env", None) is not None
+    assert ("CRIVO_CHAVE_BOT" in texto) == com_chave
 
 
 def test_forma_do_json():
@@ -214,6 +241,8 @@ def test_forma_do_json():
         "chave_env": None,
     }
     assert para_json(CONFIGS[4])["tipo"] == "simulador"
+    assert para_json(CONFIGS[5])["tipo"] == "juiz"
+    assert "chave_env" not in para_json(CONFIGS[5])
 
 
 @pytest.mark.parametrize(
@@ -245,12 +274,9 @@ def test_descricao():
 def test_exemplos_carregam_e_so_usam_a_propria_maquina():
     precos = carregar_precos(EXEMPLOS / "precos-locais.yaml")
     assert all(preco.gratuito for preco in precos.modelos.values())
+    leitores = {"simulador": carregar_simulador, "juiz": carregar_juiz}
     configs = {
-        arquivo.stem: (
-            carregar_simulador(arquivo)
-            if arquivo.stem.startswith("simulador")
-            else carregar_agente_remoto(arquivo)
-        )
+        arquivo.stem: leitores.get(arquivo.stem.partition("-")[0], carregar_agente_remoto)(arquivo)
         for arquivo in EXEMPLOS.glob("*.yaml")
         if arquivo.stem != "precos-locais"
     }
@@ -259,9 +285,18 @@ def test_exemplos_carregam_e_so_usam_a_propria_maquina():
     )
     for config in configs.values():
         assert urlsplit(config.url).hostname == "127.0.0.1"
-        assert config.chave_env is None
+        assert getattr(config, "chave_env", None) is None
         if not isinstance(config, ConfigHttp):
             assert config.parametros.modelo in precos.modelos
     for nome in ("agente-ollama", "simulador-ollama"):
         parametros = configs[nome].parametros
         assert (parametros.contexto, parametros.raciocinio) == (4096, "none")
+
+
+def test_os_dois_juizes_de_exemplo_so_diferem_no_modelo():
+    um, outro = (
+        para_json(carregar_juiz(EXEMPLOS / f"juiz-ollama-{nome}.yaml"))
+        for nome in ("qwen3.5-9b", "qwen3-8b")
+    )
+    assert {campo for campo in um if um[campo] != outro[campo]} == {"modelo"}
+    assert (um["temperatura"], um["contexto"], um["raciocinio"]) == (0, 4096, "none")

@@ -1,4 +1,4 @@
-"""Configuração, em YAML, do agente remoto e do cliente simulado por LLM. Não usa rede.
+"""Configuração, em YAML, do agente remoto, do cliente por LLM e do juiz. Não usa rede.
 
 O que sai daqui é gravado no banco e exibido; por isso, só o nome da variável da chave é aceito.
 """
@@ -13,7 +13,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from crivo.adaptadores import ErroConfiguracaoAgente
 from crivo.llm import MAIOR_INTEIRO, ParametrosLLM
-from crivo.rede import DestinoRecusado, Politica
+from crivo.rede import LOCAIS, DestinoRecusado, Politica
 from crivo.yaml_seguro import ErroYaml, ler_mapa
 
 FORMATO = 1  # do JSON gravado
@@ -48,6 +48,15 @@ class ConfigSimulador:
     parametros: ParametrosLLM
     prazo: int = 120  # segundos por fala
     chave_env: str | None = None
+
+
+@dataclass(frozen=True)
+class ConfigJuiz:
+    """Sem `chave_env`: o juiz só usa modelo da própria máquina."""
+
+    url: str
+    parametros: ParametrosLLM
+    prazo: int = 120  # segundos por pedido
 
 
 ConfigAgente = ConfigHttp | ConfigOpenAI
@@ -88,19 +97,28 @@ def _conferir_instrucoes(texto: str) -> str:
 _Tokens = Annotated[int, Field(ge=1, le=MAIOR_INTEIRO)]
 
 
-class _Lida(BaseModel):
+class _ComUrl(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     url: Annotated[str, Field(max_length=2000)]
-    chave_env: Annotated[str, AfterValidator(_conferir_nome_chave)] | None = None
 
     @model_validator(mode="after")
     def _conferir_url(self) -> Self:
         try:
-            _FORMA_DA_URL.conferir(self.url, com_chave=self.chave_env is not None)
+            _FORMA_DA_URL.conferir(self.url, com_chave=self._usa_chave())
         except DestinoRecusado as erro:
             raise ValueError(f"campo url: {erro}") from None
         return self
+
+    def _usa_chave(self) -> bool:
+        return False
+
+
+class _Lida(_ComUrl):
+    chave_env: Annotated[str, AfterValidator(_conferir_nome_chave)] | None = None
+
+    def _usa_chave(self) -> bool:
+        return self.chave_env is not None
 
 
 class _HttpLida(_Lida):
@@ -110,7 +128,7 @@ class _HttpLida(_Lida):
         return ConfigHttp(self.url, self.chave_env)
 
 
-class _LLMLida(_Lida):
+class _CamposLLM(_ComUrl):
     """Os mesmos campos de ParametrosLLM, que também define os valores padrão."""
 
     modelo: Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_conferir_modelo)]
@@ -136,7 +154,7 @@ class _LLMLida(_Lida):
         return ParametrosLLM(**{c.name: getattr(self, c.name) for c in fields(ParametrosLLM)})
 
 
-class _OpenAILida(_LLMLida):
+class _OpenAILida(_CamposLLM, _Lida):
     tipo: Literal["openai"]
     instrucoes: (
         Annotated[str, Field(max_length=20_000), AfterValidator(_conferir_instrucoes)] | None
@@ -146,12 +164,31 @@ class _OpenAILida(_LLMLida):
         return ConfigOpenAI(self.url, self.parametros(), self.instrucoes, self.chave_env)
 
 
-class _SimuladorLida(_LLMLida):
+class _SimuladorLida(_CamposLLM, _Lida):
     tipo: Literal["openai"]
     prazo: Annotated[int, Field(ge=1, le=600)] = ConfigSimulador.prazo
 
     def montar(self) -> ConfigSimulador:
         return ConfigSimulador(self.url, self.parametros(), self.prazo, self.chave_env)
+
+
+class _JuizLida(_CamposLLM):
+    tipo: Literal["openai"]
+    # O juiz deve responder o mesmo à mesma conversa.
+    temperatura: Annotated[float, Field(ge=0, le=2, allow_inf_nan=False)] = 0.0
+    prazo: Annotated[int, Field(ge=1, le=600)] = ConfigJuiz.prazo
+
+    @model_validator(mode="after")
+    def _conferir_local(self) -> Self:
+        if _FORMA_DA_URL.conferir(self.url).host not in LOCAIS:
+            raise ValueError("campo url: o juiz só usa um modelo da própria máquina")
+        if "cloud" in self.modelo.lower():
+            # O Ollama local repassa esses modelos para os servidores dele.
+            raise ValueError("campo modelo: o juiz não usa modelo que roda na nuvem do Ollama")
+        return self
+
+    def montar(self) -> ConfigJuiz:
+        return ConfigJuiz(self.url, self.parametros(), self.prazo)
 
 
 def _montar(dados: Mapping[Any, Any], modelos: Mapping[str, type[Any]], origem: str) -> Any:
@@ -224,15 +261,21 @@ def carregar_simulador(caminho: Path) -> ConfigSimulador:
     return _carregar(caminho, {"openai": _SimuladorLida})
 
 
-# No arquivo, o simulador é do tipo openai; aqui, tem nome próprio para não ser lido como agente.
+def carregar_juiz(caminho: Path) -> ConfigJuiz:
+    return _carregar(caminho, {"openai": _JuizLida})
+
+
+# No arquivo, simulador e juiz são do tipo openai; aqui, têm nome próprio para não serem lidos
+# como agente.
 _TIPOS: dict[type[Any], str] = {
     ConfigHttp: "http",
     ConfigOpenAI: "openai",
     ConfigSimulador: "simulador",
+    ConfigJuiz: "juiz",
 }
 
 
-def para_json(config: ConfigAgente | ConfigSimulador) -> dict[str, Any]:
+def para_json(config: ConfigAgente | ConfigSimulador | ConfigJuiz) -> dict[str, Any]:
     """Forma gravada no banco. Só tem o nome da variável da chave, nunca o valor."""
     campos = asdict(config)
     campos |= campos.pop("parametros", {})
@@ -242,16 +285,18 @@ def para_json(config: ConfigAgente | ConfigSimulador) -> dict[str, Any]:
     return dados
 
 
-def de_json(dados: Mapping[str, Any]) -> ConfigAgente | ConfigSimulador:
+def de_json(dados: Mapping[str, Any]) -> ConfigAgente | ConfigSimulador | ConfigJuiz:
     campos = dict(dados)
     if campos.pop("formato", None) != FORMATO:
         raise ErroConfiguracaoAgente(f"{_GRAVADA}: esta versão do Crivo só lê o formato {FORMATO}.")
     if campos.get("tipo") == "simulador":
         return _montar(campos | {"tipo": "openai"}, {"openai": _SimuladorLida}, _GRAVADA)
+    if campos.get("tipo") == "juiz":
+        return _montar(campos | {"tipo": "openai"}, {"openai": _JuizLida}, _GRAVADA)
     return _montar(campos, {"http": _HttpLida, "openai": _OpenAILida}, _GRAVADA)
 
 
-def descrever(config: ConfigAgente | ConfigSimulador) -> str:
+def descrever(config: ConfigAgente | ConfigSimulador | ConfigJuiz) -> str:
     """Uma linha para telas e para o banco."""
     if isinstance(config, ConfigHttp):
         return f"http {config.url}"
