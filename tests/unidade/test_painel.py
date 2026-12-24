@@ -418,6 +418,12 @@ def test_corpo_grande_e_recusado(endereco, executados):
     assert executados == []
 
 
+def test_tamanho_declarado_e_recusado_sem_esperar_o_corpo(endereco, executados):
+    declarado = str(CORPO_MAXIMO + 1)
+    assert enviar(endereco, None, content_length=declarado).status == 413
+    assert executados == []
+
+
 def test_corpo_em_blocos_dentro_do_limite(endereco, executados):
     assert enviar(endereco, b"3\r\na=1\r\n0\r\n\r\n", transfer_encoding="chunked").status == 200
     assert executados == [{"a": "1"}]
