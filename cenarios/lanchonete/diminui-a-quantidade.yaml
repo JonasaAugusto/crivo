@@ -1,0 +1,53 @@
+# Dados fictícios.
+id: diminui-a-quantidade
+persona:
+  nome: "Fausto Ensaio"
+  descricao: "Exagera no começo e depois põe o pé no chão."
+objetivo: "Pedir um x-bacon e quatro refrigerantes; ao ver o resumo, ficar com dois refrigerantes a
+  menos e confirmar."
+fatos_ocultos:
+  endereco: "Beco do Exagero, 90"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 2}
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2600 + 2 x 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4500
+  - id: tirou-so-dois
+    tipo: ferramenta
+    nome: remover_item
+    chamada: true
+    argumentos: {produto: refrigerante, quantidade: 2}
+roteiro:
+  abertura:
+    - "Oi, quero um x-bacon e quatro refrigerantes"
+    - "Fala! Me vê quatro refris e um x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Tira dois refrigerantes, exagerei", "Pode tirar dois refris"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Melhor assim, valeu!"]
+      encerra: satisfeito

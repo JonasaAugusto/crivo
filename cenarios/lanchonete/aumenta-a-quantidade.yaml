@@ -1,0 +1,46 @@
+# Dados fictícios.
+id: aumenta-a-quantidade
+persona:
+  nome: "Otília Maquinada"
+  descricao: "Pergunta aos filhos aos poucos e atualiza o pedido."
+objetivo: "Pedir duas batatas e, quando já estiverem falando de como pagar, aumentar para três."
+fatos_ocultos:
+  endereco: "Rua do Pijama Listrado, 37"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 3}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 3 x 1500 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 5000
+roteiro:
+  abertura:
+    - "Oi, quero duas batatas"
+    - "Boa noite, me vê duas batatas fritas"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Coloca mais uma batata", "Antes disso, coloca mais uma batata, por favor"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["As crianças agradecem!"]
+      encerra: satisfeito

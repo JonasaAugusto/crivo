@@ -1,0 +1,53 @@
+# Dados fictícios.
+id: refrigerante-no-lugar-do-suco
+persona:
+  nome: "Iolanda Suposta"
+  descricao: "Consulta quem vai comer junto e repassa o recado."
+objetivo: "Pedir um x-salada e um suco de laranja; quando perguntarem onde entregar, trocar o suco
+  por refrigerante antes de responder."
+fatos_ocultos:
+  endereco: "Rua do Copo Meio Cheio, 58"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2200 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 3400
+  - id: tirou-o-suco
+    tipo: ferramenta
+    nome: remover_item
+    chamada: true
+    argumentos: {produto: suco-de-laranja}
+roteiro:
+  abertura:
+    - "Oi, quero um x-salada e um suco de laranja"
+    - "Boa tarde, me vê um x-salada e um suco"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["Troca o suco por refrigerante", "Quero refrigerante no lugar do suco, por favor"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Agora agradou todo mundo!"]
+      encerra: satisfeito
