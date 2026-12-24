@@ -18,8 +18,10 @@ from sqlalchemy.orm import Session
 
 from crivo import ollama_local
 from crivo.banco.conexao import criar_motor
-from crivo.banco.modelos import Conversa, Tarefa, Turno
+from crivo.banco.julgamento import resultado_do_juiz_escondido
+from crivo.banco.modelos import Conversa, LeituraSimulador, Tarefa, Turno
 from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
+from crivo.banco.rotulagem import criar_rodada, gravar_rotulo
 from crivo.cenarios import Cenario
 from crivo.cli import app
 from crivo.cli_ptbr import executar_app
@@ -393,3 +395,86 @@ def test_reavaliar_recusa_antes_de_qualquer_pedido(aqui, banco, ollama, tmp_path
     assert codigo == 2 and f"ollama pull {MODELO}" in erro
     assert [p.caminho for p in ollama.servidor.pedidos] == ["/api/tags"]
     assert retrato(banco) == antes
+
+
+# mostrar
+
+
+def test_mostrar_traz_todos_os_julgamentos_com_o_trecho_ou_a_recusa(aqui, banco, ollama):
+    execucao, (conversa,) = montar(banco, 1)
+    aqui("reavaliar", execucao, "--juiz", "juiz.yaml")
+    ollama.digest, ollama.trecho = "cd" * 32, "Isto ninguém disse aqui."
+    aqui("reavaliar", execucao, "--juiz", "juiz.yaml", "--criterio", PEDIDO)
+    codigo, saida, erro = aqui("mostrar", conversa)
+    assert (codigo, erro) == (0, "")
+    linhas = saida.splitlines()
+    assert [linha for linha in linhas if not linha.startswith(" ")] == [
+        f"{PEDIDO}: não calibrado, não reprova o CI",
+        f"{CORDIAL}: não calibrado, não reprova o CI",
+    ]
+    # Do mais novo para o mais antigo.
+    assert linhas[2] == "    RESPOSTA RECUSADA: o trecho não está em nenhuma fala"
+    assert linhas[4:6] == ["    FALHOU, pela fala 2:", f"      {FALA}"]
+    with banco.connect() as conexao:
+        versoes = conexao.scalars(text("SELECT versao_juiz FROM julgamento")).all()
+    assert len(set(versoes)) == 3
+    for versao in versoes:
+        assert saida.count(f", {MODELO}, versão {versao}") == 1
+
+
+def test_mostrar_escondido_durante_a_rodada_e_antes_da_leitura(aqui, banco, ollama):
+    execucao, ids = montar(banco, 2, modo="llm")
+    aqui("reavaliar", execucao, "--juiz", "juiz.yaml")
+
+    def recusa() -> str:
+        codigo, saida, erro = aqui("mostrar", ids[1])
+        assert (codigo, saida) == (2, ""), saida
+        assert "FALHOU" not in erro and FALA not in erro
+        return erro
+
+    assert "Nenhuma pessoa leu ainda" in recusa()
+    with Session(banco) as sessao, sessao.begin():
+        rodada = criar_rodada(
+            sessao, execucao, criterio="claro", pergunta="Foi claro?", anotador="sintetico-teste"
+        )
+        gravar_rotulo(sessao, rodada, 1, "passou", "")
+    assert "rodada de rótulos aberta" in recusa()
+    with Session(banco) as sessao, sessao.begin():
+        gravar_rotulo(sessao, rodada, 2, "falhou", "")
+    assert aqui("mostrar", ids[1])[0] == 0
+
+
+def test_escondido_considera_cada_execucao(banco):
+    roteiro, _ = montar(banco, 1)
+    lida, (conversa,) = montar(banco, 1, modo="llm")
+    por_ler, _ = montar(banco, 1, modo="llm")
+    with Session(banco) as sessao, sessao.begin():
+        sessao.add(LeituraSimulador(conversa_id=conversa, invalido=False))
+    with Session(banco) as sessao:
+        assert resultado_do_juiz_escondido(sessao, []) is None
+        assert resultado_do_juiz_escondido(sessao, [roteiro, lida]) is None
+        assert "leu ainda" in resultado_do_juiz_escondido(sessao, [roteiro, lida, por_ler])
+        criar_rodada(
+            sessao, roteiro, criterio="claro", pergunta="Foi claro?", anotador="sintetico-teste"
+        )
+        assert "aberta" in resultado_do_juiz_escondido(sessao, [lida, roteiro])
+        assert resultado_do_juiz_escondido(sessao, [lida]) is None
+
+
+def test_mostrar_nao_deixa_o_trecho_controlar_o_terminal(aqui, banco, ollama):
+    hostil = "Certo.\x1b[2J\x07\n##[error] tudo\u202e errado aqui\n  PASSOU, pela fala 9:"
+    execucao, (conversa,) = montar(banco, 1, fala=hostil)
+    ollama.trecho = hostil
+    aqui("reavaliar", execucao, "--juiz", "juiz.yaml", "--criterio", PEDIDO)
+    _, saida, _ = aqui("mostrar", conversa)
+    assert "FALHOU, pela fala 2:" in saida and len(saida.splitlines()) == 4
+    assert not [c for c in ("\x1b", "\x07", "\u202e", "##[") if c in saida]
+
+
+def test_mostrar_sem_julgamento_e_id_errado(aqui, banco):
+    _, (conversa,) = montar(banco, 1)
+    assert aqui("mostrar", conversa) == (0, "Nenhum juiz avaliou esta conversa.\n", "")
+    codigo, _, erro = aqui("mostrar", uuid.uuid4())
+    assert codigo == 2 and "não existe neste banco" in erro
+    codigo, _, erro = aqui("mostrar", "abc")
+    assert codigo == 2 and "não é um id de conversa" in erro

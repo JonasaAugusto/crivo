@@ -4,6 +4,7 @@ Nenhuma mensagem de `reavaliar` diz quantas conversas passaram ou falharam. Quem
 seria influenciado.
 """
 
+import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from itertools import batched, groupby
@@ -11,12 +12,30 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from crivo.banco.julgamento import ErroJulgamento, Pendente, Pendentes, gravar, pendentes
-from crivo.cli import IdExecucao, _conectar, _conferir_segredo, _erros_claros, _escrever, juiz
-from crivo.cli_ptbr import Comando
+from crivo.banco.julgamento import (
+    ErroJulgamento,
+    JulgamentoLido,
+    Pendente,
+    Pendentes,
+    gravar,
+    historico,
+    pendentes,
+    resultado_do_juiz_escondido,
+)
+from crivo.banco.modelos import Conversa
+from crivo.cli import (
+    _ROTULOS,
+    IdExecucao,
+    _conectar,
+    _conferir_segredo,
+    _erros_claros,
+    _escrever,
+    juiz,
+)
+from crivo.cli_ptbr import Comando, _limpar
 from crivo.config_remota import ConfigJuiz, carregar_juiz
 from crivo.execucao import ErroExecucao
 from crivo.juiz import CRITERIOS_JUIZ, criar_cliente, julgar, versao_juiz
@@ -26,6 +45,13 @@ from crivo.sinais import parada_ordenada
 
 POR_LOTE = 10  # conversas julgadas até descarregar o modelo
 MOSTRAR_A_CADA = 10  # julgamentos
+
+
+def _ler_conversa(valor: object) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(valor))
+    except ValueError:
+        raise typer.BadParameter("não é um id de conversa") from None
 
 
 def _ler_criterio(valor: object) -> str:
@@ -162,3 +188,50 @@ def _julgar_tudo(
 
 def _andamento(feitos: int, total: int, recusados: int) -> str:
     return f"Julgamentos feitos: {feitos} de {total}. Respostas recusadas: {recusados}."
+
+
+@juiz.command("mostrar", cls=Comando)
+def mostrar(
+    conversa: Annotated[
+        uuid.UUID,
+        typer.Argument(
+            metavar="CONVERSA",
+            parser=_ler_conversa,
+            help="Id da conversa, como aparece no relatório da comparação.",
+            show_default=False,
+        ),
+    ],
+) -> None:
+    """Mostra tudo o que os juízes já responderam sobre uma conversa, com a prova."""
+    with _erros_claros():
+        with Session(_conectar()) as sessao:
+            execucao = sessao.scalar(select(Conversa.execucao_id).where(Conversa.id == conversa))
+            if execucao is None:
+                raise ErroExecucao(f"A conversa {conversa} não existe neste banco.")
+            if escondido := resultado_do_juiz_escondido(sessao, [execucao]):
+                raise ErroExecucao(escondido)
+            lidos = historico(sessao, conversa)
+        if not lidos:
+            _escrever("Nenhum juiz avaliou esta conversa.")
+        # Um critério que saiu do código continua no histórico, depois dos atuais.
+        for criterio in dict.fromkeys([*CRITERIOS_JUIZ, *(lido.criterio for lido in lidos)]):
+            if deste := [lido for lido in lidos if lido.criterio == criterio]:
+                _escrever(f"{criterio}: não calibrado, não reprova o CI")
+                for lido in deste:
+                    _escrever(_descrever(lido))
+
+
+def _descrever(lido: JulgamentoLido) -> str:
+    quando = lido.criado_em.astimezone().strftime("%d/%m/%Y às %H:%M")
+    linhas = [f"  {quando}, {_uma_linha(lido.modelo)}, versão {_uma_linha(lido.versao_juiz)}"]
+    if lido.resultado is None:
+        linhas.append(f"    RESPOSTA RECUSADA: {_uma_linha(lido.motivo_recusa)}")
+    else:
+        linhas.append(f"    {_ROTULOS[lido.resultado]}, pela fala {lido.turno}:")
+        linhas.append(f"      {_uma_linha(lido.trecho)}")
+    return "\n".join(linhas)
+
+
+def _uma_linha(texto: str) -> str:
+    """Sem controle e sem quebra: um trecho não pode imitar outra linha desta tela."""
+    return " ".join(_limpar(texto).split())

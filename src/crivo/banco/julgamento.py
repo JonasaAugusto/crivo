@@ -6,7 +6,7 @@ do juiz acrescenta; nada antigo é trocado. Nenhuma função daqui faz commit.
 """
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -15,7 +15,16 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, Julgamento, Turno
+from crivo.banco.modelos import (
+    CenarioVersao,
+    Conversa,
+    Execucao,
+    Julgamento,
+    LeituraSimulador,
+    RodadaRotulo,
+    RotuloHumano,
+    Turno,
+)
 from crivo.cenarios import Cenario
 from crivo.contratos import Papel, Resultado
 from crivo.juiz import SEMENTE, CriterioJuiz, ItemJuiz, Parecer
@@ -180,6 +189,41 @@ def historico(sessao: Session, conversa_id: uuid.UUID) -> list[JulgamentoLido]:
             .order_by(Julgamento.criado_em.desc(), Julgamento.id.desc())
         )
     ]
+
+
+def resultado_do_juiz_escondido(sessao: Session, execucoes: Iterable[uuid.UUID]) -> str | None:
+    """Por que ninguém pode ver ainda o que o juiz respondeu, ou None se pode.
+
+    Vale para a execução inteira, e não só para as conversas da rodada: a taxa do juiz também
+    influenciaria quem está rotulando.
+    """
+    ids = list(execucoes)
+    aberta = (
+        select(RotuloHumano.rodada_id)
+        .join(RodadaRotulo, RodadaRotulo.id == RotuloHumano.rodada_id)
+        .where(RodadaRotulo.execucao_id.in_(ids), RotuloHumano.resultado.is_(None))
+    )
+    if sessao.scalar(select(aberta.exists())):
+        return (
+            "Há uma rodada de rótulos aberta nesta execução. O resultado do juiz só aparece quando "
+            "ela terminar, para não influenciar quem responde."
+        )
+    # Aqui não há rodada aberta: a que existir está terminada, e quem rotulou leu as conversas.
+    lida = (
+        select(LeituraSimulador.id)
+        .join(Conversa, Conversa.id == LeituraSimulador.conversa_id)
+        .where(Conversa.execucao_id == Execucao.id)
+    )
+    rotulada = select(RodadaRotulo.id).where(RodadaRotulo.execucao_id == Execucao.id)
+    por_ler = select(Execucao.id).where(
+        Execucao.id.in_(ids), Execucao.modo == "llm", ~lida.exists(), ~rotulada.exists()
+    )
+    if sessao.scalar(select(por_ler.exists())):
+        return (
+            "Nenhuma pessoa leu ainda as conversas desta execução. O resultado do juiz só aparece "
+            "depois da leitura ou de uma rodada de rótulos, para não influenciar quem vai ler."
+        )
+    return None
 
 
 def _exigir_completa(sessao: Session, execucao_id: uuid.UUID) -> None:
