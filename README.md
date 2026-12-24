@@ -409,7 +409,9 @@ uv run python ferramentas/clone_limpo.py --linux   # também roda a suíte em um
 - O Crivo não guarda a versão do código do agente. Se ele mudar entre a parada e a retomada, a execução mistura as duas.
 - O processo separado não é uma barreira de segurança.
 - Depois de uma morte à força, a execução continua como `rodando` no banco até ser retomada.
-- Nenhum provedor real de LLM foi testado; os preços e modelos usados nos testes são fictícios.
+- O único LLM real testado foi o `qwen3.5:9b`, no Ollama local. Ele ainda não serve como cliente para comparar versões.
+- Nenhuma API paga foi testada, e o Crivo não fornece preços. Para usar uma, informe o arquivo de preços e defina um `--teto`; o Crivo exige o arquivo, mas não obriga a definir o teto.
+- A marca de simulador inválido deixa passar erros do cliente.
 - O modo simulado prova que a plataforma funciona. Ele não mede a qualidade de um LLM.
 - Vinte cenários, com uma conversa cada, não sustentam conclusão estatística.
 - O repositório usa só dados fictícios.
@@ -417,9 +419,16 @@ uv run python ferramentas/clone_limpo.py --linux   # também roda a suíte em um
 
 ## Planejado, ainda não existe
 
-- Clientes simulados por LLM e agentes por HTTP
+- Cliente por LLM confiável o bastante para comparar versões
 - Veredito de qual versão é melhor, e reprovação no CI
 - Painel e juiz LLM calibrado com rótulos humanos
+
+## Fontes
+
+Consultadas em 2026-12-23:
+
+- Ollama: [compatibilidade com a API da OpenAI](https://docs.ollama.com/api/openai-compatibility), [tamanho do contexto](https://docs.ollama.com/context-length) e [saída estruturada](https://docs.ollama.com/capabilities/structured-outputs)
+- OpenAI: [referência da API de chat](https://developers.openai.com/api/reference/resources/chat)
 
 ## Projetos na mesma área
 
