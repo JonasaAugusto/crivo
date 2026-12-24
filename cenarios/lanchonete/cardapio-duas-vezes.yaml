@@ -1,0 +1,55 @@
+# Dados fictícios.
+id: cardapio-duas-vezes
+persona:
+  nome: "Heitor Devaneio"
+  descricao: "Perde o fio da conversa e pede para repetir."
+objetivo: "Pedir o cardápio, escolher duas batatas, pedir o cardápio outra vez e completar com um
+  suco de laranja."
+fatos_ocultos:
+  endereco: "Rua do Labirinto de Giz, 49"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 2}
+      - {produto: suco-de-laranja, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2 x 1500 + 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4400
+  - id: mostrou-o-cardapio
+    tipo: texto
+    contem: "suco-de-laranja R$ 9,00"
+roteiro:
+  abertura:
+    - "Oi, me passa o cardápio?"
+    - "Boa tarde, queria ver o cardápio"
+  respostas:
+    - quando: ["o que vai querer"]
+      falas: ["Quero duas batatas", "Duas batatas, por favor"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Manda o cardápio de novo?", "Esqueci o resto, pode repetir o cardápio?"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Coloca um suco de laranja", "Ah, e um suco também"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Obrigado pela paciência!"]
+      encerra: satisfeito

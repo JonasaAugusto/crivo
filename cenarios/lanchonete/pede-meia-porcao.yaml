@@ -1,0 +1,50 @@
+# Dados fictícios.
+id: pede-meia-porcao
+persona:
+  nome: "Celso Miniatura"
+  descricao: "Come pouco e tenta pedir porções menores."
+objetivo: "Pedir meia porção de batata e um x-salada; se não venderem meia, aceitar uma inteira."
+fatos_ocultos:
+  endereco: "Travessa do Prato Raso, 33"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 1500 + 2200 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4200
+  - id: avisou-que-nao-vende-meia
+    tipo: texto
+    contem: "Use um número inteiro"
+roteiro:
+  abertura:
+    - "Oi, quero meia porção de batata e um x-salada"
+    - "Boa noite, me vê meia batata e um x-salada"
+  respostas:
+    - quando: ["número inteiro"]
+      falas: ["Então quero uma batata e um x-salada", "Tudo bem, uma batata inteira e um x-salada"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Guardo o resto para amanhã, obrigado."]
+      encerra: satisfeito

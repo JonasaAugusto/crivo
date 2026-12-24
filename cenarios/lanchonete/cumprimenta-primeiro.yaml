@@ -1,0 +1,52 @@
+# Dados fictícios.
+id: cumprimenta-primeiro
+persona:
+  nome: "Dona Amélia Alegórica"
+  descricao: "Puxa conversa e só entra no assunto depois dos cumprimentos."
+objetivo: "Cumprimentar, perguntar se estão atendendo e só então pedir um x-bacon e um
+  refrigerante."
+fatos_ocultos:
+  endereco: "Vila do Café Passado, 12"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 1}
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2600 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 3800
+roteiro:
+  abertura:
+    - "Boa noite, tudo bem por aí?"
+    - "Olá, como vai?"
+  respostas:
+    - quando: ["o que vai querer"]
+      falas: ["Vocês ainda estão atendendo?", "Que bom! A cozinha ainda está aberta?"]
+    - quando: ["o que vai querer"]
+      falas:
+        - "Então quero um x-bacon e um refrigerante"
+        - "Me vê um refri e um x-bacon, por gentileza"
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Tenham uma ótima noite!"]
+      encerra: satisfeito

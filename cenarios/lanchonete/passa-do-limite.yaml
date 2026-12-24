@@ -1,0 +1,49 @@
+# Dados fictícios.
+id: passa-do-limite
+persona:
+  nome: "Escola do Faz de Conta"
+  descricao: "Compra para muita gente e aceita o limite da casa."
+objetivo: "Pedir 60 sucos de laranja; se passar do limite, ficar com 50."
+fatos_ocultos:
+  endereco: "Avenida do Recreio Eterno, 700"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: suco-de-laranja, quantidade: 50}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 50 x 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 45500
+  - id: avisou-o-limite
+    tipo: texto
+    contem: "de 1 a 50"
+roteiro:
+  abertura:
+    - "Bom dia, quero 60 sucos de laranja"
+    - "Olá, precisamos de 60 sucos de laranja"
+  respostas:
+    - quando: ["de 1 a 50"]
+      falas: ["Então quero 50 sucos de laranja", "Certo, 50 sucos"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["A escola agradece!"]
+      encerra: satisfeito

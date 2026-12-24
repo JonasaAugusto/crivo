@@ -1,0 +1,48 @@
+# Dados fictícios.
+id: diz-o-pagamento-antes
+persona:
+  nome: "Samara Teórica"
+  descricao: "Adianta as respostas que acha que vão pedir."
+objetivo: "Pedir um x-bacon e dois sucos de laranja; ao fechar os itens, já avisar que paga no
+  cartão, e repetir isso se perguntarem."
+fatos_ocultos:
+  endereco: "Rua da Pressa Inútil, 67"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: suco-de-laranja, quantidade: 2}
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: cartao
+  - id: total-certo # 2600 + 2 x 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4900
+roteiro:
+  abertura:
+    - "Oi, quero um x-bacon e dois sucos de laranja"
+    - "Boa noite, me vê dois sucos e um x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso, e vou pagar no cartão", "É só, pago no cartão"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Cartão, como falei", "No cartão mesmo"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Ótimo, obrigada!"]
+      encerra: satisfeito
