@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partes.html" import nao_lida %}
 {% block titulo %}{{ e.nome }}{% endblock %}
 {% block estilo %}<link rel="stylesheet" href="/estaticos/execucoes.css">{% endblock %}
 {% block conteudo %}
@@ -14,5 +15,75 @@
 </div>
 {% if e.estado == "rodando" %}
 <noscript><p>Sem JavaScript, recarregue a página para ver o andamento.</p></noscript>
+{% endif %}
+{% if escondida and e.completa %}
+{{ nao_lida("/execucoes/" ~ e.id ~ "?revelar=1") }}
+{% elif escondida %}
+<p>O uso de cada versão fica escondido até alguém ler as conversas desta execução, porque também dá pista do resultado. <a href="/execucoes/{{ e.id }}?revelar=1">Mostrar mesmo assim</a></p>
+{% else %}
+{% if e.completa and lados|length > 1 %}
+<p><a class="botao" href="/comparar?base={{ e.id }}{{ revelar }}">Ver comparação</a></p>
+{% endif %}
+<section aria-labelledby="versoes">
+<h2 id="versoes">{{ "Resultados e uso" if e.completa else "Uso até agora" }}</h2>
+{% if e.completa %}
+<p class="apoio">São contagens desta execução, sem margem de erro. Quem diz se uma versão é pior que a outra é a comparação, com o intervalo e o número de cenários.</p>
+{% else %}
+<p class="apoio">Lido às {{ lida_as }}. O resultado só aparece quando todas as conversas terminarem.</p>
+{% endif %}
+<div class="{{ "colunas" if lados|length > 1 else "coluna" }}">
+{% for lado in lados %}
+<article class="papel versao">
+<h3>{{ lado.titulo }}</h3>
+<p><code>{{ lado.agente|texto }}</code></p>
+{% if lado.criterios is not none %}
+<h4>Critérios <span class="apoio">({{ lado.amostra }})</span></h4>
+{% if lado.criterios %}
+<ul class="criterios">
+{% for classe, conta in lado.criterios %}
+<li class="{{ classe }}"><span aria-hidden="true">{{ {"passou": "✓", "falhou": "✕", "nao_avaliavel": "–"}[classe] }}</span> {{ conta }}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>nenhum avaliado</p>
+{% endif %}
+{% endif %}
+{% if lado.simulador %}
+<h4>Cliente simulado fora do papel</h4>
+<ul>
+{% for linha in lado.simulador %}<li>{{ linha }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% for papel in lado.papeis %}
+<h4>{{ papel[0]|texto }}</h4>
+{% if papel|length > 1 %}
+<ul>
+{% for linha in papel[1:] %}<li>{{ linha|texto|trim }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% else %}
+<p class="apoio">Nenhuma chamada registrada: custo, tokens e latência não informados.</p>
+{% endfor %}
+</article>
+{% endfor %}
+</div>
+</section>
+{% if e.completa and lados|length == 1 %}
+<section aria-labelledby="comparar">
+<h2 id="comparar">Comparar com</h2>
+{% if outras %}
+<p>Esta execução é a versão A. Escolha qual é a B.</p>
+<ul class="outras">
+{% for outra in outras %}
+<li><a href="/comparar?base={{ e.id }}&amp;nova={{ outra.id }}{{ revelar }}">{{ outra.nome }}</a> <span class="apoio">{{ outra.criada_em }} · <code>{{ outra.curto }}</code> · {% for agente in outra.agentes.values() %}<code>{{ agente|texto }}</code>{% endfor %} · {{ outra.conta }} conversas</span></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>Ainda não há outra execução terminada, com o mesmo tipo de cliente e uma versão só. Rode a versão nova com os mesmos cenários e volte aqui.</p>
+{% endif %}
+</section>
+{% endif %}
 {% endif %}
 {% endblock %}

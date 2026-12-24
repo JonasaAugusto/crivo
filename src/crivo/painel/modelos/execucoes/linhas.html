@@ -16,7 +16,7 @@
 <span class="apoio">Cliente: {{ e.cliente }}{% if e.simulada %} · simulada{% endif %}</span>
 </div>
 <div class="situacao">
-<span class="estado {{ e.estado }}">{{ e.estado_texto|capitalize }}</span>
+<span class="estado estado-{{ e.estado }}">{{ e.estado_texto|capitalize }}</span>
 <span>{{ e.conta }} conversas</span>
 {% if not e.completa and e.total %}
 <progress max="{{ e.total }}" value="{{ e.concluidas }}" aria-label="Andamento de {{ e.nome }}"></progress>

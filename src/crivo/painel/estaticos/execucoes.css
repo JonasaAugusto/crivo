@@ -25,8 +25,8 @@
   border: 2px solid currentColor;
   border-radius: 50%;
 }
-.estado.rodando { color: var(--ligacao); }
-.estado.rodando::before, .estado.concluida::before { background: currentColor; }
+.estado-rodando { color: var(--ligacao); }
+.estado-rodando::before, .estado-concluida::before { background: currentColor; }
 
 .paginas { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-top: 1.25rem; }
 .voltar { margin: 0 0 .5rem; }
@@ -44,3 +44,11 @@ pre { max-width: 100%; margin: .5rem 0 1rem; padding: .75rem 1rem; white-space: 
 /* Só aparece se a resposta demorar; piscar a cada dois segundos distrairia. */
 .consultando { position: absolute; top: 1.25rem; right: 1.25rem; margin: 0; visibility: hidden; }
 .htmx-request .consultando { visibility: visible; transition: visibility 0s .6s; }
+
+.versao { min-width: 0; overflow-wrap: anywhere; }
+.versao h4 { margin: 1.25rem 0 .35rem; font-size: 1rem; }
+.versao h4 .apoio { font-weight: 400; }
+.versao ul { margin: 0; padding-left: 1.1rem; }
+.versao .criterios { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; padding: 0; list-style: none; font-size: 1.1rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.outras { padding: 0; list-style: none; }
+.outras li { max-width: none; padding: .6rem 0; border-bottom: 1px solid var(--linha); overflow-wrap: anywhere; }

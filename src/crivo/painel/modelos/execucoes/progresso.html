@@ -1,6 +1,6 @@
 {# Sem hx-trigger, a página para de perguntar: é o que acontece quando a execução termina. #}
 <section id="andamento" class="papel andamento" aria-labelledby="titulo-andamento"{% if e.estado == "rodando" %} hx-get="/execucoes/{{ e.id }}/progresso?visto={{ visto }}" hx-trigger="every {{ "30s" if e.parada_desde else "2s" }}" hx-swap="outerHTML" hx-include="this"{% endif %}>
-<h2 id="titulo-andamento"><span class="estado {{ e.estado }}">{{ e.estado_texto|capitalize }}</span></h2>
+<h2 id="titulo-andamento"><span class="estado estado-{{ e.estado }}">{{ e.estado_texto|capitalize }}</span></h2>
 <p id="queda" hidden></p>
 {% if e.total and not e.completa %}
 <progress max="{{ e.total }}" value="{{ e.concluidas }}" aria-label="Conversas concluídas"></progress>

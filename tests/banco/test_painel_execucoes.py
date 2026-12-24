@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from html.parser import HTMLParser
 
 import pytest
@@ -15,9 +16,19 @@ from sqlalchemy.orm import Session
 
 from crivo.avisos import AVISO, AVISO_LLM, AVISO_ROTEIRO
 from crivo.banco.conexao import criar_motor
-from crivo.banco.modelos import Chamada, Conversa, Execucao, Tarefa, Turno, Veredito
+from crivo.banco.modelos import (
+    Chamada,
+    Conversa,
+    Execucao,
+    LeituraSimulador,
+    Tarefa,
+    Turno,
+    Veredito,
+)
 from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
+from crivo.banco.resumo import resumir
 from crivo.cenarios import Cenario
+from crivo.texto_resumo import formatar_resumo
 
 INICIO = datetime(2026, 1, 10, 15, tzinfo=UTC)
 CENARIO = Cenario.model_validate(
@@ -201,7 +212,8 @@ RESULTADO = ("passaram", "passou", "falharam", "falhou", "avaliáve", "nao_avali
 
 
 def sem_resultado(resposta: Resposta) -> bool:
-    html = resposta.html.lower()
+    # A execução também pode ter falhado: é o estado dela, e não um resultado.
+    html = resposta.html.replace('<span class="estado estado-falhou">Falhou</span>', "").lower()
     return not [palavra for palavra in RESULTADO if palavra in html]
 
 
@@ -411,3 +423,188 @@ def test_aviso_fixo(endereco, banco, campos, aviso):
     faixa = abrir(endereco, f"/execucoes/{id_}").html.split("<main")[0]
     assert aviso in faixa
     assert ("não medem qualidade de LLM" in abrir(endereco, "/").html) is (aviso == AVISO)
+
+
+VARIOS = {
+    "A": ("passou",) * 5 + ("falhou",) * 3 + ("nao_avaliavel",),
+    "B": ("passou",) * 2 + ("falhou",) * 7,
+}
+MEDIDA = {
+    "modelo": "ficticio-1",
+    "custo": Decimal("0.0123"),
+    "tokens_entrada": 1234,
+    "tokens_saida": 56,
+    "latencia_ms": 1500,
+}
+FORA_DO_PAPEL = [{"motivo": "inventou_fato", "turno": 1, "trecho": "TRECHO-GRAVADO"}]
+
+
+def marcar_lida(motor: Engine, id_: uuid.UUID) -> None:
+    with Session(motor) as sessao, sessao.begin():
+        conversa = sessao.scalar(select(Conversa.id).where(Conversa.execucao_id == id_).limit(1))
+        sessao.add(LeituraSimulador(conversa_id=conversa, invalido=False))
+
+
+def no_terminal(motor: Engine, id_: uuid.UUID) -> list[str]:
+    """As linhas do `crivo resumo`, sem o cabeçalho e sem as porcentagens, que não têm intervalo."""
+    with Session(motor) as sessao:
+        linhas = formatar_resumo(resumir(sessao, id_)).splitlines()
+    linhas = [re.sub(r" \([\d.,]+%\)", "", linha).strip() for linha in linhas]
+    return [linha for linha in linhas if linha and not linha.startswith(("Execução", "Estado"))]
+
+
+def conferir_com_o_terminal(resposta: Resposta, linhas: list[str]) -> None:
+    pagina = re.sub(r"[✓✕–] ", "", resposta.texto)
+    for linha in linhas:
+        if linha.startswith("Critérios: "):
+            linha = linha.removeprefix("Critérios: ").replace(",", "")
+        elif linha.startswith(("Versão ", "Agente: ")):
+            linha = linha.replace(":", "", 1)
+        assert linha in pagina, linha
+
+
+def test_completa_mostra_os_numeros_do_resumo(endereco, banco):
+    id_ = gravar(banco, vereditos=VARIOS, chamada=MEDIDA)
+    resposta = abrir(endereco, f"/execucoes/{id_}")
+    conferir_com_o_terminal(resposta, no_terminal(banco, id_))
+    with Session(banco) as sessao:
+        resumo = resumir(sessao, id_)
+    assert resumo.criterios == {"A": (10, 6, 2), "B": (4, 14, 0)}
+    for contagem in resumo.criterios.values():
+        passaram, falharam, nao_avaliaveis = contagem
+        assert re.search(
+            rf"\({sum(contagem)} em 2 conversas\) ✓ {passaram} passaram ✕ {falharam} falharam "
+            rf"– {nao_avaliaveis} não avaliáveis",
+            resposta.texto,
+        )
+    assert f"/comparar?base={id_}" in resposta.links
+    assert "Comparar com" not in resposta.texto
+    # Nem taxa nem porcentagem: sem o intervalo, elas pareceriam mais certas do que são.
+    assert "%" not in resposta.texto
+    assert "sem margem de erro" in resposta.texto
+
+
+def test_incompleta_mostra_uso_e_nenhum_resultado(endereco, banco):
+    for estado in ("rodando", "interrompida", "pausada_por_teto", "falhou", "concluida"):
+        id_ = gravar(banco, vereditos=VARIOS, estado=estado, feitas=3, chamada=MEDIDA)
+        for sufixo in ("", "?revelar=1"):
+            resposta = abrir(endereco, f"/execucoes/{id_}{sufixo}")
+            linhas = no_terminal(banco, id_)
+            assert "Pares completos: 1 de 2" in linhas
+            sem_criterio = [linha for linha in linhas if not linha.startswith("Critérios")]
+            conferir_com_o_terminal(resposta, sem_criterio)
+            assert "tokens de entrada" in resposta.texto
+            assert sem_resultado(resposta)
+            assert not [link for link in resposta.links if "comparar" in link]
+
+
+def test_desconhecido_nao_vira_zero(endereco, banco):
+    com = abrir(endereco, f"/execucoes/{gravar(banco, chamada={'modelo': 'ficticio-1'})}").texto
+    for parte in ("custo não informado", "tokens não informados", "latência não informada"):
+        assert parte in com
+    sem = abrir(endereco, f"/execucoes/{gravar(banco)}").texto
+    assert "Gasto contabilizado: não informado" in sem
+    assert "custo, tokens e latência não informados" in sem
+
+
+def test_comparar_com_outra_em_dois_cliques(endereco, banco):
+    base = gravar(banco, rotulo="base")
+    sozinha = abrir(endereco, f"/execucoes/{base}")
+    assert "Ainda não há outra execução terminada" in sozinha.texto
+    novas = [gravar(banco, rotulo=f"nova {n}") for n in range(21)]
+    gravar(banco, vereditos=A_E_B)
+    gravar(banco, estado="interrompida", feitas=1)
+    assert f"/execucoes/{base}" in abrir(endereco, "/").links
+    links = [link for link in abrir(endereco, f"/execucoes/{base}").links if "comparar" in link]
+    assert len(set(links)) == 20
+    assert set(links) < {f"/comparar?base={base}&nova={nova}" for nova in novas}
+
+
+def gemeas(banco: Engine, **campos) -> list[uuid.UUID]:
+    """Iguais em tudo que se pode ver antes da leitura, e opostas em resultado e marca."""
+    boa = {"A": ("falhou",) * 3, "B": ("passou",) * 3}
+    ruim = {"A": ("passou",) * 7, "B": ("falhou", "nao_avaliavel")}
+    return [
+        gravar(banco, modo="llm", vereditos=boa, sinais=[], chamada=MEDIDA, **campos),
+        gravar(banco, modo="llm", vereditos=ruim, sinais=FORA_DO_PAPEL, chamada=MEDIDA, **campos),
+    ]
+
+
+def sem_id(resposta: Resposta, id_: uuid.UUID) -> str:
+    return resposta.html.replace(str(id_), "ID").replace(str(id_)[:8], "ID")
+
+
+@pytest.mark.parametrize("sufixo", ["", "?revelar=", "?revelar=0", "?revelar=sim", "?revelar=01"])
+def test_nao_lida_nao_manda_nenhum_resultado(endereco, banco, sufixo):
+    boa, ruim = gemeas(banco)
+    paginas = [abrir(endereco, f"/execucoes/{id_}{sufixo}") for id_ in (boa, ruim)]
+    # Resultados opostos dão a mesma página, byte a byte: nem cor, nem ordem, nem número escapa.
+    assert sem_id(paginas[0], boa) == sem_id(paginas[1], ruim)
+    for id_, resposta in zip((boa, ruim), paginas, strict=True):
+        assert "Ninguém leu as conversas desta execução ainda." in resposta.texto
+        assert "Conversas: 4 de 4" in resposta.texto
+        assert sem_resultado(resposta)
+        for escondido in ("inventou", "GRAVAD", "inválid", "tokens", "latência", "Versão", "/comp"):
+            assert escondido not in resposta.html, escondido
+        assert f"/execucoes/{id_}?revelar=1" in resposta.links
+        assert AVISO_LLM in resposta.texto
+
+
+def test_nao_lida_nao_escapa_pelo_progresso_nem_pela_lista(endereco, banco):
+    boa, ruim = gemeas(banco)
+    andando = gemeas(banco, estado="rodando", feitas=3, criada_em=datetime.now(UTC))
+    for par in ((boa, ruim), andando):
+        for fim in ("/progresso", "/progresso?revelar=1", ""):
+            a, b = (abrir(endereco, f"/execucoes/{id_}{fim}", htmx=True) for id_ in par)
+            assert sem_id(a, par[0]) == sem_id(b, par[1])
+            assert sem_resultado(a)
+    for caminho in ("/", "/lista"):
+        html = abrir(endereco, caminho).html
+        linhas = {str(id_): html.split(f'id="e-{id_}"')[1].split("</li>")[0] for id_ in (boa, ruim)}
+        a, b = (linha.replace(id_, "").replace(id_[:8], "") for id_, linha in linhas.items())
+        assert a == b
+
+
+def test_nao_lida_em_andamento_esconde_o_uso_por_versao(endereco, banco):
+    id_ = gravar(
+        banco, modo="llm", vereditos=A_E_B, estado="interrompida", feitas=3, chamada=MEDIDA
+    )
+    fechada = abrir(endereco, f"/execucoes/{id_}")
+    assert "Resultado parcial: 3 de 4 conversas" in fechada.texto
+    assert "Gasto contabilizado" in fechada.texto
+    assert "tokens" not in fechada.html
+    aberta = abrir(endereco, f"/execucoes/{id_}?revelar=1")
+    assert "tokens de entrada" in aberta.texto
+    assert sem_resultado(aberta)
+
+
+def test_revelada_ou_lida_mostra_tudo(endereco, banco):
+    _, id_ = gemeas(banco)
+    outra = gravar(banco, modo="llm")
+    revelada = abrir(endereco, f"/execucoes/{id_}?revelar=1")
+    conferir_com_o_terminal(revelada, no_terminal(banco, id_))
+    assert "Simulador inválido: 2 de 2 conversas verificadas" in revelada.texto
+    # Todas as conversas contam à parte: a conta principal não tem amostra.
+    assert "(0 em 0 conversas) nenhum avaliado" in revelada.texto
+    assert f"/comparar?base={id_}&revelar=1" in revelada.links
+    nova = gravar(banco, modo="llm")
+    assert (
+        f"/comparar?base={outra}&nova={nova}&revelar=1"
+        in abrir(endereco, f"/execucoes/{outra}?revelar=1").links
+    )
+    marcar_lida(banco, id_)
+    lida = abrir(endereco, f"/execucoes/{id_}")
+    conferir_com_o_terminal(lida, no_terminal(banco, id_))
+    assert "Resultados escondidos" not in lida.texto
+    # Lida: o link não leva a escolha adiante, nem se ela estiver no endereço.
+    for sufixo in ("", "?revelar=1"):
+        assert f"/comparar?base={id_}" in abrir(endereco, f"/execucoes/{id_}{sufixo}").links
+
+
+def test_o_painel_so_le(endereco, banco):
+    id_ = gravar(banco)
+    with consultas(banco) as vistas:
+        for caminho in ("/", "/lista", f"/execucoes/{id_}", f"/execucoes/{id_}/progresso"):
+            assert abrir(endereco, caminho).status == 200
+    assert vistas
+    assert not [c for c in vistas if not c.lstrip().startswith(("SELECT", "WITH"))]

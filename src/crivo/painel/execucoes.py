@@ -1,5 +1,6 @@
 """Lista de execuções, progresso e página de cada uma. Só lê: iniciar e retomar são da CLI."""
 
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
@@ -13,11 +14,27 @@ from starlette.responses import Response
 
 from crivo.avisos import AVISO, escolher_aviso
 from crivo.banco.conexao import ErroBanco
-from crivo.banco.consulta import ExecucaoListada, ler_execucao, listar_execucoes
+from crivo.banco.consulta import (
+    ExecucaoListada,
+    leitura_pendente,
+    ler_execucao,
+    listar_execucoes,
+    outras_para_comparar,
+)
 from crivo.banco.leitura import _limpar
 from crivo.banco.resumo import Resumo, resumir
 from crivo.painel.app import NaoEncontrado, pagina
-from crivo.texto_resumo import _ESTADOS, _andamento, _gasto, _inteiro, _uma_linha
+from crivo.texto_resumo import (
+    _ESTADOS,
+    _andamento,
+    _conversas,
+    _criterios,
+    _gasto,
+    _inteiro,
+    _papel,
+    _simulador,
+    _uma_linha,
+)
 
 rotas = APIRouter()
 
@@ -25,6 +42,7 @@ SEM_AVANCO = timedelta(minutes=5)
 _AVISO_LISTA = (
     "As execuções marcadas como simuladas verificam a plataforma e não medem qualidade de LLM."
 )
+_PORCENTAGEM = re.compile(r" \([\d.,]+%\)")
 _QUEDAS = (ErroBanco, OperationalError, InterfaceError, EsperaEsgotada)
 DoHtmx = Annotated[str | None, Header(alias="HX-Request")]
 
@@ -45,15 +63,26 @@ def linhas(request: Request, pagina: int = 1, hx_request: DoHtmx = None) -> Resp
 
 
 @rotas.get("/execucoes/{id}")
-def execucao(request: Request, id: uuid.UUID) -> Response:
+def execucao(request: Request, id: uuid.UUID, revelar: str = "") -> Response:
     with Session(request.app.state.motor) as sessao:
         lida = _ler(sessao, id)
+        # Antes de qualquer resultado. Escondida, a página não recebe nenhum número por versão.
+        nao_lida = leitura_pendente(sessao, [id])
+        escondida = nao_lida and revelar != "1"
         resumo = _resumir(sessao, id)
+        sozinha = lida.completa and len(lida.agentes) == 1 and not escondida
+        outras = outras_para_comparar(sessao, id) if sozinha else []
     return pagina(
         request,
         "execucoes/execucao.html",
         aviso=_aviso(lida),
         e=_linha(lida),
+        escondida=escondida,
+        # Só acompanha os links de quem escolheu ver: a outra tela pergunta de novo.
+        revelar="&revelar=1" if nao_lida else "",
+        lados=[] if escondida else _lados(resumo, completa=lida.completa),
+        outras=[_linha(outra) for outra in outras],
+        lida_as=f"{datetime.now():%H:%M:%S}",
         **_progresso(lida, resumo, ao_vivo=False),
     )
 
@@ -165,6 +194,36 @@ def _progresso(lida: ExecucaoListada, resumo: Resumo, *, ao_vivo: bool) -> dict[
         "visto": _visto(lida),
         "ao_vivo": ao_vivo,
     }
+
+
+def _lados(resumo: Resumo, *, completa: bool) -> list[dict[str, Any]]:
+    """Cada versão com os textos do `crivo resumo`. Critério e marca, só depois do fim."""
+    lados = []
+    for lado, agente in resumo.agentes.items():
+        dados: dict[str, Any] = {
+            "titulo": f"Versão {lado}" if len(resumo.agentes) > 1 else "Agente",
+            "agente": agente,
+            "papeis": [_papel(uso, resumo.moeda) for uso in resumo.papeis if uso.lado == lado],
+            "criterios": None,
+            "simulador": [],
+        }
+        if completa:
+            contagem = resumo.criterios[lado]
+            conversas = resumo.concluidas // len(resumo.agentes)
+            if simulador := resumo.simulador.get(lado):
+                # As que o resumo conta à parte não entram na conta principal.
+                conversas -= simulador.invalidas + simulador.sem_avaliacao
+                # Sem o intervalo, a porcentagem pareceria mais certa do que é. Fica a contagem.
+                dados["simulador"] = [
+                    _PORCENTAGEM.sub("", linha).strip() for linha in _simulador(simulador)
+                ]
+            partes = _criterios(contagem).split(", ") if any(contagem) else []
+            dados["criterios"] = list(
+                zip(("passou", "falhou", "nao_avaliavel"), partes, strict=False)
+            )
+            dados["amostra"] = f"{_inteiro(sum(contagem))} em {_conversas(conversas)}"
+        lados.append(dados)
+    return lados
 
 
 def _visto(lida: ExecucaoListada) -> str:
