@@ -283,3 +283,77 @@ def test_modulo_nao_importa_banco_rede_nem_relogio():
         "crivo.estatistica",
         "crivo.regra",
     }
+
+
+def com_criterio(conversas, cenario, lado, repeticoes, resultado="falhou", **campos):
+    """Acrescenta o critério crítico `endereco` ao cenário e o faz falhar onde se pede."""
+    saida = []
+    for c in conversas:
+        if c.cenario == cenario:
+            aqui = c.lado == lado and c.repeticao in repeticoes
+            if not any(k.id == "endereco" for k in c.criterios):
+                novo = CriterioAvaliado("endereco", "passou", True, "")
+                c = replace(c, criterios=(*c.criterios, novo))
+            if aqui:
+                falha = CriterioAvaliado("endereco", resultado, True, f"rua {c.repeticao}")
+                c = replace(c, criterios=(c.criterios[0], falha), **campos)
+        saida.append(c)
+    return saida
+
+
+def test_uma_falha_critica_nova_aparece_sem_mudar_o_veredito():
+    # Margem larga: uma piora em 50 cabe nela, e o veredito continua o mesmo.
+    regra = RegraComparacao(margem_pp=20)
+    r = comparar(entrada(com_criterio(conjunto(IGUAIS), "c007", "B", {1, 2}), regra=regra))
+    (falha,) = r.criticas
+    assert (falha.cenario, falha.criterio, falha.conversa) == ("c007", "endereco", "c007-B-1")
+    assert (falha.evidencia, falha.repeticoes, falha.situacao) == ("rua 1", 2, "valida")
+    assert (r.veredito, r.codigo) == ("sem_regressao_relevante", 0)
+    assert comparar(entrada(com_criterio(conjunto(IGUAIS), "c007", "B", ()))).criticas == ()
+
+
+def test_melhora_em_outros_cenarios_nao_esconde_a_falha_critica():
+    conversas = com_criterio(
+        conjunto((20, "PPP", "PPP"), (30, "FFF", "PPP")), "c007", "B", {0, 1, 2}
+    )
+    r = comparar(entrada(conversas))
+    assert r.principal.media > 0.5
+    assert [f.cenario for f in r.criticas] == ["c007"]
+
+
+def test_falha_critica_que_ja_existia_nao_e_nova():
+    conversas = com_criterio(conjunto(IGUAIS), "c007", "A", {2})
+    assert comparar(entrada(com_criterio(conversas, "c007", "B", {0, 1, 2}))).criticas == ()
+    # Em outro cenário, a de A não conta; e a que A corrigiu não é falha de B.
+    assert [
+        f.cenario for f in comparar(entrada(com_criterio(conversas, "c008", "B", {0}))).criticas
+    ] == ["c008"]
+    assert comparar(entrada(conversas)).criticas == ()
+
+
+def test_falha_critica_com_cliente_invalido_diz_a_situacao():
+    invalida = {"situacao": "simulador_invalido"}
+    base = conjunto(IGUAIS)
+    so_invalida = com_criterio(base, "c007", "B", {0}, **invalida)
+    (falha,) = comparar(entrada(so_invalida)).criticas
+    assert (falha.conversa, falha.situacao) == ("c007-B-0", "simulador_invalido")
+    # Havendo uma com cliente válido, é ela que se mostra.
+    (falha,) = comparar(entrada(com_criterio(so_invalida, "c007", "B", {2}))).criticas
+    assert (falha.conversa, falha.situacao, falha.repeticoes) == ("c007-B-2", "valida", 2)
+    # A de A com cliente inválido só cobre a de B na mesma condição.
+    em_a = com_criterio(base, "c007", "A", {0}, **invalida)
+    assert comparar(entrada(com_criterio(em_a, "c007", "B", {0}, **invalida))).criticas == ()
+    assert len(comparar(entrada(com_criterio(em_a, "c007", "B", {0}))).criticas) == 1
+
+
+def test_critico_nao_avaliavel_ou_falha_comum_nao_e_falha_critica():
+    conversas = com_criterio(conjunto(IGUAIS), "c007", "B", {0}, "nao_avaliavel")
+    assert comparar(entrada(conversas)).criticas == ()
+    assert comparados(*DEZ_INVERTIDOS).criticas == ()
+
+
+def test_quando_as_falhas_criticas_sao_listadas():
+    conversas = com_criterio(conjunto((3, "PP", "PP")), "c001", "B", {0})
+    assert len(comparar(entrada(conversas)).criticas) == 1
+    assert len(comparar(entrada(conversas, regra=None)).criticas) == 1
+    assert comparar(entrada(conversas, total=13)).criticas == ()

@@ -9,7 +9,7 @@ Não dar para afirmar é um resultado, e não uma falha: na dúvida, o veredito 
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
 from typing import Literal, get_args
@@ -92,6 +92,18 @@ class LadoComparado:
 
 
 @dataclass(frozen=True)
+class FalhaCritica:
+    """Critério crítico que falhou em B e não em A, no mesmo cenário."""
+
+    cenario: str
+    criterio: str
+    conversa: str  # a primeira de B em que falhou, de preferência com cliente válido
+    evidencia: str
+    repeticoes: int  # em quantas conversas de B falhou
+    situacao: Situacao
+
+
+@dataclass(frozen=True)
 class Comparacao:
     veredito: NomeVeredito
     motivos: tuple[Motivo, ...]
@@ -102,6 +114,8 @@ class Comparacao:
     principal: Intervalo | None
     contando_perdidas: Intervalo | None
     faltam: int | None  # nunca zero nem negativo
+    # Cada uma aparece por si: a melhora de outro critério, ou da média, não a esconde.
+    criticas: tuple[FalhaCritica, ...]
 
     @property
     def codigo(self) -> int:
@@ -203,6 +217,29 @@ def _lado(
     )
 
 
+def _falhas(conversas: Iterable[ConversaAvaliada], criterio: str) -> list[FalhaCritica]:
+    achadas = [
+        FalhaCritica(c.cenario, criterio, c.id, avaliado.evidencia, 0, c.situacao)
+        for c in conversas
+        for avaliado in c.criterios
+        if avaliado.id == criterio and avaliado.resultado == "falhou"
+    ]
+    # A ordenação é estável: entre as de cliente válido, fica a da primeira repetição.
+    return sorted(achadas, key=lambda falha: falha.situacao != "valida")
+
+
+def _criticas(grupos: Mapping[str, _PorLado]) -> tuple[FalhaCritica, ...]:
+    novas = []
+    for lados in grupos.values():
+        criterios = (lados["B"] or lados["A"])[0].criterios
+        for criterio in sorted(c.id for c in criterios if c.critico):
+            em_a, em_b = _falhas(lados["A"], criterio), _falhas(lados["B"], criterio)
+            # Falha de A com cliente inválido não esconde uma de B com cliente válido.
+            if em_b and (not em_a or em_b[0].situacao == "valida" != em_a[0].situacao):
+                novas.append(replace(em_b[0], repeticoes=len(em_b)))
+    return tuple(novas)
+
+
 def _concluir(intervalo: Intervalo, margem: float) -> NomeVeredito:
     # A margem vem primeiro: queda detectável, mas menor que ela, não é regressão relevante.
     if intervalo.inferior > -margem:
@@ -234,6 +271,7 @@ def comparar(entrada: Entrada) -> Comparacao:
             principal=None,
             contando_perdidas=None,
             faltam=None,
+            criticas=(),
         )
 
     grupos = _por_cenario(entrada.conversas)
@@ -279,4 +317,5 @@ def comparar(entrada: Entrada) -> Comparacao:
         principal=principal,
         contando_perdidas=contando_perdidas,
         faltam=max(faltam, default=None),
+        criticas=_criticas(grupos),
     )
