@@ -120,7 +120,9 @@ def criar_execucao(
     precos: dict[str, Any] | None = None,
     modo: ModoExecucao = "simulado",
     simulador: dict[str, Any] | None = None,
+    regra: dict[str, Any] | None = None,
 ) -> Execucao:
+    """`regra` é a da comparação e não muda depois. None = a execução não tem regra."""
     if "A" not in lados:
         raise ValueError("A execução precisa do lado A.")
     execucao = Execucao(
@@ -133,6 +135,7 @@ def criar_execucao(
         precos=precos,
         modo=modo,
         simulador=simulador,
+        regra=regra,
         lados=[ExecucaoLado(lado=lado, **vars(dados)) for lado, dados in sorted(lados.items())],
     )
     sessao.add(execucao)

@@ -68,6 +68,8 @@ from crivo.participantes import (
 )
 from crivo.precos import PERFIL_ROTEIRO, PerfilChamada, TabelaPrecos, conferir_declaracao
 from crivo.rede import Politica
+from crivo.regra import RegraComparacao
+from crivo.regra import para_json as regra_para_json
 from crivo.usuario_simulado import UsuarioRoteirizado
 
 # A coluna é BIGINT com sinal.
@@ -112,6 +114,8 @@ class ConfigExecucao:
     teto: Decimal | None = None
     precos: TabelaPrecos | None = None
     simulador: ConfigSimulador | None = None  # None = o cliente segue o roteiro
+    # Gravada mesmo só com o lado A: a execução pode servir de base depois.
+    regra: RegraComparacao = RegraComparacao()
 
 
 @dataclass(frozen=True)
@@ -245,6 +249,7 @@ def criar(
                 simulador=(
                     None if config.simulador is None else simulador_para_json(config.simulador)
                 ),
+                regra=regra_para_json(config.regra),
                 **({} if precos is None else {"moeda": precos.moeda, "precos": precos.para_json()}),
             ).id
             planejadas = planejar_tarefas(
