@@ -1,0 +1,16 @@
+{# Pedaços iguais em todas as telas: {% from "partes.html" import resultado, nao_lida %} #}
+
+{% macro resultado(valor) %}
+{% set simbolo, palavra = {"passou": ("✓", "Passou"), "falhou": ("✕", "Falhou"), "nao_avaliavel": ("–", "Não avaliável")}[valor] %}
+<span class="resultado {{ valor }}"><span aria-hidden="true">{{ simbolo }}</span> {{ palavra }}</span>
+{%- endmacro %}
+
+{# No lugar dos resultados de uma execução com LLM que ninguém leu. `endereco` é o da própria
+   página com revelar=1. Quem usa não pode mandar nenhum número junto. #}
+{% macro nao_lida(endereco) %}
+<section class="nao-lida" aria-labelledby="nao-lida">
+<h2 id="nao-lida">Resultados escondidos</h2>
+<p>Ninguém leu as conversas desta execução ainda. Se você vai lê-las, não abra os resultados antes.</p>
+<p><a class="botao" href="{{ endereco }}">Mostrar mesmo assim</a></p>
+</section>
+{%- endmacro %}

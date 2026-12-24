@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="htmx-config" content='{"allowEval": false, "allowScriptTags": false, "includeIndicatorStyles": false, "selfRequestsOnly": true, "historyCacheSize": 0}'>
+<title>{% block titulo %}{% endblock %} · Crivo</title>
+<link rel="icon" type="image/svg+xml" href="/estaticos/icone.svg">
+<link rel="stylesheet" href="/estaticos/estilo.css">
+{# CSS só de uma tela: um link para /estaticos/NOME.css #}
+{% block estilo %}{% endblock %}
+<script src="/estaticos/htmx.min.js" defer></script>
+</head>
+<body>
+<a class="pular" href="#conteudo">Ir para o conteúdo</a>
+<header class="topo">
+<div class="largura">
+<a class="marca" href="/"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="6.6" r="1.5"/><circle cx="12" cy="17.4" r="1.5"/><circle cx="7.3" cy="9.3" r="1.5"/><circle cx="16.7" cy="9.3" r="1.5"/><circle cx="7.3" cy="14.7" r="1.5"/><circle cx="16.7" cy="14.7" r="1.5"/></svg>Crivo</a>
+<nav aria-label="Principal">
+<a href="/"{% if caminho == "/" or caminho.startswith(("/execucoes", "/comparar")) %} aria-current="true"{% endif %}>Execuções</a>
+<a href="/rotular"{% if caminho.startswith("/rotular") %} aria-current="true"{% endif %}>Rotular</a>
+</nav>
+</div>
+</header>
+{% if aviso %}
+<aside class="aviso" aria-label="Aviso"><p class="largura"><strong>Atenção.</strong> {{ aviso }}</p></aside>
+{% endif %}
+<main id="conteudo" class="largura" tabindex="-1">
+{% block conteudo %}{% endblock %}
+</main>
+</body>
+</html>
