@@ -1,0 +1,46 @@
+/* Lista de execuções e página de cada uma. */
+
+.execucoes { margin: 0; padding: 0; list-style: none; background: var(--papel); border: 1px solid var(--linha); }
+.execucoes li {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) minmax(0, 3fr);
+  gap: .5rem 2rem;
+  max-width: none;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--linha);
+}
+.execucoes li:last-child { border-bottom: 0; }
+.execucoes li > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; overflow-wrap: anywhere; }
+.quem a { font-size: 1.1rem; font-weight: 600; }
+.situacao { font-variant-numeric: tabular-nums; }
+
+/* O furo da peneira: cheio enquanto roda, vazado quando parou. A palavra vem sempre ao lado. */
+.estado { font-weight: 600; }
+.estado::before {
+  content: "";
+  display: inline-block;
+  width: .7em;
+  height: .7em;
+  margin-right: .45em;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+.estado.rodando { color: var(--ligacao); }
+.estado.rodando::before, .estado.concluida::before { background: currentColor; }
+
+.paginas { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-top: 1.25rem; }
+.voltar { margin: 0 0 .5rem; }
+
+.ficha { display: flex; flex-wrap: wrap; gap: .75rem 2.5rem; margin: 0 0 1.5rem; }
+.ficha dt { color: var(--apoio); font-size: .9rem; }
+.ficha dd { margin: 0; overflow-wrap: anywhere; }
+
+.andamento { position: relative; }
+.andamento progress { max-width: none; }
+.fatos { display: flex; flex-wrap: wrap; gap: .25rem 2rem; margin: .5rem 0 1rem; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.queda { padding: .6rem .9rem; border: 2px solid var(--falhou); }
+pre { max-width: 100%; margin: .5rem 0 1rem; padding: .75rem 1rem; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fundo); border: 1px solid var(--linha); }
+
+/* Só aparece se a resposta demorar; piscar a cada dois segundos distrairia. */
+.consultando { position: absolute; top: 1.25rem; right: 1.25rem; margin: 0; visibility: hidden; }
+.htmx-request .consultando { visibility: visible; transition: visibility 0s .6s; }

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block titulo %}Execuções{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/execucoes.css">{% endblock %}
+{% block conteudo %}
+<h1>Execuções</h1>
+{% include "execucoes/linhas.html" %}
+{% if numero > 1 or continua %}
+<nav class="paginas" aria-label="Páginas da lista">
+{% if numero > 1 %}<a href="/?pagina={{ numero - 1 }}" rel="prev">Mais novas</a>{% endif %}
+<span class="apoio">Página {{ numero }}</span>
+{% if continua %}<a href="/?pagina={{ numero + 1 }}" rel="next">Mais antigas</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block titulo %}{{ e.nome }}{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/execucoes.css">{% endblock %}
+{% block conteudo %}
+<p class="voltar"><a href="/">Execuções</a></p>
+<h1>{{ e.nome }}</h1>
+<dl class="ficha">
+<div><dt>Criada em</dt><dd><time datetime="{{ e.criada_iso }}">{{ e.criada_em }}</time></dd></div>
+<div><dt>Cliente</dt><dd>{{ e.cliente }}</dd></div>
+<div><dt>Id</dt><dd><code>{{ e.id }}</code></dd></div>
+</dl>
+<div aria-live="polite">
+{% include "execucoes/progresso.html" %}
+</div>
+{% if e.estado == "rodando" %}
+<noscript><p>Sem JavaScript, recarregue a página para ver o andamento.</p></noscript>
+{% endif %}
+{% endblock %}

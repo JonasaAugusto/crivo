@@ -1,0 +1,28 @@
+{# Sem hx-trigger, a página para de perguntar: é o que acontece quando a execução termina. #}
+<section id="andamento" class="papel andamento" aria-labelledby="titulo-andamento"{% if e.estado == "rodando" %} hx-get="/execucoes/{{ e.id }}/progresso?visto={{ visto }}" hx-trigger="every {{ "30s" if e.parada_desde else "2s" }}" hx-swap="outerHTML" hx-include="this"{% endif %}>
+<h2 id="titulo-andamento"><span class="estado {{ e.estado }}">{{ e.estado_texto|capitalize }}</span></h2>
+<p id="queda" hidden></p>
+{% if e.total and not e.completa %}
+<progress max="{{ e.total }}" value="{{ e.concluidas }}" aria-label="Conversas concluídas"></progress>
+{% endif %}
+<ul class="fatos">
+<li>{{ andamento }}</li>
+{% if pares %}<li>Pares completos: {{ pares }}</li>{% endif %}
+<li>{{ gasto|texto }}</li>
+</ul>
+{% if e.motivo %}<p>Motivo: {{ e.motivo|texto }}</p>{% endif %}
+{% if e.parada_desde %}
+<p>Sem avanço desde {{ e.parada_desde }}; o processo pode ter parado. Se parou, continue no terminal com:</p>
+{% elif e.estado == "pausada_por_teto" %}
+<p>Para continuar, troque VALOR por um teto maior e rode no terminal:</p>
+{% elif e.estado in ("interrompida", "falhou") %}
+<p>Para continuar, depois de corrigir a causa se for o caso, rode no terminal:</p>
+{% endif %}
+{% if e.parada_desde or e.estado in ("pausada_por_teto", "interrompida", "falhou") %}
+<pre><code>uv run crivo retomar {{ e.id }}{% if e.estado == "pausada_por_teto" %} --teto VALOR{% endif %}</code></pre>
+{% endif %}
+{% if ao_vivo and e.estado != "rodando" %}
+<p><a id="ver-resultado" class="botao" href="/execucoes/{{ e.id }}">{{ "Ver o resultado" if e.completa else "Ver a página atualizada" }}</a></p>
+{% endif %}
+{% if e.estado == "rodando" %}<p class="consultando apoio" aria-hidden="true">Consultando o banco…</p>{% endif %}
+</section>
