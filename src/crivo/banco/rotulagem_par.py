@@ -3,6 +3,9 @@
 Um par são duas rodadas de `rotulagem.py`, uma por critério, com as mesmas conversas na mesma
 ordem, para a mesma pessoa. A cegueira é a de lá: `ParCego` não tem campo para a versão do agente,
 o veredito nem o que o juiz respondeu, e nada daqui os lê. Nenhuma função daqui faz commit.
+
+A primeira rodada do par tem sempre o menor id: assim, a ordem das perguntas é fixa, e o painel não
+precisa carregar o juiz para conferi-la.
 """
 
 import hashlib
@@ -12,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import pairwise
 from statistics import median
+from typing import TYPE_CHECKING
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -26,7 +30,9 @@ from crivo.banco.rotulagem import (
     ler_item,
 )
 from crivo.contratos import Papel, Resultado
-from crivo.juiz import CRITERIOS_JUIZ, CriterioJuiz
+
+if TYPE_CHECKING:
+    from crivo.juiz import CriterioJuiz
 
 PAUSA = timedelta(minutes=5)  # acima disso, a pessoa parou
 MINIMO_INTERVALOS = 5
@@ -66,15 +72,15 @@ def criar_par(
     sessao: Session,
     execucao_id: uuid.UUID,
     *,
-    criterios: tuple[CriterioJuiz, CriterioJuiz],
+    criterios: "tuple[CriterioJuiz, CriterioJuiz]",
     anotador: str,
     conversas: Sequence[uuid.UUID],
 ) -> tuple[uuid.UUID, uuid.UUID]:
     """Grava as duas rodadas ou nenhuma. A escolha das conversas é de quem chama; a ordem, não."""
+    from crivo.juiz import CRITERIOS_JUIZ
+
     _conferir_apelido(anotador, "O apelido de quem responde")
-    if any(CRITERIOS_JUIZ.get(c.id) != c for c in criterios) or not _em_ordem(
-        *(c.id for c in criterios)
-    ):
+    if criterios != tuple(c for c in CRITERIOS_JUIZ.values() if c in criterios):
         raise ErroRotulagem("Os critérios precisam ser dois dos que o juiz usa, na ordem dele.")
     if not 1 <= len(conversas) <= QUANTIDADE_MAXIMA:
         raise ErroRotulagem(f"A quantidade de conversas deve ser de 1 a {QUANTIDADE_MAXIMA}.")
@@ -103,26 +109,26 @@ def criar_par(
         return hashlib.sha256(f"{execucao_id}:par:{id_}".encode()).digest()
 
     ordenadas = sorted(conversas, key=sorte)
+    primeira, segunda = sorted((uuid.uuid4(), uuid.uuid4()))
     # Se a segunda for recusada, a primeira também sai, mesmo que quem chama siga em frente.
     with sessao.begin_nested():
-        primeira, segunda = (
-            _criar_rodada(sessao, execucao_id, criterio, anotador, ordenadas)
-            for criterio in criterios
-        )
+        for id_, criterio in zip((primeira, segunda), criterios, strict=True):
+            _criar_rodada(sessao, id_, execucao_id, criterio, anotador, ordenadas)
     return primeira, segunda
 
 
 def _criar_rodada(
     sessao: Session,
+    id_: uuid.UUID,
     execucao_id: uuid.UUID,
-    criterio: CriterioJuiz,
+    criterio: "CriterioJuiz",
     anotador: str,
     conversas: Sequence[uuid.UUID],
-) -> uuid.UUID:
+) -> None:
     rodada = sessao.scalar(
         insert(RodadaRotulo)
         .values(
-            id=uuid.uuid4(),
+            id=id_,
             execucao_id=execucao_id,
             criterio=criterio.id,
             pergunta=criterio.pergunta,
@@ -149,24 +155,18 @@ def _criar_rodada(
             for ordem, conversa in enumerate(conversas, 1)
         ],
     )
-    return rodada
-
-
-def _em_ordem(primeiro: str, segundo: str) -> bool:
-    """A ordem das perguntas é a mesma em todo par, para toda pessoa."""
-    ordem = list(CRITERIOS_JUIZ)
-    return primeiro in ordem and segundo in ordem and ordem.index(primeiro) < ordem.index(segundo)
 
 
 def ler_andamento(sessao: Session, primeira: uuid.UUID, segunda: uuid.UUID) -> AndamentoPar | None:
     """Nulo se as duas rodadas não formarem par."""
+    if primeira >= segunda:
+        return None
     lidas = {
         rodada.id: rodada
         for rodada in sessao.execute(
             select(
                 RodadaRotulo.id,
                 RodadaRotulo.execucao_id,
-                RodadaRotulo.criterio,
                 RodadaRotulo.anotador,
             ).where(RodadaRotulo.id.in_((primeira, segunda)))
         )
@@ -174,9 +174,7 @@ def ler_andamento(sessao: Session, primeira: uuid.UUID, segunda: uuid.UUID) -> A
     if len(lidas) != 2:
         return None
     uma, outra = lidas[primeira], lidas[segunda]
-    if (uma.execucao_id, uma.anotador) != (outra.execucao_id, outra.anotador) or not _em_ordem(
-        uma.criterio, outra.criterio
-    ):
+    if (uma.execucao_id, uma.anotador) != (outra.execucao_id, outra.anotador):
         return None
     diferente = sessao.scalar(
         select(RotuloHumano.ordem)

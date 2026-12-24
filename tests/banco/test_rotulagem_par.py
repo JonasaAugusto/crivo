@@ -275,7 +275,11 @@ def test_mesma_pessoa_com_outra_ordem_nao_forma_par(motor):
         rodadas = []
         for criterio, conversas in zip(CRITERIOS, (ids, ids[::-1]), strict=True):
             rodada = RodadaRotulo(
-                execucao_id=execucao, criterio=criterio.id, pergunta="P?", anotador=QUEM
+                id=uuid.UUID(int=len(rodadas) + 1),
+                execucao_id=execucao,
+                criterio=criterio.id,
+                pergunta="P?",
+                anotador=QUEM,
             )
             sessao.add(rodada)
             sessao.flush()
