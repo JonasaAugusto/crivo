@@ -168,6 +168,16 @@ class Comparacao:
         )
 
 
+@dataclass(frozen=True)
+class CenarioComparado:
+    cenario: str
+    # Proporção de conversas aprovadas; None = nenhuma conversa válida naquele lado.
+    a: float | None
+    b: float | None
+    situacao: Literal["piorou", "igual", "melhorou", "fora"]
+    repeticao: int  # a mais útil para abrir
+
+
 # As conversas de um cenário em cada lado.
 _PorLado = Mapping[Lado, list[ConversaAvaliada]]
 
@@ -221,19 +231,20 @@ def _por_cenario(conversas: Iterable[ConversaAvaliada]) -> dict[str, _PorLado]:
     return dict(grupos)
 
 
+def _taxa(conversas: Iterable[ConversaAvaliada], *, contar_perdidas: bool) -> Fraction | None:
+    contam = [c for c in conversas if contar_perdidas or _perda(c) is None]
+    return Fraction(sum(map(_aprovada, contam)), len(contam)) if contam else None
+
+
 def _taxas(
     grupos: Mapping[str, _PorLado], *, contar_perdidas: bool
 ) -> dict[str, tuple[Fraction, Fraction]]:
     """Taxa de A e de B em cada cenário que tem conversa nos dois lados."""
     taxas = {}
     for cenario, lados in grupos.items():
-        par = []
-        for lado in _LADOS:
-            contam = [c for c in lados[lado] if contar_perdidas or _perda(c) is None]
-            if contam:
-                par.append(Fraction(sum(map(_aprovada, contam)), len(contam)))
-        if len(par) == 2:
-            taxas[cenario] = (par[0], par[1])
+        a, b = (_taxa(lados[lado], contar_perdidas=contar_perdidas) for lado in _LADOS)
+        if a is not None and b is not None:
+            taxas[cenario] = (a, b)
     return taxas
 
 
@@ -485,3 +496,50 @@ def comparar(entrada: Entrada) -> Comparacao:
         criticas=criticas,
         secundarias=_secundarias(grupos),
     )
+
+
+def cenarios_comparados(entrada: Entrada) -> tuple[CenarioComparado, ...]:
+    """Cada cenário com as taxas que entram na diferença principal, do pior para o melhor.
+
+    Primeiro os que pioraram, da maior queda para a menor; depois os que ficaram fora da conta, os
+    que melhoraram e os iguais. Vazio se a execução estiver incompleta, como em `comparar`.
+    """
+    _conferir(entrada.conversas)
+    if len(entrada.conversas) < entrada.total:
+        return ()
+    grupos = _por_cenario(entrada.conversas)
+    taxas = _taxas(grupos, contar_perdidas=False)
+    ordenados = []
+    for cenario, lados in grupos.items():
+        a, b = (_taxa(lados[lado], contar_perdidas=False) for lado in _LADOS)
+        diferenca = Fraction()
+        if cenario not in taxas:
+            grupo, situacao = 1, "fora"
+        elif diferenca := b - a:
+            grupo, situacao = (0, "piorou") if diferenca < 0 else (2, "melhorou")
+        else:
+            grupo, situacao = 3, "igual"
+        comparado = CenarioComparado(
+            cenario=cenario,
+            a=None if a is None else float(a),
+            b=None if b is None else float(b),
+            situacao=situacao,
+            repeticao=_repeticao_a_abrir(lados),
+        )
+        ordenados.append(((grupo, diferenca, cenario), comparado))
+    return tuple(comparado for _, comparado in sorted(ordenados, key=lambda par: par[0]))
+
+
+def _repeticao_a_abrir(lados: _PorLado) -> int:
+    """A primeira que melhor explica a queda. A conversa perdida de B só serve se não há falha."""
+    aprovadas_em_a = {c.repeticao for c in lados["A"] if _aprovada(c)}
+    nao_aprovadas = [c for c in lados["B"] if not _aprovada(c)]
+    falhas = [c.repeticao for c in nao_aprovadas if _perda(c) is None]
+    perdidas = [c.repeticao for c in nao_aprovadas if _perda(c) is not None]
+    candidatas = (
+        [r for r in falhas if r in aprovadas_em_a],
+        falhas,
+        [r for r in perdidas if r in aprovadas_em_a],
+        [c.repeticao for lado in _LADOS for c in lados[lado]],
+    )
+    return min(next(filter(None, candidatas)))

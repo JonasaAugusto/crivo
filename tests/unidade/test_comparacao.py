@@ -10,11 +10,13 @@ import pytest
 from crivo import comparacao
 from crivo.comparacao import (
     EXPLICACOES,
+    CenarioComparado,
     Comparacao,
     ConversaAvaliada,
     CriterioAvaliado,
     Entrada,
     Motivo,
+    cenarios_comparados,
     comparar,
 )
 from crivo.regra import RegraComparacao
@@ -581,3 +583,79 @@ def test_quando_as_secundarias_aparecem():
     conversas = conjunto((3, "PP", "PP"))
     assert len(comparar(entrada(conversas, regra=None)).secundarias) == 3
     assert comparar(entrada(conversas, total=13)).secundarias == ()
+
+
+def cenarios(*grupos: tuple[int, str, str], **campos) -> tuple[CenarioComparado, ...]:
+    return cenarios_comparados(entrada(conjunto(*grupos), **campos))
+
+
+def test_cenarios_do_pior_para_o_melhor():
+    lidos = cenarios(
+        (1, "PP", "PP"),  # c000
+        (1, "FF", "PP"),
+        (1, "PP", "PF"),
+        (1, "PP", "II"),
+        (2, "PP", "FF"),  # c004 e c005: empate
+        (1, "FF", "PF"),
+        (1, "EE", "FF"),
+        (1, "FF", "FF"),
+    )
+    assert [(c.cenario, c.a, c.b, c.situacao) for c in lidos] == [
+        ("c004", 1, 0, "piorou"),
+        ("c005", 1, 0, "piorou"),
+        ("c002", 1, 0.5, "piorou"),
+        ("c003", 1, None, "fora"),
+        ("c007", None, 0, "fora"),
+        ("c006", 0, 0.5, "melhorou"),
+        ("c001", 0, 1, "melhorou"),
+        ("c000", 1, 1, "igual"),
+        ("c008", 0, 0, "igual"),
+    ]
+
+
+def test_cenarios_batem_com_a_comparacao():
+    sorteio = random.Random(5)  # noqa: S311
+    for letras in ("PF", "PFINE"):
+        for _ in range(30):
+            grupos = [
+                (1, "".join(sorteio.choices(letras, k=3)), "".join(sorteio.choices(letras, k=3)))
+                for _ in range(20)
+            ]
+            conversas = conjunto(*grupos)
+            r, lidos = comparar(entrada(conversas)), cenarios_comparados(entrada(conversas))
+            contam = [c for c in lidos if c.situacao != "fora"]
+            assert sum(c.b - c.a for c in contam) / len(contam) == pytest.approx(r.principal.media)
+            assert sum(c.a for c in contam) / len(contam) == pytest.approx(r.lados["A"].taxa)
+            assert sum(c.b for c in contam) / len(contam) == pytest.approx(r.lados["B"].taxa)
+            assert len(contam) == r.cenarios
+            assert tuple(c.cenario for c in lidos if c.situacao == "fora") == r.fora
+            for c in contam:
+                sinal = "piorou" if c.b < c.a else "melhorou" if c.b > c.a else "igual"
+                assert c.situacao == sinal
+            sorteio.shuffle(conversas)
+            assert cenarios_comparados(entrada(conversas)) == lidos
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "repeticao"),
+    [
+        ("PPP", "PFF", 1),
+        ("FPP", "FPF", 2),  # a primeira falha de B também falhou em A
+        ("FFP", "PFP", 1),  # B só falhou onde A também falhou
+        ("PPP", "IPF", 2),  # a falha explica a queda; o cliente inválido, não
+        ("PIP", "NFP", 1),  # sem A aprovada ao lado, ainda vale a falha
+        ("FPP", "PNN", 1),  # só perdas: a primeira em que A foi aprovada
+        ("PPP", "PPP", 0),
+        ("FFF", "PPP", 0),
+    ],
+)
+def test_repeticao_que_melhor_explica(a, b, repeticao):
+    (lido,) = cenarios((1, a, b))
+    assert lido.repeticao == repeticao
+
+
+def test_cenarios_de_execucao_incompleta_ou_sem_regra():
+    assert cenarios((3, "PP", "FF"), total=13) == ()
+    assert len(cenarios((3, "PP", "FF"), regra=None)) == 3
+    with pytest.raises(ValueError, match="Conversa repetida"):
+        cenarios_comparados(entrada([conversa("c", "A", 1)] * 2))
