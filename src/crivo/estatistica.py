@@ -162,3 +162,19 @@ def troca_de_sinais(
         soma = sum(bloco[b % len(bloco)] for bloco, b in zip(blocos, sinais, strict=True))
         extremos += abs(soma) >= limiar
     return (extremos + 1) / (sorteios + 1)
+
+
+def holm(valores_p: Sequence[float]) -> list[float]:
+    """Valores p ajustados por Holm (1979), na ordem recebida.
+
+    Vale sob qualquer dependência entre as métricas. O menor é multiplicado pela quantidade de
+    testes, o seguinte por um a menos, e assim por diante, sem nunca diminuir nem passar de 1.
+    """
+    if not all(0 <= p <= 1 for p in valores_p):
+        raise ValueError("Todo valor p precisa ficar entre 0 e 1")
+    ajustados = [0.0] * len(valores_p)
+    maior = 0.0
+    for posicao, indice in enumerate(sorted(range(len(valores_p)), key=lambda i: valores_p[i])):
+        maior = max(maior, min(1.0, (len(valores_p) - posicao) * valores_p[indice]))
+        ajustados[indice] = maior
+    return ajustados

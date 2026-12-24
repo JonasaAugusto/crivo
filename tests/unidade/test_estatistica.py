@@ -4,7 +4,7 @@ from fractions import Fraction
 
 import pytest
 
-from crivo.estatistica import intervalo_t, limite_binomial, quantil_t, troca_de_sinais
+from crivo.estatistica import holm, intervalo_t, limite_binomial, quantil_t, troca_de_sinais
 
 # Dados do sono, de Student (1908): horas a mais com o remédio 2 em relação ao 1, por paciente.
 # Calculados do conjunto `sleep` do R:
@@ -187,3 +187,22 @@ def test_troca_de_sinais_recusa_valores_que_nao_servem(valores):
 def test_troca_de_sinais_exige_sorteio():
     with pytest.raises(ValueError):
         troca_de_sinais([1.0], sorteios=0)
+
+
+def test_holm_na_ordem_recebida():
+    # 0,005 x 4 = 0,02; 0,01 x 3 = 0,03; 0,03 x 2 = 0,06; 0,04 x 1 não pode ficar abaixo de 0,06.
+    # É a mesma conta do R: pmin(1, cummax((n + 1 - i) * p[o]))[ro], em p.adjust.
+    assert holm([0.01, 0.04, 0.03, 0.005]) == pytest.approx([0.03, 0.06, 0.06, 0.02])
+
+
+def test_holm_nos_extremos():
+    assert holm([]) == []
+    assert holm([0.2]) == [0.2]
+    assert holm([0.9, 0.8]) == [1, 1]
+    assert holm([0.02, 0.02]) == pytest.approx([0.04, 0.04])
+
+
+@pytest.mark.parametrize("p", [-0.1, 1.1, math.nan])
+def test_holm_recusa_o_que_nao_e_probabilidade(p):
+    with pytest.raises(ValueError):
+        holm([0.5, p])
