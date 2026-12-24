@@ -543,3 +543,157 @@ def _repeticao_a_abrir(lados: _PorLado) -> int:
         [c.repeticao for lado in _LADOS for c in lados[lado]],
     )
     return min(next(filter(None, candidatas)))
+
+
+# O juiz por LLM. Só pode reprovar: nada daqui aprova nem troca "não dá para afirmar" por aprovação.
+
+RespostaJuiz = Literal["passou", "falhou", "sem_resposta"]
+SituacaoJuiz = Literal["reprova", "sem_efeito", "nao_calibrado"]
+MotivoJuiz = Literal[
+    "nao_declarado",
+    "comparacao_sem_condicao",
+    "faltam_julgamentos",
+    "muitas_sem_resposta",
+    "queda_nao_mostrada",
+]
+EXPLICACOES_JUIZ: dict[MotivoJuiz, str] = {
+    "nao_declarado": "O critério não foi declarado antes da primeira conversa, com "
+    "`crivo rodar --criterio-juiz`. É só informativo.",
+    "comparacao_sem_condicao": "A comparação principal não tem condição de decidir nada: veja os "
+    "motivos dela.",
+    "faltam_julgamentos": "Falta julgar conversas com esta versão do juiz. Os números só aparecem "
+    "quando não faltar nenhuma.",
+    "muitas_sem_resposta": "O juiz ficou sem resposta válida em conversas demais de pelo menos um "
+    "dos lados.",
+    "queda_nao_mostrada": "O intervalo não mostra uma queda maior que a margem.",
+}
+SEM_RESPOSTA_MAXIMA_PCT = 20  # por lado; convenção do projeto
+_IMPEDEM_O_JUIZ: frozenset[Motivo] = frozenset(
+    {"incompleta", "sem_regra", "poucos_cenarios", "perda_alta", "cliente_nao_aprovado"}
+)
+
+
+@dataclass(frozen=True)
+class ConversaJulgada:
+    id: str
+    cenario: str
+    lado: Lado
+    valida: bool  # False = o cliente simulado falhou: fica fora da conta, como na principal
+    resposta: RespostaJuiz | None  # None = falta julgar
+
+
+@dataclass(frozen=True)
+class EntradaJuiz:
+    criterio: str
+    conversas: tuple[ConversaJulgada, ...]  # todas as da comparação, julgadas ou não
+    nao_calibrado: tuple[str, ...]  # os motivos; vazio = calibrado para esta versão do juiz
+
+
+@dataclass(frozen=True)
+class LadoJulgado:
+    conversas: int  # as válidas
+    passou: int
+    falhou: int
+    sem_resposta: int
+
+
+@dataclass(frozen=True)
+class ResultadoJuiz:
+    criterio: str
+    situacao: SituacaoJuiz
+    nao_calibrado: tuple[str, ...]
+    motivos: tuple[MotivoJuiz, ...]  # tudo o que impede de reprovar, além da calibração
+    faltam: int  # conversas sem julgamento
+    lados: dict[Lado, LadoJulgado]  # vazio se faltar algum julgamento ou a execução não terminou
+    intervalo: Intervalo | None
+    confianca_pct: float
+
+
+def comparar_juiz(
+    base: Comparacao, entradas: Iterable[EntradaJuiz], regra: RegraComparacao | None
+) -> tuple[ResultadoJuiz, ...]:
+    """O que cada critério do juiz mostra, e se ele pode reprovar. `base` não muda.
+
+    Para reprovar, até o melhor caso do intervalo precisa ser uma queda maior que a margem. É mais
+    que o exigido da métrica principal, porque o juiz também erra.
+    """
+    entradas = tuple(entradas)
+    if len({entrada.criterio for entrada in entradas}) != len(entradas):
+        raise ValueError("Há critério do juiz repetido")
+    declarados = () if regra is None else regra.criterios_juiz
+    # Dois critérios são duas chances de alarme falso: cada um usa metade dela (Bonferroni).
+    confianca = 1 - 0.05 / max(1, len(declarados))
+    return tuple(
+        _julgar_criterio(base, entrada, regra, entrada.criterio in declarados, confianca)
+        for entrada in entradas
+    )
+
+
+def codigo_com_juiz(base: Comparacao, resultados: Iterable[ResultadoJuiz]) -> int:
+    """1 se algum critério reprova. Se não, o código da comparação principal, sem tocar nele."""
+    reprova = any(resultado.situacao == "reprova" for resultado in resultados)
+    return CODIGOS["regressao"] if reprova else base.codigo
+
+
+def _julgar_criterio(
+    base: Comparacao,
+    entrada: EntradaJuiz,
+    regra: RegraComparacao | None,
+    declarado: bool,
+    confianca: float,
+) -> ResultadoJuiz:
+    motivos: list[MotivoJuiz] = [] if declarado else ["nao_declarado"]
+    if regra is None or _IMPEDEM_O_JUIZ & set(base.motivos):
+        motivos.append("comparacao_sem_condicao")
+    # A que nem chegou aqui também falta: sem ela, a taxa seria de uma parte escolhida.
+    previstas = sum(lado.conversas for lado in base.lados.values())
+    faltam = sum(c.resposta is None for c in entrada.conversas)
+    faltam += max(0, previstas - len(entrada.conversas))
+    if faltam:
+        motivos.append("faltam_julgamentos")
+    lados: dict[Lado, LadoJulgado] = {}
+    intervalo = None
+    if base.lados and not faltam:
+        validas = [c for c in entrada.conversas if c.valida]
+        for lado in _LADOS:
+            respostas = Counter(c.resposta for c in validas if c.lado == lado)
+            lados[lado] = LadoJulgado(
+                conversas=respostas.total(),
+                passou=respostas["passou"],
+                falhou=respostas["falhou"],
+                sem_resposta=respostas["sem_resposta"],
+            )
+        if any(
+            lado.sem_resposta * 100 > SEM_RESPOSTA_MAXIMA_PCT * lado.conversas
+            for lado in lados.values()
+        ):
+            motivos.append("muitas_sem_resposta")
+        diferencas = _diferencas_do_juiz(validas)
+        if len(diferencas) >= 2:
+            intervalo = intervalo_pareado(diferencas, confianca)
+    if regra is None or intervalo is None or intervalo.superior >= -regra.margem_pp / 100:
+        motivos.append("queda_nao_mostrada")
+    situacao: SituacaoJuiz = "sem_efeito" if motivos else "reprova"
+    return ResultadoJuiz(
+        criterio=entrada.criterio,
+        situacao="nao_calibrado" if entrada.nao_calibrado else situacao,
+        nao_calibrado=entrada.nao_calibrado,
+        motivos=tuple(motivos),
+        faltam=faltam,
+        lados=lados,
+        intervalo=intervalo,
+        confianca_pct=100 * confianca,
+    )
+
+
+def _diferencas_do_juiz(conversas: Iterable[ConversaJulgada]) -> list[float]:
+    """B menos A em cada cenário com resposta dos dois lados, em ordem fixa."""
+    grupos: dict[str, dict[Lado, list[bool]]] = defaultdict(lambda: {"A": [], "B": []})
+    for c in conversas:
+        if c.resposta != "sem_resposta":
+            grupos[c.cenario][c.lado].append(c.resposta == "passou")
+    return [
+        float(Fraction(sum(b), len(b)) - Fraction(sum(a), len(a)))
+        for a, b in (tuple(grupos[cenario].values()) for cenario in sorted(grupos))
+        if a and b
+    ]
