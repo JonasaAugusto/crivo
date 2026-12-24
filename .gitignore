@@ -23,5 +23,8 @@ dist/
 # Transcrições preparadas por `crivo leitura preparar`
 leituras/
 
+# Comparações gravadas com `--relatorio relatorios`
+relatorios/
+
 # Planejamento interno
 .planning/
