@@ -238,6 +238,31 @@ Se o agente não informar `estado` ou `chamadas`, os critérios que dependem del
 
 O Crivo chama `/chat/completions` no endereço do arquivo e envia só mensagens. Ele não executa ferramentas: se o modelo pedir uma, a conversa termina em erro do agente. Uma API comum também não informa estado, e por isso só os critérios de texto podem ser avaliados. O modelo precisa estar no arquivo de preços, com zero se for gratuito.
 
+## Cliente simulado por LLM, com Ollama
+
+Experimental. Um modelo local faz o papel do cliente, com a persona, o objetivo e os fatos do cenário, no lugar do roteiro. Você precisa do [Ollama](https://ollama.com/) ligado e do modelo:
+
+```bash
+ollama pull qwen3.5:9b
+uv run crivo rodar cenarios/lanchonete/pedido-simples.yaml --simulador exemplos/simulador-ollama.yaml --precos exemplos/precos-locais.yaml --concorrencia 1
+```
+
+Sem o caminho do cenário, o comando roda os vinte. O modelo também pode ser o agente, com `--agente exemplos/agente-ollama.yaml --tempo-limite 120`.
+
+Em [`exemplos/simulador-ollama.yaml`](exemplos/simulador-ollama.yaml):
+
+- `raciocinio: none` desliga o raciocínio. Sem isso, o modelo gasta os tokens de saída raciocinando, e a fala vem vazia ou cortada.
+- `contexto: 4096` é o padrão do Ollama em placas com menos de 24 GiB. O Crivo recusa uma conversa que não cabe, porque o servidor poderia cortar o começo dela sem avisar.
+- `--concorrencia 1` faz uma conversa por vez. Com um modelo só na placa, os pedidos simultâneos tendem a esperar na fila e podem passar do prazo.
+
+### O que esperar
+
+Em 2026-12-23, com o Ollama 0.40.2 e uma placa de 8 GB, o caminho completo funcionou com o `qwen3.5:9b`: vinte conversas, uma por cenário, sem falha de comunicação e sem custo.
+
+**Com o prompt atual, esse modelo não serve como cliente para decidir se a versão B é melhor que a A.** Os erros dele ainda pesam demais no resultado. Ele serve para exercitar o caminho completo e achar defeitos grosseiros do agente. Os números entram aqui depois que o autor terminar a leitura às cegas de vinte conversas.
+
+Mesmo com um cliente melhor, o resultado só compara versões sob o mesmo simulador: modelo, prompt e configuração. Ele não prevê o que clientes reais fariam.
+
 ## Escrever um cenário
 
 ```yaml
