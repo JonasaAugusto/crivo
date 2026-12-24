@@ -347,6 +347,19 @@ O cliente procura os trechos de `quando` na última fala do agente e usa a prime
 
 Um campo errado é recusado antes de criar a execução, com o arquivo e o campo na mensagem. Cada arquivo pode ter até 128 KiB.
 
+## Dados pessoais
+
+Use só dados fictícios nos cenários e no agente testado.
+
+Como proteção extra, o Crivo troca CPF, CNPJ, cartão, e-mail, telefone e chave Pix aleatória por uma marca, como `[cpf]`, antes de gravar a conversa e antes de enviar a fala do agente ao cliente por LLM. Isso não é anonimização:
+
+- nome, endereço e data de nascimento não são reconhecidos;
+- dados por extenso ou com separadores incomuns passam;
+- o que está escrito no cenário é tratado como fictício e não é trocado;
+- um número de pedido pode ser confundido com telefone ou CPF e virar marca.
+
+O texto das conversas vai para os endereços que você configurar. Com o Ollama local, ele fica na máquina; os modelos `cloud` do Ollama saem dela. As transcrições ficam no PostgreSQL até você apagá-las, e o Crivo ainda não tem um comando para isso.
+
 ## Consultar no banco
 
 ```bash
