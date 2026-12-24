@@ -387,6 +387,19 @@ def test_banco_cai_e_volta(painel, banco, servidor):
         assert abrir(endereco, "/").status == 200
 
 
+def test_primeira_pagina_depois_de_o_banco_reiniciar(endereco, banco, servidor):
+    """O reinício derruba as conexões guardadas. A página não pode dar erro por causa delas."""
+    execucao = gravar(banco)
+    assert abrir(endereco, "/").status == 200
+    with servidor.connect() as conexao:
+        derrubadas = conexao.execute(
+            text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :n"),
+            {"n": banco.url.database},
+        ).all()
+    assert derrubadas
+    assert abrir(endereco, f"/execucoes/{execucao}").status == 200
+
+
 def test_texto_de_fora_aparece_como_texto(endereco, banco):
     campos = {"agente": HOSTIL, "rotulo": HOSTIL, "motivo": HOSTIL}
     parada = gravar(banco, estado="interrompida", feitas=1, vereditos=A_E_B, **campos)

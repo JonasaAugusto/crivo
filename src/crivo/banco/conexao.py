@@ -42,7 +42,11 @@ def criar_motor(url: str, *, conexoes: int | None = None) -> Engine:
         raise ErroBanco("CRIVO_BANCO_URL precisa começar com postgresql+psycopg://.")
     pool = {} if conexoes is None else {"pool_size": conexoes, "max_overflow": 0}
     motor = create_engine(
-        endereco.set(drivername="postgresql+psycopg"), connect_args={"connect_timeout": 5}, **pool
+        endereco.set(drivername="postgresql+psycopg"),
+        connect_args={"connect_timeout": 5},
+        # Conexão guardada que morreu com o banco é trocada antes do uso, e não vira erro.
+        pool_pre_ping=True,
+        **pool,
     )
     event.listen(motor, "do_connect", _conectar_em_outra_porta)
     return motor
