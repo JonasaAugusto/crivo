@@ -6,9 +6,10 @@ from alembic.migration import MigrationContext
 from sqlalchemy import make_url
 from sqlalchemy.orm import Session
 
-from crivo.banco.conexao import config_alembic
+from crivo.banco.conexao import config_alembic, exigir_banco_pronto
 from crivo.banco.modelos import Conversa, Tarefa, Turno
 from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
+from crivo.banco.rotulagem import criar_rodada, gravar_rotulo, ler_item, listar_rodadas
 from crivo.cenarios import Cenario
 
 
@@ -80,11 +81,47 @@ def test_gravar_leitura_e_resumo_funcionam_sem_migrar(
     assert revisao(motor_vazio) == versao_do_banco  # nenhum comando migra por conta própria
 
 
-@pytest.mark.parametrize("versao_do_banco", ["0004"], indirect=True)
-def test_os_outros_comandos_pedem_a_migracao(crivo, motor_vazio, lida):
+def test_os_outros_comandos_pedem_a_migracao(crivo, motor_vazio, lida, versao_do_banco):
     url = make_url(motor_vazio.url).render_as_string(hide_password=False)
-    for comando in (["comparar", lida[0]], ["leitura", "preparar", lida[0]], ["painel"]):
+    for comando in (
+        ["comparar", lida[0]],
+        ["leitura", "preparar", lida[0]],
+        ["retomar", lida[0]],
+        ["painel"],
+    ):
         processo = crivo(*comando, url=url)
         assert processo.returncode != 0
         assert "crivo banco migrar" in processo.stderr
         assert "Traceback" not in processo.stderr
+    assert revisao(motor_vazio) == versao_do_banco
+
+
+@pytest.mark.parametrize("versao_do_banco", ["0005"], indirect=True)
+def test_migrar_da_0005_conserva_os_rotulos_e_a_rodada_continua(crivo, motor_vazio, lida):
+    execucao, conversa = lida
+    with Session(motor_vazio) as sessao, sessao.begin():
+        rodadas = [
+            criar_rodada(
+                sessao, execucao, criterio=criterio, pergunta="Bom?", anotador="sintetico-teste"
+            )
+            for criterio in ("respondida", "por-responder")
+        ]
+        gravar_rotulo(sessao, rodadas[0], 1, "falhou", "faltou o preço")
+
+    def linhas():
+        with motor_vazio.connect() as conexao:
+            return [
+                conexao.exec_driver_sql(f"SELECT to_jsonb(t)::text FROM {t} t ORDER BY 1").all()  # noqa: S608
+                for t in ("rodada_rotulo", "rotulo_humano", "conversa", "turno")
+            ]
+
+    antes = linhas()
+    url = make_url(motor_vazio.url).render_as_string(hide_password=False)
+    migrado = crivo("banco", "migrar", url=url)
+    assert migrado.returncode == 0, migrado.stderr
+    exigir_banco_pronto(motor_vazio)
+    assert linhas() == antes
+    with Session(motor_vazio) as sessao, sessao.begin():
+        gravar_rotulo(sessao, rodadas[1], 1, "passou", "")
+        assert [r.proxima for r in listar_rodadas(sessao)] == [None, None]
+        assert ler_item(sessao, rodadas[0], 1).observacao == "faltou o preço"

@@ -296,6 +296,55 @@ class RotuloHumano(Base):
     rotulado_em: Mapped[datetime | None]
 
 
+class Julgamento(Base):
+    """O que uma versão do juiz por LLM respondeu. Um gatilho no banco impede mudar.
+
+    Não é um veredito: a resposta recusada também fica, e nada daqui entra no resumo.
+    """
+
+    __tablename__ = "julgamento"
+    __table_args__ = (
+        UniqueConstraint("conversa_id", "criterio", "versao_juiz"),
+        _apelido("criterio"),
+        CheckConstraint("pergunta <> ''", name="pergunta"),
+        CheckConstraint("versao_juiz <> ''", name="versao_juiz"),
+        CheckConstraint("modelo <> ''", name="modelo"),
+        CheckConstraint("digest_modelo ~ '^[0-9a-f]{64}$'", name="digest_modelo"),
+        CheckConstraint("jsonb_typeof(configuracao) = 'object'", name="configuracao"),
+        _um_de("resultado", Resultado),
+        CheckConstraint("trecho <> ''", name="trecho"),
+        _minimo("turno", 1),
+        CheckConstraint("motivo_recusa <> ''", name="motivo_recusa"),
+        CheckConstraint(
+            "num_nonnulls(resultado, trecho, turno) = "
+            "CASE WHEN motivo_recusa IS NULL THEN 3 ELSE 0 END",
+            name="resposta",
+        ),
+        _minimo("tentativas"),
+        _minimo("tokens_entrada"),
+        _minimo("tokens_saida"),
+        _minimo("latencia_ms"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    conversa_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversa.id", ondelete="RESTRICT"))
+    criterio: Mapped[str]
+    pergunta: Mapped[str]  # o texto exato que o juiz recebeu
+    versao_juiz: Mapped[str]
+    modelo: Mapped[str]
+    digest_modelo: Mapped[str]
+    configuracao: Mapped[dict[str, Any]]
+    resultado: Mapped[str | None]  # nulo = resposta recusada
+    trecho: Mapped[str | None]
+    turno: Mapped[int | None]  # número da fala na conversa, desde 1
+    motivo_recusa: Mapped[str | None]
+    tentativas: Mapped[int]
+    tokens_entrada: Mapped[int | None]
+    tokens_saida: Mapped[int | None]
+    latencia_ms: Mapped[int]
+    criado_em: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class Chamada(Base):
     """Chamada a um modelo. Valor nulo é desconhecido, nunca zero."""
 

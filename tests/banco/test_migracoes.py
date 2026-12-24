@@ -549,6 +549,143 @@ def test_banco_recusa_rodada_ou_rotulo_invalido(motor_0004, comando, regra):
     assert _dados(motor_0004, TABELAS_DA_0005) == antes
 
 
+# Outra pessoa, com uma resposta dada e outra por dar: a rodada parada no meio.
+RODADA_PELA_METADE = """
+    INSERT INTO rodada_rotulo (id, execucao_id, criterio, pergunta, anotador)
+    SELECT gen_random_uuid(), id, 'claro', 'Está claro?', 'outra-pessoa'
+    FROM execucao WHERE semente = 2;
+    INSERT INTO rotulo_humano (rodada_id, ordem, conversa_id, resultado, observacao, rotulado_em)
+    SELECT r.id, row_number() OVER (ORDER BY c.encerramento), c.id,
+           CASE c.encerramento WHEN 'desistiu' THEN 'falhou' END,
+           CASE c.encerramento WHEN 'desistiu' THEN 'faltou o preço' END,
+           CASE c.encerramento WHEN 'desistiu' THEN now() END
+    FROM rodada_rotulo r JOIN conversa c ON c.execucao_id = r.execucao_id
+    WHERE r.anotador = 'outra-pessoa'
+"""
+JULGAMENTO = """
+    INSERT INTO julgamento (conversa_id, criterio, pergunta, versao_juiz, modelo, digest_modelo,
+                            configuracao, resultado, trecho, turno, motivo_recusa, tentativas,
+                            latencia_ms)
+    SELECT id, 'claro', 'Está claro?', 'juiz@1-a', 'modelo', repeat('a', 64), '{"semente": 1}',
+           'passou', 'Olá', 1, NULL, 1, 10
+    FROM conversa WHERE encerramento = 'desistiu'
+"""
+RECUSADO = JULGAMENTO.replace("'passou', 'Olá', 1, NULL", "NULL, NULL, NULL, 'sem trecho'")
+
+
+@pytest.fixture
+def motor_0005(motor_0004):
+    """A 0004 da fixture anterior com duas rodadas de rótulos, uma delas pela metade."""
+    with motor_0004.begin() as conexao:
+        command.upgrade(config_alembic(conexao), "0005")
+        for comando in (RODADA, ROTULO, RODADA_PELA_METADE):
+            conexao.exec_driver_sql(comando)
+    return motor_0004
+
+
+def test_subir_descer_e_subir_da_0005_preserva_leituras_e_rotulos(motor_0005):
+    def tudo():
+        return _retrato(motor_0005), _dados(motor_0005, TABELAS_DA_0005)
+
+    antes = tudo()
+    assert len(antes[0][0]["leitura_simulador"]) == 1
+    rotulos = antes[1]["rotulo_humano"]
+    assert len(antes[1]["rodada_rotulo"]) == 2
+    assert sorted(str(r["resultado"]) for r in rotulos) == ["None", "falhou", "passou"]
+    migrar(motor_0005)
+    exigir_banco_pronto(motor_0005)
+    subida = tudo()
+    assert (subida[0][0], subida[1]) == (antes[0][0], antes[1])
+    for velho, novo in zip(
+        (*antes[0][1], *antes[0][2]), (*subida[0][1], *subida[0][2]), strict=True
+    ):
+        assert set(velho) < set(novo)  # só a tabela nova: nada do que existia mudou
+
+    _ir_para(motor_0005, "0005")
+    assert tudo() == antes
+    _ir_para(motor_0005, "head")
+    assert tudo() == subida
+
+
+@pytest.mark.parametrize("comando", [JULGAMENTO, RECUSADO], ids=["aceito", "recusado"])
+def test_descer_da_0006_e_recusado_quando_ha_julgamento(motor_0005, comando):
+    migrar(motor_0005)
+    with motor_0005.begin() as conexao:
+        conexao.exec_driver_sql(comando)
+    tabelas = (*TABELAS_DA_0005, "julgamento")
+    antes = _retrato(motor_0005), _dados(motor_0005, tabelas)
+    assert len(antes[1]["julgamento"]) == 1
+    for destino in ("0005", "0004", "0003"):
+        with pytest.raises(CommandError, match="julgamentos do juiz.*Nada foi alterado"):
+            _ir_para(motor_0005, destino)
+    assert (_retrato(motor_0005), _dados(motor_0005, tabelas)) == antes
+    exigir_banco_pronto(motor_0005)
+
+
+def test_sem_julgamento_a_descida_ainda_para_antes_de_perder_rotulo(motor_0005):
+    migrar(motor_0005)
+    antes = _retrato(motor_0005), _dados(motor_0005, TABELAS_DA_0005)
+    with pytest.raises(CommandError, match="rodadas de rótulos.*Nada foi alterado"):
+        _ir_para(motor_0005, "0004")
+    # A 0006 já tinha descido nesta mesma transação, e voltou.
+    assert (_retrato(motor_0005), _dados(motor_0005, TABELAS_DA_0005)) == antes
+    assert _revisao(motor_0005) == CABECA
+
+
+@pytest.mark.parametrize(
+    ("comando", "regra"),
+    [
+        (JULGAMENTO.replace("'Olá'", "NULL"), "ck_julgamento_resposta"),
+        (JULGAMENTO.replace("'Olá', 1", "'Olá', NULL"), "ck_julgamento_resposta"),
+        (JULGAMENTO.replace("'Olá'", "''"), "ck_julgamento_trecho"),
+        (JULGAMENTO.replace("'Olá', 1", "'Olá', 0"), "ck_julgamento_turno"),
+        (JULGAMENTO.replace("'passou'", "NULL"), "ck_julgamento_resposta"),
+        (JULGAMENTO.replace("'passou'", "'bom'"), "ck_julgamento_resultado"),
+        (RECUSADO.replace("'sem trecho'", "NULL"), "ck_julgamento_resposta"),
+        (RECUSADO.replace("'sem trecho'", "''"), "ck_julgamento_motivo_recusa"),
+        (RECUSADO.replace("NULL, NULL, NULL", "'falhou', NULL, NULL"), "ck_julgamento_resposta"),
+        (RECUSADO.replace("NULL, NULL, NULL", "NULL, 'Olá', NULL"), "ck_julgamento_resposta"),
+        (JULGAMENTO.replace("'juiz@1-a'", "''"), "ck_julgamento_versao_juiz"),
+        (JULGAMENTO.replace("'Está claro?'", "''"), "ck_julgamento_pergunta"),
+        (JULGAMENTO.replace("'claro'", "'Não claro'"), "ck_julgamento_criterio"),
+        (JULGAMENTO.replace("'modelo'", "''"), "ck_julgamento_modelo"),
+        (JULGAMENTO.replace("repeat('a', 64)", "'abc'"), "ck_julgamento_digest_modelo"),
+        (JULGAMENTO.replace('{"semente": 1}', "[]"), "ck_julgamento_configuracao"),
+        (JULGAMENTO.replace("NULL, 1, 10", "NULL, -1, 10"), "ck_julgamento_tentativas"),
+        (JULGAMENTO.replace("NULL, 1, 10", "NULL, 1, -1"), "ck_julgamento_latencia_ms"),
+        (JULGAMENTO, "uq_julgamento_conversa_id_criterio_versao_juiz"),
+        ("DELETE FROM conversa WHERE encerramento = 'desistiu'", "fk_"),
+    ],
+)
+def test_banco_recusa_julgamento_invalido(motor_0005, comando, regra):
+    migrar(motor_0005)
+    with motor_0005.begin() as conexao:
+        conexao.exec_driver_sql(JULGAMENTO)
+        # Outra versão, recusada: convive com a primeira.
+        conexao.exec_driver_sql(RECUSADO.replace("juiz@1-a", "juiz@1-b"))
+    antes = _dados(motor_0005, ("julgamento",))
+    assert len(antes["julgamento"]) == 2
+    # Sem o par repetido, só a regra procurada pode recusar.
+    if comando != JULGAMENTO:
+        comando = comando.replace("juiz@1-a", "juiz@1-c")
+    with pytest.raises(IntegrityError, match=regra), motor_0005.begin() as conexao:
+        conexao.exec_driver_sql(comando)
+    assert _dados(motor_0005, ("julgamento",)) == antes
+
+
+def test_julgamento_nao_muda_em_nenhuma_coluna(motor_0005):
+    migrar(motor_0005)
+    with motor_0005.begin() as conexao:
+        conexao.exec_driver_sql(JULGAMENTO)
+    antes = _dados(motor_0005, ("julgamento",))
+    colunas = [coluna.name for coluna in Base.metadata.tables["julgamento"].columns]
+    colunas.remove("id")  # o próprio banco recusa: é gerada por ele
+    for coluna in colunas:
+        with pytest.raises(IntegrityError, match="imutável"), motor_0005.begin() as conexao:
+            conexao.exec_driver_sql(f"UPDATE julgamento SET {coluna} = {coluna}")  # noqa: S608
+    assert _dados(motor_0005, ("julgamento",)) == antes
+
+
 @pytest.mark.parametrize("valor", ["null", "[]", "10", '"regra"'])
 def test_regra_precisa_ser_um_objeto_json(motor_fase_2, valor):
     migrar(motor_fase_2)
