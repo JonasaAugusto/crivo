@@ -1,15 +1,19 @@
 """Leitura das conversas para a comparação, com linhas inseridas direto no banco."""
 
 import uuid
+from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
-from sqlalchemy import event, select, text
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from crivo import clientes_medidos
 from crivo.banco.comparacao import ErroComparacao, ErroIncompativel, Origem, carregar
+from crivo.banco.conexao import criar_motor
 from crivo.banco.modelos import (
     Base,
     Chamada,
@@ -19,9 +23,10 @@ from crivo.banco.modelos import (
     Veredito,
 )
 from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
-from crivo.cenarios import Cenario
+from crivo.cenarios import Cenario, carregar_conjunto
 from crivo.clientes_medidos import ClienteMedido
 from crivo.comparacao import ConversaAvaliada, CriterioAvaliado, Entrada, comparar
+from crivo.execucao import ConfigExecucao, LadoConfig, continuar, criar
 from crivo.regra import RegraComparacao, para_json
 
 D = Decimal
@@ -594,3 +599,85 @@ def test_recusa_a_mesma_duas_vezes_e_a_que_ja_tem_dois_lados(motor):
     for par in ((um_lado, dois_lados), (dois_lados, um_lado)):
         with pytest.raises(ErroComparacao, match=f"{dois_lados} já tem os lados A e B"):
             ler(motor, *par)
+
+
+LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
+CORRETA = LadoConfig("crivo.demo.lanchonete:responder")
+COM_DEFEITO = LadoConfig("crivo.demo.lanchonete_regressao:responder")
+
+
+@pytest.fixture
+def motor_proprio(banco_proprio):
+    motor = criar_motor(banco_proprio)
+    yield motor
+    motor.dispose()
+
+
+def rodar(motor, **lados) -> uuid.UUID:
+    execucao_id = criar(motor, carregar_conjunto(LANCHONETE), ConfigExecucao(lados))
+    assert continuar(motor, execucao_id, concorrencia=4).estado == "concluida"
+    return execucao_id
+
+
+def conferir_regressao(entrada: Entrada) -> None:
+    comparacao = comparar(entrada)
+    assert (comparacao.veredito, comparacao.motivos) == ("regressao", ())
+    assert comparacao.cenarios == 50
+    aprovadas = {lado: resumo.aprovadas for lado, resumo in comparacao.lados.items()}
+    assert aprovadas == {"A": 50, "B": 40}
+    assert comparacao.principal.media == pytest.approx(-0.2)
+    assert (comparacao.principal.pioraram, comparacao.principal.melhoraram) == (10, 0)
+    assert comparacao.criticas == ()
+
+
+def sem_ids(entrada: Entrada) -> set[ConversaAvaliada]:
+    """O que se repete de uma execução para outra."""
+    return {replace(c, id="", latencia_ms=None) for c in entrada.conversas}
+
+
+def test_regressao_plantada_em_uma_execucao_e_em_duas(motor_proprio):
+    _, juntas = ler(motor_proprio, rodar(motor_proprio, A=CORRETA, B=COM_DEFEITO))
+    _, separadas = ler(
+        motor_proprio, rodar(motor_proprio, A=CORRETA), rodar(motor_proprio, A=COM_DEFEITO)
+    )
+    conferir_regressao(juntas)
+    conferir_regressao(separadas)
+    assert sem_ids(juntas) == sem_ids(separadas)
+
+
+def test_queda_no_meio_e_retomada_nao_repetem_nem_perdem_conversa(motor_proprio, banco_proprio):
+    execucao_id = criar(
+        motor_proprio,
+        carregar_conjunto(LANCHONETE),
+        ConfigExecucao({"A": CORRETA, "B": COM_DEFEITO}),
+    )
+    concluidas = []
+
+    def derrubar(conversa):
+        concluidas.append(conversa)
+        if len(concluidas) == 30:
+            fora = create_engine(banco_proprio, poolclass=NullPool, isolation_level="AUTOCOMMIT")
+            with fora.connect() as conexao:
+                conexao.execute(
+                    text(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                        "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                    )
+                )
+
+    parada = continuar(motor_proprio, execucao_id, concorrencia=4, ao_concluir=derrubar)
+    motor_proprio.dispose()  # as conexões do teste também caíram
+    assert parada.estado == "interrompida"
+    assert 30 <= parada.concluidas < 100
+    _, parcial = ler(motor_proprio, execucao_id)
+    assert (parcial.total, len(parcial.conversas)) == (100, parada.concluidas)
+    comparacao = comparar(parcial)
+    assert (comparacao.veredito, comparacao.motivos) == ("inconclusivo", ("incompleta",))
+
+    assert continuar(motor_proprio, execucao_id, concorrencia=4).estado == "concluida"
+    _, completa = ler(motor_proprio, execucao_id)
+    # As de antes da queda ficaram como estavam, e cada vaga da fila tem uma conversa só.
+    assert set(parcial.conversas) <= set(completa.conversas)
+    vagas = {(c.cenario, c.lado, c.repeticao) for c in completa.conversas}
+    assert len(completa.conversas) == len(vagas) == completa.total == 100
+    conferir_regressao(completa)
