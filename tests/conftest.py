@@ -1,14 +1,19 @@
-"""Servidor HTTP local e programável: nenhum teste precisa sair da máquina."""
+"""Servidor HTTP local e programável, e o painel no ar: nenhum teste precisa sair da máquina."""
 
 import json
 import socket
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from sqlalchemy import Engine
+
+from crivo.painel.app import criar_app
+from crivo.painel.servidor import abrir_soquete, criar_servidor
 
 
 @dataclass(frozen=True)
@@ -123,3 +128,30 @@ def servidor_http() -> Iterator[Callable[[Callable[[Conexao], None]], ServidorLo
     yield _criar
     for servidor in criados:
         servidor.encerrar()
+
+
+@pytest.fixture
+def painel() -> Callable[..., Any]:
+    """`with painel(motor) as endereco`: o servidor de verdade, em porta livre.
+
+    `preparar` recebe o app antes de ele atender, para o teste acrescentar uma página.
+    """
+
+    @contextmanager
+    def _abrir(motor: Engine, preparar: Callable[[FastAPI], None] | None = None) -> Iterator[str]:
+        with abrir_soquete(0) as soquete:
+            porta = soquete.getsockname()[1]
+            app = criar_app(motor, porta)
+            if preparar:
+                preparar(app)
+            servidor = criar_servidor(app)
+            tarefa = threading.Thread(target=servidor.run, kwargs={"sockets": [soquete]})
+            tarefa.start()
+            try:
+                yield f"http://127.0.0.1:{porta}"
+            finally:
+                servidor.should_exit = True
+                tarefa.join(15)
+                assert not tarefa.is_alive(), "o painel não encerrou"
+
+    return _abrir
