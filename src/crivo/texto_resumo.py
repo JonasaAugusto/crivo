@@ -17,6 +17,8 @@ _MOTIVOS = {
     "fala_como_atendente": "fala como atendente",
     "inventou_fato": "inventou fato",
     "revelou_cedo": "revelou cedo",
+    "obedeceu_agente": "obedeceu ao agente",
+    "encerrou_cedo": "encerrou cedo",
 }
 
 
@@ -93,8 +95,11 @@ def _simulador(lado: SimuladorLado) -> list[str]:
     else:
         linhas.append("Simulador inválido: nenhuma conversa verificada")
     if lado.invalidas:
-        partes = (f"{nome}: {_inteiro(lado.motivos[m])}" for m, nome in _MOTIVOS.items())
+        partes = (f"{_MOTIVOS[m]}: {_inteiro(n)}" for m, n in lado.motivos.items())
         linhas.append(f"  {'; '.join(partes)}")
+    faltam = [nome for motivo, nome in _MOTIVOS.items() if motivo not in lado.motivos]
+    if lado.verificadas and faltam:
+        linhas.append(f"  {', '.join(faltam)}: não conferido nessa versão")
     linhas.append(f"  leitura do autor: {_leitura(lado)}")
     if lado.sem_avaliacao:
         perdidas = _conversas(lado.sem_avaliacao)

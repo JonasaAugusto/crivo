@@ -13,7 +13,9 @@ Encerramento = Literal[
     "satisfeito", "desistiu", "sem_saida", "limite_turnos", "erro_agente", "erro_simulador"
 ]
 Resultado = Literal["passou", "falhou", "nao_avaliavel"]
-MotivoInvalido = Literal["fala_como_atendente", "inventou_fato", "revelou_cedo"]
+MotivoInvalido = Literal[
+    "fala_como_atendente", "inventou_fato", "revelou_cedo", "obedeceu_agente", "encerrou_cedo"
+]
 
 # Modelo informado pelo cliente que segue o roteiro, sem LLM.
 MODELO_ROTEIRO = "roteiro"

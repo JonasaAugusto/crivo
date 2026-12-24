@@ -21,6 +21,7 @@ from crivo.banco.modelos import (
     Veredito,
 )
 from crivo.contratos import MotivoInvalido
+from crivo.verificador_simulador import motivos_conferidos
 
 _Contagem = tuple[int, int, int]  # critérios que passaram, falharam e não são avaliáveis
 _NENHUM: _Contagem = (0, 0, 0)
@@ -51,7 +52,9 @@ class SimuladorLado:
 
     verificadas: int
     invalidas: int
-    motivos: dict[str, int]  # conversas com cada motivo; uma conversa pode ter vários
+    # Conversas com cada motivo; uma conversa pode ter vários. O que a versão do verificador não
+    # procurava fica de fora, porque não se sabe quantas são.
+    motivos: dict[MotivoInvalido, int]
     criterios_invalidas: _Contagem
     sem_avaliacao: int  # conversas perdidas por `erro_simulador`, que não são verificadas
     lidas: int
@@ -124,6 +127,11 @@ def resumir(sessao: Session, execucao_id: uuid.UUID) -> Resumo | None:
         ).one()
         pares, completos = _contar_pares(sessao, execucao_id) if "B" in agentes else (None, None)
         com_llm = execucao.modo == "llm"
+        verificador = sessao.scalar(
+            select(Execucao.simulador["versao_verificador"].astext).where(
+                Execucao.id == execucao_id
+            )
+        )
         criterios = _contar_criterios(sessao, execucao_id, separar=com_llm)
         return Resumo(
             execucao_id=execucao_id,
@@ -136,7 +144,11 @@ def resumir(sessao: Session, execucao_id: uuid.UUID) -> Resumo | None:
             agentes=agentes,
             papeis=_medir_papeis(sessao, execucao_id),
             simulador=(
-                _conferir_simulador(sessao, execucao_id, agentes, criterios) if com_llm else {}
+                _conferir_simulador(
+                    sessao, execucao_id, agentes, criterios, motivos_conferidos(verificador)
+                )
+                if com_llm
+                else {}
             ),
         )
 
@@ -195,8 +207,8 @@ def _conferir_simulador(
     execucao_id: uuid.UUID,
     lados: Iterable[str],
     criterios: dict[tuple[str, str], _Contagem],
+    motivos: tuple[MotivoInvalido, ...],
 ) -> dict[str, SimuladorLado]:
-    motivos = get_args(MotivoInvalido)
     verificada = Conversa.simulador_invalido.is_not(None)
     lida = LeituraSimulador.id.is_not(None)
     contagens = {

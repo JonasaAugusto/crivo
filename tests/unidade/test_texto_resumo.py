@@ -255,7 +255,13 @@ def test_quebra_de_linha_nos_dados_vira_espaco():
 LADO = SimuladorLado(
     verificadas=19,
     invalidas=2,
-    motivos={"fala_como_atendente": 1, "inventou_fato": 1, "revelou_cedo": 0},
+    motivos={
+        "fala_como_atendente": 1,
+        "inventou_fato": 1,
+        "revelou_cedo": 0,
+        "obedeceu_agente": 0,
+        "encerrou_cedo": 1,
+    },
     criterios_invalidas=(4, 3, 0),
     sem_avaliacao=1,
     lidas=20,
@@ -288,7 +294,8 @@ def test_simulador_invalido_aparece_ao_lado_da_leitura_do_autor():
         "  Em conversas com simulador inválido, à parte: "
         "4 passaram, 3 falharam, 0 não avaliáveis\n"
         "  Simulador inválido: 2 de 19 conversas verificadas (10,5%)\n"
-        "    fala como atendente: 1; inventou fato: 1; revelou cedo: 0\n"
+        "    fala como atendente: 1; inventou fato: 1; revelou cedo: 0; "
+        "obedeceu ao agente: 0; encerrou cedo: 1\n"
         "    leitura do autor: 3 de 20 inválidas (15,0%); "
         "nas mesmas conversas, o automático marcou 2; concordam em 19\n"
         "  Sem avaliação por erro do cliente simulado: 1 conversa"
@@ -314,11 +321,23 @@ def test_cada_versao_tem_a_propria_contagem():
         "  Em conversas com simulador inválido, à parte: "
         "4 passaram, 3 falharam, 0 não avaliáveis\n"
         "  Simulador inválido: 2 de 19 conversas verificadas (10,5%)\n"
-        "    fala como atendente: 1; inventou fato: 1; revelou cedo: 0\n"
+        "    fala como atendente: 1; inventou fato: 1; revelou cedo: 0; "
+        "obedeceu ao agente: 0; encerrou cedo: 1\n"
         "    leitura do autor: 3 de 20 inválidas (15,0%); "
         "nas mesmas conversas, o automático marcou 2; concordam em 19\n"
         "  Sem avaliação por erro do cliente simulado: 1.200 conversas"
     )
+
+
+@pytest.mark.parametrize("invalidas", [0, 2])
+def test_motivo_que_a_versao_antiga_nao_procurava_nunca_vira_zero(invalidas):
+    antigos = {"fala_como_atendente": 1, "inventou_fato": 1, "revelou_cedo": 0}
+    texto = com_simulador(A=replace(LADO, invalidas=invalidas, motivos=antigos))
+    contagem = "    fala como atendente: 1; inventou fato: 1; revelou cedo: 0\n"
+    assert (contagem in texto) == bool(invalidas)
+    assert "    obedeceu ao agente, encerrou cedo: não conferido nessa versão\n" in texto
+    assert "obedeceu ao agente: " not in texto
+    assert "encerrou cedo: 0" not in texto
 
 
 def test_nenhuma_conversa_verificada_nunca_vira_zero_por_cento():

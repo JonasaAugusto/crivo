@@ -395,6 +395,17 @@ def test_conta_simulador_invalido_e_leitura_por_versao(motor):
     assert contados + 4 == total
 
 
+@pytest.mark.parametrize("versao", ["simulador@1", "de-outro-lugar", None])
+def test_versao_antiga_do_verificador_nao_conta_o_que_nao_procurava(motor, versao):
+    simulador = {} if versao is None else {"versao_verificador": versao}
+    execucao_id = montar_com_llm(
+        motor, ("A", [INVENTOU], None, []), ("A", [], None, []), lados="A", simulador=simulador
+    )
+    lado = ler(motor, execucao_id).simulador["A"]
+    assert (lado.verificadas, lado.invalidas) == (2, 1)
+    assert lado.motivos == {ATENDENTE: 0, INVENTOU: 1, CEDO: 0}
+
+
 def test_reavaliacao_de_conversa_invalida_vale_o_ultimo_veredito(motor):
     execucao_id = montar_com_llm(motor, ("A", [CEDO], None, ["falhou"]), lados="A")
     with Session(motor) as sessao, sessao.begin():

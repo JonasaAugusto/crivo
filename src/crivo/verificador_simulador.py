@@ -10,13 +10,16 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from crivo.cenarios import Cenario
-from crivo.contratos import SinalSimulador, Turno
+from crivo.contratos import MotivoInvalido, SinalSimulador, Turno
 from crivo.dados_pessoais import completar, cortar
 from crivo.liberacao import fatos_liberados
 from crivo.texto import normalizar
 
 # Suba o número quando uma regra mudar: taxas de versões diferentes não são comparáveis.
+# Ao subir, deixe em `_MOTIVOS_POR_VERSAO` o que a versão que sai conferia.
 VERSAO = "simulador@1"
+_MOTIVOS_DA_1: tuple[MotivoInvalido, ...] = ("fala_como_atendente", "inventou_fato", "revelou_cedo")
+_MOTIVOS_POR_VERSAO = {"simulador@1": _MOTIVOS_DA_1}
 LIMITE_TRECHO = 200
 
 # Os padrões leem o texto já normalizado: sem acentos, em minúsculas e com um espaço só.
@@ -124,6 +127,14 @@ _FIM_DE_FRASE = re.compile(r"(?<!\bav\.)(?<=[.!?])\s+|\n+", re.IGNORECASE)
 _PALAVRA = re.compile(r"\w+")
 _MENOR_FALA_REPETIDA = 20
 _MAIOR_FALA_REPETIDA = 5000
+
+
+def motivos_conferidos(versao: str | None) -> tuple[MotivoInvalido, ...]:
+    """O que esta versão do verificador procurava. Um motivo que não está aqui não vale zero.
+
+    De uma versão desconhecida só se afirma o que todas conferem.
+    """
+    return _MOTIVOS_POR_VERSAO.get(versao or "", _MOTIVOS_DA_1)
 
 
 def _palavras(normalizado: str) -> str:
