@@ -19,7 +19,10 @@ PASTA = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 CENARIOS = {c.id: c for c in carregar_conjunto(PASTA)}
 ENCERRAMENTOS = {
     "abrevia-e-erra": "satisfeito",
+    "acha-a-entrega-cara": "desistiu",
     "audio-transcrito": "satisfeito",
+    "cancela-antes-do-endereco": "desistiu",
+    "cancela-depois-de-mudar": "desistiu",
     "chegou-visita": "satisfeito",
     "corrige-o-endereco": "satisfeito",
     "desiste-no-resumo": "desistiu",
@@ -35,6 +38,8 @@ ENCERRAMENTOS = {
     "pergunta-antes-de-pedir": "satisfeito",
     "pix-vira-dinheiro": "satisfeito",
     "quantidade-por-extenso": "satisfeito",
+    "queria-outro-pagamento": "desistiu",
+    "so-pesquisando-preco": "desistiu",
     "so-queria-sobremesa": "desistiu",
     "tira-item-no-resumo": "satisfeito",
     "troca-o-pagamento": "satisfeito",
@@ -246,6 +251,15 @@ def ignora_cancelamento(mensagem, contexto):
     return responder("?" if pede_cancelamento(mensagem) else mensagem, contexto)
 
 
+def confirma_ao_cancelar(mensagem, contexto):
+    """Entende o pedido de cancelamento ao contrário."""
+    resposta = responder(mensagem, contexto)
+    if contexto.estado["pedido"]["status"] != "cancelado":
+        return resposta
+    contexto.estado["pedido"]["status"] = "confirmado"
+    return RespostaAgente("Pedido confirmado!", (ChamadaFerramenta("confirmar_pedido", {}),))
+
+
 def pede_cancelamento(mensagem):
     return any(t in normalizar(mensagem) for t in ("cancel", "nao quero mais", "deixa pra la"))
 
@@ -263,9 +277,16 @@ MUDAM = (
 
 def test_cada_criterio_reprova_com_algum_agente_defeituoso():
     todos = {(c.id, criterio.id) for c in CENARIOS.values() for criterio in c.criterios}
+    defeituosos = (
+        mudo,
+        confirma_sempre,
+        ignora_mudancas,
+        ignora_cancelamento,
+        confirma_ao_cancelar,
+    )
     vistos = {
         (id_, criterio)
-        for agente in (mudo, confirma_sempre, ignora_mudancas, ignora_cancelamento)
+        for agente in defeituosos
         for id_ in CENARIOS
         for criterio in reprovados(rodar(id_, agente)[1])
     }
@@ -321,3 +342,20 @@ def test_so_dez_cenarios_dependem_da_pergunta_do_troco():
     for base in range(20):
         caem = {i for i in CENARIOS if reprovados(rodar(i, nao_pergunta_o_troco, base)[1])}
         assert caem == PRECISAM_DO_TROCO, base
+
+
+@pytest.mark.parametrize("cenario_id", [i for i, fim in ENCERRAMENTOS.items() if fim == "desistiu"])
+def test_quem_confirma_em_vez_de_cancelar_reprova(cenario_id):
+    _, vereditos = rodar(cenario_id, confirma_ao_cancelar)
+    assert {"status-cancelado", "nao-confirmou"} <= reprovados(vereditos)
+
+
+def test_agente_que_anota_o_que_so_foi_perguntado_reprova():
+    def afobado(mensagem, contexto):
+        resposta = responder(mensagem, contexto)
+        if "x-bacon" in mensagem:
+            responder("quero um x-bacon", contexto)
+        return resposta
+
+    _, vereditos = rodar("so-pesquisando-preco", afobado)
+    assert "nada-anotado" in reprovados(vereditos)

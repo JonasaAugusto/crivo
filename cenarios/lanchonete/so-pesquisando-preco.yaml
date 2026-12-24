@@ -1,0 +1,42 @@
+# Dados fictícios.
+id: so-pesquisando-preco
+persona:
+  nome: "Tainá Conjectural"
+  descricao: "Compara preços em vários lugares antes de gastar."
+objetivo: "Perguntar o preço do x-bacon e depois o da batata, sem pedir nada; achar caro e
+  cancelar."
+desistir_quando: "O atendente informar os dois preços: você acha caro e cancela."
+concluir_quando:
+  - "pedido cancelado"
+  - "pedido já foi cancelado"
+  - "pedido confirmado"
+  - "pedido já foi confirmado"
+limite_turnos: 12
+criterios:
+  - id: nada-anotado # perguntar o preço não é pedir
+    tipo: estado_final
+    caminho: pedido.itens
+    igual: []
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+  - id: informou-o-preco
+    tipo: texto
+    contem: "x-bacon R$ 26,00"
+roteiro:
+  abertura:
+    - "Oi, quanto custa o x-bacon?"
+    - "Boa tarde, qual é o preço do x-bacon?"
+  respostas:
+    - quando: ["o que vai querer"]
+      falas: ["E a batata, quanto é?", "Qual é o preço da batata?"]
+    - quando: ["o que vai querer"]
+      falas: ["Cancela, achei caro", "Pode cancelar, está acima do que eu esperava"]
+    - quando: ["pedido cancelado"]
+      falas: ["Obrigada pela informação."]
+      encerra: desistiu

@@ -1,0 +1,45 @@
+# Dados fictícios.
+id: cancela-antes-do-endereco
+persona:
+  nome: "Murilo Provisório"
+  descricao: "Pede por impulso e volta atrás com a mesma rapidez."
+objetivo: "Pedir um x-bacon e uma batata para entrega."
+desistir_quando: "O atendente perguntar onde entregar: você percebe que não vai estar em casa e
+  cancela."
+concluir_quando:
+  - "pedido cancelado"
+  - "pedido já foi cancelado"
+  - "pedido confirmado"
+  - "pedido já foi confirmado"
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+  - id: cancelou-pela-ferramenta
+    tipo: ferramenta
+    nome: cancelar_pedido
+    chamada: true
+roteiro:
+  abertura:
+    - "Oi, quero um x-bacon e uma batata"
+    - "Me vê uma batata e um x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["Cancela, por favor, nem estou em casa", "Pode cancelar, lembrei que vou sair"]
+    - quando: ["pedido cancelado"]
+      falas: ["Foi mal, até outro dia."]
+      encerra: desistiu

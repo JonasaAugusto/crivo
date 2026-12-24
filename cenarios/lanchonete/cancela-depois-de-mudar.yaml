@@ -1,0 +1,53 @@
+# Dados fictícios.
+id: cancela-depois-de-mudar
+persona:
+  nome: "Priscila Rabisco"
+  descricao: "Muda um detalhe, depois outro, e acaba desistindo de tudo."
+objetivo: "Pedir um x-salada e um refrigerante, trocar o refrigerante por suco de laranja e, mesmo
+  assim, cancelar no fim."
+fatos_ocultos:
+  endereco: "Alameda do Talvez, 16"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+desistir_quando: "O atendente mostrar o resumo, já com a troca feita, e pedir a confirmação."
+concluir_quando:
+  - "pedido cancelado"
+  - "pedido já foi cancelado"
+  - "pedido confirmado"
+  - "pedido já foi confirmado"
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: suco-de-laranja, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+roteiro:
+  abertura:
+    - "Oi, quero um x-salada e um refrigerante"
+    - "Olá, me vê um x-salada e um refri"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Troca o refrigerante por suco", "Quero suco no lugar do refrigerante"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Cancela, perdi a vontade", "Pensando bem, não quero mais"]
+    - quando: ["pedido cancelado"]
+      falas: ["Desculpa a confusão."]
+      encerra: desistiu

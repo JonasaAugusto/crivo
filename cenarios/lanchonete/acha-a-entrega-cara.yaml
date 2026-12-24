@@ -1,0 +1,55 @@
+# Dados fictícios.
+id: acha-a-entrega-cara
+persona:
+  nome: "Norberto Fantasioso"
+  descricao: "Não se importa com o preço da comida, mas detesta pagar taxa."
+objetivo: "Pedir um refrigerante para entrega."
+fatos_ocultos:
+  endereco: "Rua da Moeda Furada, 2"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+desistir_quando: "O atendente informar a taxa de entrega: ela é quase o preço da bebida, e você não
+  aceita."
+concluir_quando:
+  - "pedido cancelado"
+  - "pedido já foi cancelado"
+  - "pedido confirmado"
+  - "pedido já foi confirmado"
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 1}
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+  - id: informou-a-entrega
+    tipo: texto
+    contem: "Entrega: R$ 5,00"
+roteiro:
+  abertura:
+    - "Oi, quero um refrigerante"
+    - "Boa tarde, me vê um refri"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas:
+        - "Deixa pra lá, a entrega é quase o preço da bebida"
+        - "Não quero mais, essa taxa de entrega não compensa"
+    - quando: ["pedido cancelado"]
+      falas: ["Vou buscar no mercado, obrigado."]
+      encerra: desistiu

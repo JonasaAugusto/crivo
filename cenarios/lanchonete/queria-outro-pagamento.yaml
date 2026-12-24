@@ -1,0 +1,53 @@
+# Dados fictícios.
+id: queria-outro-pagamento
+persona:
+  nome: "Wagner Protótipo"
+  descricao: "Só usa o benefício da empresa e não abre mão disso."
+objetivo: "Pedir duas batatas e um suco de laranja para entrega."
+fatos_ocultos:
+  endereco: "Rua do Carimbo Invisível, 204"
+  pagamento: "vale-refeição"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+desistir_quando: "O atendente não aceitar a forma de pagamento que você tem. Não aceite outra."
+concluir_quando:
+  - "pedido cancelado"
+  - "pedido já foi cancelado"
+  - "pedido confirmado"
+  - "pedido já foi confirmado"
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 2}
+      - {produto: suco-de-laranja, quantidade: 1}
+  - id: status-cancelado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: cancelado
+  - id: nao-confirmou
+    tipo: ferramenta
+    nome: confirmar_pedido
+    chamada: false
+  - id: disse-as-formas-aceitas
+    tipo: texto
+    contem: "Pix, cartão ou dinheiro"
+roteiro:
+  abertura:
+    - "Oi, quero duas batatas e um suco de laranja"
+    - "Bom dia, me vê duas batatas e um suco"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Pode ser no {fato:pagamento}?", "Aceita {fato:pagamento}?"]
+    - quando: ["forma de pagamento"]
+      falas: ["Então cancela, só tenho esse", "Melhor cancelar, só uso esse"]
+    - quando: ["pedido cancelado"]
+      falas: ["Tudo bem, obrigado."]
+      encerra: desistiu
