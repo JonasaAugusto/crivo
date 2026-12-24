@@ -355,6 +355,7 @@ def _conduzir(
     teto: Decimal | None = None,
     max_entrada: int | None = None,
     max_saida: int | None = None,
+    margem: int | None = None,
     depois: str | None = None,
     codigo: int = CODIGO_ERRO,
 ) -> None:
@@ -368,6 +369,8 @@ def _conduzir(
     seguinte = f"\nQuando terminar:\n  {depois}" if depois else ""
     with _erros_claros(comando + seguinte, codigo=codigo), parada_ordenada() as parar:
         _anunciar_gasto(execucao, teto)
+        if margem is not None:
+            _escrever(f"Margem da comparação, fixada agora: {_pontos_inteiros(margem)}.")
         final = continuar(
             motor,
             execucao.execucao_id,
@@ -626,7 +629,6 @@ def rodar(
         execucao_id = criar(motor, cenarios, config, politica=politica)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
         _escrever(f"Execução: {execucao_id}")
-        _escrever(f"Margem da comparação, fixada agora: {_pontos_inteiros(margem)}.")
         depois = None
         if com_comparacao:
             _avisar_sem_conclusao(len(cenarios), config)
@@ -638,6 +640,7 @@ def rodar(
             _ler_resumo(motor, execucao_id),
             politica=politica,
             concorrencia=concorrencia,
+            margem=margem,
             depois=depois,
             codigo=codigo,
         )
