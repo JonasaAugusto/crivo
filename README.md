@@ -254,12 +254,13 @@ Em [`exemplos/simulador-ollama.yaml`](exemplos/simulador-ollama.yaml):
 - `raciocinio: none` desliga o raciocínio. Sem isso, o modelo gasta os tokens de saída raciocinando, e a fala vem vazia ou cortada.
 - `contexto: 4096` é o padrão do Ollama em placas com menos de 24 GiB. O Crivo recusa uma conversa que não cabe, porque o servidor poderia cortar o começo dela sem avisar.
 - `--concorrencia 1` faz uma conversa por vez. Com um modelo só na placa, os pedidos simultâneos tendem a esperar na fila e podem passar do prazo.
+- **Memória comum:** o Ollama guarda um cache das conversas fora da placa. Com o `qwen3.5:9b` no Ollama 0.40.2, o processo dele chegou a 16,4 GB reservados depois de umas 60 conversas seguidas, mesmo com o modelo inteiro na placa. Em execuções longas, rode `ollama stop NOME_DO_MODELO` de vez em quando: a memória volta e o Ollama recarrega o modelo na fala seguinte.
 
 ### O que esperar
 
 Em 2026-12-23, com o Ollama 0.40.2 e uma placa de 8 GB, o caminho completo funcionou com o `qwen3.5:9b`: vinte conversas, uma por cenário, sem falha de comunicação e sem custo.
 
-**Com o prompt atual, esse modelo não serve como cliente para decidir se a versão B é melhor que a A.** Os erros dele ainda pesam demais no resultado. Ele serve para exercitar o caminho completo e achar defeitos grosseiros do agente. Os números entram aqui depois que o autor terminar a leitura às cegas de vinte conversas.
+**Nenhum modelo medido até agora serve como cliente para decidir se a versão B é melhor que a A.** O `qwen3.5:9b` e o `qwen3:8b` reprovaram em uma medida com limites fixados antes: veja [os critérios e o resultado](docs/cliente-simulado.md). Eles servem para exercitar o caminho completo e achar defeitos grosseiros do agente. Os números de outra execução entram aqui depois que o autor terminar a leitura às cegas de vinte conversas.
 
 Mesmo com um cliente melhor, o resultado só compara versões sob o mesmo simulador: modelo, prompt e configuração. Ele não prevê o que clientes reais fariam.
 
@@ -429,7 +430,7 @@ uv run python ferramentas/clone_limpo.py --linux   # também roda a suíte em um
 - O Crivo não guarda a versão do código do agente. Se ele mudar entre a parada e a retomada, a execução mistura as duas.
 - O processo separado não é uma barreira de segurança.
 - Depois de uma morte à força, a execução continua como `rodando` no banco até ser retomada.
-- O único LLM real testado foi o `qwen3.5:9b`, no Ollama local. Ele ainda não serve como cliente para comparar versões.
+- Só dois LLMs reais foram testados, o `qwen3.5:9b` e o `qwen3:8b`, no Ollama local. Nenhum serve ainda como cliente para comparar versões.
 - Nenhuma API paga foi testada, e o Crivo não fornece preços. Para usar uma, informe o arquivo de preços e defina um `--teto`; o Crivo exige o arquivo, mas não obriga a definir o teto.
 - A marca de simulador inválido deixa passar erros do cliente.
 - O modo simulado prova que a plataforma funciona. Ele não mede a qualidade de um LLM.
