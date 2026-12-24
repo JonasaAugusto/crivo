@@ -165,10 +165,10 @@ def test_falha_na_saida_nao_esconde_o_erro_original(ollama):
 
 
 def test_pouca_memoria_impede_de_comecar(ollama):
-    with abrir(ollama, livre=6 * GIB):
+    with abrir(ollama, livre=5 * GIB):
         pass
     antes = len(ollama.caminhos)
-    with pytest.raises(ErroOllama, match="só começa com 6 GB"), abrir(ollama, livre=6 * GIB - 1):
+    with pytest.raises(ErroOllama, match="só começa com 5 GB"), abrir(ollama, livre=5 * GIB - 1):
         pytest.fail("entrou")
     assert "/api/generate" not in ollama.caminhos[antes:]
 

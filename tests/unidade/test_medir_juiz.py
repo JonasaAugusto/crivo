@@ -18,7 +18,7 @@ finally:
 
 from crivo.calibracao import de_json, motivos_nao_calibrado  # noqa: E402
 from crivo.juiz import CRITERIOS_JUIZ, montar_mensagens  # noqa: E402
-from crivo.ollama_local import GIB  # noqa: E402
+from crivo.ollama_local import GIB, LIVRE_PARA_COMECAR  # noqa: E402
 
 CORDIAL, RESPONDEU = "foi-cordial", "respondeu-ao-pedido"
 NONA, OITAVA = "qwen3.5:9b", "qwen3:8b"
@@ -438,7 +438,7 @@ def test_memoria_que_nao_melhora_para_com_aviso_e_nada_se_perde(bancada):
     assert codigo == 2 and "memória livre continuou baixa" in saida
     assert not bancada.ollama.carregado
     assert len(linhas(bancada.arquivos()[0])) == 5
-    bancada.memoria = lambda: 5 * GIB  # nem começa
+    bancada.memoria = lambda: LIVRE_PARA_COMECAR - 1  # nem começa
     codigo, saida = bancada.chamar("--ensaio", "--limite", "12")
     assert codigo == 2 and "só começa com" in saida
     assert len(bancada.ollama.recebidos) == 4

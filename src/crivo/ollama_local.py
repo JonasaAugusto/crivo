@@ -29,7 +29,7 @@ from crivo.rede import (
 )
 
 GIB = 1024**3
-LIVRE_PARA_COMECAR = 6 * GIB
+LIVRE_PARA_COMECAR = 5 * GIB
 LIVRE_PARA_SEGUIR = 2 * GIB
 ESPERA = 900  # segundos por outro modelo; sem uso, o Ollama descarrega em 5 minutos
 ESPERA_SAIDA = 60
