@@ -8,12 +8,16 @@ Os cenários são escritos à mão, e não sorteados: o intervalo só vale para 
 """
 
 import math
+import random
 from collections.abc import Sequence
 from functools import lru_cache
 from statistics import fmean, stdev
 
 # Metades suficientes para esgotar a precisão de um float, partindo de um intervalo de largura 1.
 _PASSOS_BISSECAO = 60
+# Diferença menor que isto é resto de ponto flutuante, como em 0,3 - 0,1 - 0,2, e não mudança.
+_RESTO = 1e-12
+_ENUMERAR_ATE = 14  # 2^14 = 16.384 combinações de sinais
 
 
 def _conferir_probabilidade(valor: float, nome: str) -> None:
@@ -28,6 +32,11 @@ def _conferir_valores(valores: Sequence[float], minimo: int) -> list[float]:
     if not all(math.isfinite(valor) for valor in lista):
         raise ValueError("Há valor infinito ou que não é número")
     return lista
+
+
+def _sem_resto(valores: Sequence[float]) -> list[float]:
+    piso = _RESTO * max(1.0, *(abs(valor) for valor in valores))
+    return [0.0 if abs(valor) <= piso else valor for valor in valores]
 
 
 def _dentro_de_t(angulo: float, graus: int) -> float:
@@ -111,3 +120,45 @@ def limite_binomial(k: int, n: int, confianca: float = 0.95) -> tuple[float, flo
     # P(X <= k) = cauda é o mesmo que P(X >= k + 1) = 1 - cauda.
     superior = 1.0 if k == n else _proporcao_com_cauda(k + 1, n, 1 - cauda)
     return inferior, superior
+
+
+def _somas_por_sinais(valores: Sequence[float]) -> list[float]:
+    """A soma de cada uma das 2^n combinações de sinais."""
+    somas = [0.0]
+    for valor in valores:
+        somas = [soma + parcela for soma in somas for parcela in (valor, -valor)]
+    return somas
+
+
+def troca_de_sinais(
+    diferencas: Sequence[float], *, sorteios: int = 20_000, semente: int = 0
+) -> float:
+    """Valor p, bicaudal, da média das diferenças.
+
+    Se as versões não diferem, o sinal de cada cenário é sorteio. O p é a proporção de sinais com
+    soma ao menos tão distante de zero quanto a observada. Com até 14 cenários diferentes de zero,
+    todas as combinações são contadas. Acima disso há sorteio, e soma-se 1 em cima e embaixo, para
+    o p nunca ser zero (Phipson e Smyth, arXiv 1603.05766).
+    """
+    if sorteios < 1:
+        raise ValueError(f"É necessário ao menos um sorteio: {sorteios}")
+    # Trocar o sinal de um zero não muda nada: ele não entra na conta.
+    valores = [v for v in _sem_resto(_conferir_valores(diferencas, 1)) if v]
+    if not valores:
+        return 1.0
+    # A folga conta como empate somas iguais que o arredondamento separou.
+    limiar = abs(math.fsum(valores)) - 1e-9 * math.fsum(abs(v) for v in valores)
+    if len(valores) <= _ENUMERAR_ATE:
+        somas = _somas_por_sinais(valores)
+        return sum(abs(soma) >= limiar for soma in somas) / len(somas)
+    # Somas prontas a cada oito cenários: um byte sorteado escolhe os sinais dos oito.
+    blocos = [_somas_por_sinais(valores[i : i + 8]) for i in range(0, len(valores), 8)]
+    # Reprodutibilidade, não segurança.
+    sorteio = random.Random(semente)  # noqa: S311
+    extremos = 0
+    for _ in range(sorteios):
+        sinais = sorteio.randbytes(len(blocos))
+        # O resto da divisão serve ao último bloco: o tamanho dele é potência de 2, que divide 256.
+        soma = sum(bloco[b % len(bloco)] for bloco, b in zip(blocos, sinais, strict=True))
+        extremos += abs(soma) >= limiar
+    return (extremos + 1) / (sorteios + 1)

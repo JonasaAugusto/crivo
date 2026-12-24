@@ -1,9 +1,10 @@
+import itertools
 import math
 from fractions import Fraction
 
 import pytest
 
-from crivo.estatistica import intervalo_t, limite_binomial, quantil_t
+from crivo.estatistica import intervalo_t, limite_binomial, quantil_t, troca_de_sinais
 
 # Dados do sono, de Student (1908): horas a mais com o remédio 2 em relação ao 1, por paciente.
 # Calculados do conjunto `sleep` do R:
@@ -115,3 +116,74 @@ def test_limite_binomial_confere_com_soma_em_fracoes(k, n):
 def test_limite_binomial_recusa_contagem_impossivel(k, n):
     with pytest.raises(ValueError):
         limite_binomial(k, n)
+
+
+# Só todos os sinais iguais, para um lado ou para o outro, chegam à soma observada: 2 em 2^n.
+@pytest.mark.parametrize(("n", "esperado"), [(1, 1), (5, 2 / 32), (6, 2 / 64), (14, 2 / 2**14)])
+@pytest.mark.parametrize("zeros", [0, 44])
+def test_troca_de_sinais_unanime(n, zeros, esperado):
+    assert troca_de_sinais([-1.0] * n + [0.0] * zeros) == esperado
+    assert troca_de_sinais([1.0] * n + [0.0] * zeros) == esperado
+
+
+def test_troca_de_sinais_sem_diferenca_da_1():
+    assert troca_de_sinais([0.0] * 50) == 1
+
+
+def test_resto_de_ponto_flutuante_nao_conta_como_mudanca():
+    resto = 0.3 - 0.1 - 0.2
+    assert resto != 0
+    assert troca_de_sinais([resto] * 6) == 1
+
+
+def test_troca_de_sinais_confere_com_enumeracao_em_fracoes():
+    """Terços repetidos empatam muito, e é nos empates que o ponto flutuante erraria."""
+    tercos = [-1, -2, 3, -1, 1, -3, -2, -2, 1, -1]
+    alcance = abs(sum(tercos))
+    combinacoes = list(itertools.product((1, -1), repeat=len(tercos)))
+    chegam = sum(
+        abs(sum(s * v for s, v in zip(c, tercos, strict=True))) >= alcance for c in combinacoes
+    )
+    assert troca_de_sinais([v / 3 for v in tercos]) == chegam / len(combinacoes)
+
+
+def test_troca_de_sinais_dos_dados_do_sono():
+    # A mesma contagem em décimos inteiros. Nenhuma diferença é negativa: só chegam à soma os
+    # sinais todos iguais, com o zero de qualquer lado, ou 4 em 2^10.
+    decimos = [12, 24, 13, 13, 0, 10, 18, 8, 46, 14]
+    chegam = sum(
+        abs(sum(s * v for s, v in zip(c, decimos, strict=True))) >= sum(decimos)
+        for c in itertools.product((1, -1), repeat=10)
+    )
+    assert chegam == 4
+    assert troca_de_sinais(SONO) == chegam / 2**10
+
+
+@pytest.mark.parametrize("n", [15, 16, 17, 50])
+def test_sorteio_de_sinais_confere_com_a_binomial(n):
+    """Valores -1 e 1: a soma depende só de quantos são positivos, e o p exato é binomial."""
+    positivos = n // 3
+    distancia = n - 2 * positivos
+    exato = sum(math.comb(n, i) for i in range(n + 1) if abs(2 * i - n) >= distancia) / 2**n
+    p = troca_de_sinais([1.0] * positivos + [-1.0] * (n - positivos))
+    # Quatro erros-padrão de 20.000 sorteios.
+    assert p == pytest.approx(exato, abs=4 * math.sqrt(exato * (1 - exato) / 20_000) + 1e-4)
+
+
+def test_sorteio_de_sinais_se_repete_e_nunca_da_zero():
+    valores = [-1.0] * 50
+    assert troca_de_sinais(valores, sorteios=999) == 1 / 1000
+    mistos = [(-1) ** i * i / 40 - 0.1 for i in range(40)]
+    assert troca_de_sinais(mistos, semente=7) == troca_de_sinais(mistos, semente=7)
+    assert troca_de_sinais(mistos, semente=7) != troca_de_sinais(mistos, semente=8)
+
+
+@pytest.mark.parametrize("valores", [[], [math.nan], [math.inf, 1.0]])
+def test_troca_de_sinais_recusa_valores_que_nao_servem(valores):
+    with pytest.raises(ValueError):
+        troca_de_sinais(valores)
+
+
+def test_troca_de_sinais_exige_sorteio():
+    with pytest.raises(ValueError):
+        troca_de_sinais([1.0], sorteios=0)
