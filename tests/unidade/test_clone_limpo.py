@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import re
 import socket
@@ -19,6 +20,7 @@ _spec.loader.exec_module(limpo)
 
 EXEMPLO = (RAIZ / ".env.example").read_text(encoding="utf-8")
 EXEMPLO_HTTP = (RAIZ / "exemplos" / "lanchonete-http.yaml").read_text(encoding="utf-8")
+EXEMPLO_CI = (RAIZ / "exemplos" / "github-actions" / "comparar.yml").read_text(encoding="utf-8")
 PORTA = 50999
 POR_HTTP = (
     f"Conversas: 3 de 3\nAgente: http http://127.0.0.1:{PORTA}/responder\n"
@@ -41,6 +43,23 @@ class ExecutorFalso:
         self.pasta = None
         self.agente = None
         self.servidor = []  # o que aconteceu com ele, em ordem
+        self.vereditos = {
+            "regressao": (1, "regressao"),
+            "sem_regressao_relevante": (0, "sem_regressao_relevante"),
+            "inconclusivo": (2, "inconclusivo"),
+        }
+        self.extensoes = (".json", ".md")
+
+    def comparar(self, comando, pasta):
+        """Grava o que `self.vereditos` manda para a pasta pedida."""
+        relatorios = Path(comando[comando.index("--relatorio") + 1])
+        codigo, veredito = self.vereditos[relatorios.name]
+        (pasta / relatorios).mkdir(parents=True)
+        for extensao in self.extensoes:
+            (pasta / relatorios / f"comparacao-0{extensao}").write_text(
+                json.dumps({"veredito": veredito, "codigo": codigo}), encoding="utf-8"
+            )
+        return limpo.Resultado(codigo, "saída da comparação")
 
     @contextmanager
     def servir(self, clone, ambiente):
@@ -66,6 +85,8 @@ class ExecutorFalso:
             exemplos = clone / "exemplos"
             exemplos.mkdir()
             (exemplos / "lanchonete-http.yaml").write_text(EXEMPLO_HTTP, encoding="utf-8")
+            (exemplos / "github-actions").mkdir()
+            (exemplos / "github-actions" / "comparar.yml").write_text(EXEMPLO_CI, encoding="utf-8")
             objeto = clone / "objeto"
             objeto.touch()
             objeto.chmod(stat.S_IREAD)
@@ -80,6 +101,8 @@ class ExecutorFalso:
                 if isinstance(resposta, BaseException):
                     raise resposta
                 return resposta
+        if " --comparar " in texto:
+            return self.comparar(comando, pasta)
         if "inspect" in texto:
             return limpo.Resultado(0, "id-em-uso inicio\n")
         if texto.endswith("crivo rodar"):
@@ -199,6 +222,56 @@ def test_quantidade_errada_de_conversas_falha():
 )
 def test_comparacao_que_nao_pausa_ou_nao_termina_falha(trecho, codigo, saida):
     assert verificar(ExecutorFalso(**{trecho: limpo.Resultado(codigo, saida)})) == 1
+
+
+def test_comparacoes_usam_o_comando_do_ci(capsys):
+    executor = ExecutorFalso()
+    assert verificar(executor) == 0
+    regressao, igual, poucos = [c for c in executor.comandos if " --comparar " in c]
+    do_ci = " ".join(limpo.comando_do_ci(EXEMPLO_CI))
+    assert regressao == do_ci + "/regressao"
+    boa, plantada = "crivo.demo.lanchonete:responder", "crivo.demo.lanchonete_regressao:responder"
+    assert f"--agente {boa} --agente-b {plantada} " in regressao
+    assert igual == do_ci.replace(plantada, boa) + "/sem_regressao_relevante"
+    assert poucos == igual.replace("cenarios/lanchonete", "cinco-cenarios").replace(
+        "/sem_regressao_relevante", "/inconclusivo"
+    )
+    assert "regressão plantada: código 1, regressao" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("caso", "resposta", "motivo"),
+    [
+        ("regressao", (0, "sem_regressao_relevante"), "saiu com 0, e não com 1"),
+        ("sem_regressao_relevante", (2, "inconclusivo"), "saiu com 2, e não com 0"),
+        ("inconclusivo", (0, "sem_regressao_relevante"), "saiu com 0, e não com 2"),
+        # O código certo não basta: o JSON precisa concordar.
+        ("regressao", (1, "inconclusivo"), "traz inconclusivo"),
+        ("inconclusivo", (2, "regressao"), "traz regressao"),
+    ],
+)
+def test_veredito_inesperado_reprova(caso, resposta, motivo, capsys):
+    executor = ExecutorFalso()
+    executor.vereditos[caso] = resposta
+    assert verificar(executor) == 1
+    assert motivo in capsys.readouterr().out
+    assert executor.quantos(" down -v") == 1
+
+
+@pytest.mark.parametrize("extensoes", [(), (".json",), (".md",)])
+def test_comparacao_sem_os_dois_arquivos_reprova(extensoes, capsys):
+    executor = ExecutorFalso()
+    executor.extensoes = extensoes
+    assert verificar(executor) == 1
+    assert "não gravou os dois arquivos" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "fluxo", ["", "jobs: {a: {steps: [{run: ls}]}}", "a: [", EXEMPLO_CI.replace("--agente-b", "-b")]
+)
+def test_exemplo_de_ci_inesperado_e_recusado(fluxo):
+    with pytest.raises(limpo.FalhaEtapa):
+        limpo.comando_do_ci(fluxo)
 
 
 def test_por_http_troca_so_a_porta_do_exemplo():

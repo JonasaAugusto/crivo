@@ -4,10 +4,12 @@ Uso: uv run --no-sync python ferramentas/clone_limpo.py [--manter] [--linux]
 """
 
 import argparse
+import json
 import locale
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -21,6 +23,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+import yaml
 
 from crivo.arvore_processos import ArvoreProcessos
 
@@ -370,6 +374,57 @@ def comparar_e_retomar(contexto: Contexto) -> None:
         raise FalhaEtapa("A execução retomada não ficou completa.", saida)
 
 
+def comando_do_ci(fluxo: str) -> list[str]:
+    """A comparação do exemplo de GitHub Actions, para o que se prova aqui ser o que ele roda."""
+    try:
+        trabalhos = yaml.safe_load(fluxo)["jobs"].values()
+        comandos = [p.get("run", "") for t in trabalhos for p in t["steps"]]
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError):
+        comandos = []
+    comandos = [c for c in comandos if "crivo rodar" in c]
+    partes = shlex.split(comandos[0]) if len(comandos) == 1 else []
+    if any(partes.count(o) != 1 for o in ("rodar", "--agente", "--agente-b", "--relatorio")):
+        raise FalhaEtapa("O exemplo de CI precisa ter um só `crivo rodar`, com os dois agentes.")
+    return partes
+
+
+def _trocar(comando: Sequence[str], depois_de: str, valor: str) -> list[str]:
+    novo = list(comando)
+    novo[novo.index(depois_de) + 1] = valor
+    return novo
+
+
+def comparar_versoes(contexto: Contexto) -> None:
+    """Os três vereditos, com o comando do exemplo de CI. O código sozinho não basta: 1 e 2 também
+    são o que outros programas devolvem quando quebram."""
+    exemplo = contexto.clone / "exemplos" / "github-actions" / "comparar.yml"
+    regressao = comando_do_ci(exemplo.read_text(encoding="utf-8"))
+    igual = _trocar(regressao, "--agente-b", regressao[regressao.index("--agente") + 1])
+    poucos = contexto.clone / "cinco-cenarios"
+    poucos.mkdir()
+    for arquivo in sorted((contexto.clone / "cenarios" / "lanchonete").glob("*.yaml"))[:5]:
+        shutil.copy(arquivo, poucos)
+    for nome, comando, codigo, veredito in (
+        ("regressão plantada", regressao, 1, "regressao"),
+        ("mesma versão", igual, 0, "sem_regressao_relevante"),
+        ("cinco cenários", _trocar(igual, "rodar", poucos.name), 2, "inconclusivo"),
+    ):
+        pasta = f"relatorios/{veredito}"
+        resultado = contexto.tentar(*_trocar(comando, "--relatorio", pasta))
+        if resultado.codigo != codigo:
+            raise FalhaEtapa(
+                f"A comparação ({nome}) saiu com {resultado.codigo}, e não com {codigo}.",
+                resultado.saida,
+            )
+        arquivos = sorted((contexto.clone / pasta).glob("comparacao-*"))
+        if [a.suffix for a in arquivos] != [".json", ".md"]:
+            raise FalhaEtapa(f"A comparação ({nome}) não gravou os dois arquivos.", resultado.saida)
+        dados = json.loads(arquivos[0].read_text(encoding="utf-8"))
+        if (dados["veredito"], dados["codigo"]) != (veredito, codigo):
+            raise FalhaEtapa(f"O JSON da comparação ({nome}) traz {dados['veredito']}.")
+        print(f"  {nome}: código {codigo}, {veredito}")
+
+
 ETAPAS: tuple[tuple[str, Callable[[Contexto], None]], ...] = (
     ("Clonar o commit atual", clonar),
     ("Subir o PostgreSQL", subir_banco),
@@ -378,6 +433,7 @@ ETAPAS: tuple[tuple[str, Callable[[Contexto], None]], ...] = (
     ("Rodar os cenários", rodar_cenarios),
     ("Rodar os cenários por HTTP", rodar_por_http),
     ("Pausar e retomar A x B", comparar_e_retomar),
+    ("Comparar versões", comparar_versoes),
 )
 
 
