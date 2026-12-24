@@ -1,0 +1,80 @@
+# Exemplo: o pull request falha se a versão nova do bot piorou, ou se não dá para afirmar.
+#
+# Para usar, copie para .github/workflows/comparar.yml. Em modo simulado: clientes por roteiro, sem
+# LLM, chave de API nem GPU. Só dados fictícios.
+#
+# Como está, FALHA DE PROPÓSITO: a versão B é a lanchonete com um defeito plantado. Para ver passar,
+# use crivo.demo.lanchonete:responder também em --agente-b.
+name: Comparar versões do bot
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  comparar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Credencial só deste banco, que é criado para a execução e some com ela.
+      CRIVO_BANCO_URL: postgresql+psycopg://crivo:crivo@127.0.0.1:5432/crivo
+    services:
+      postgres:
+        image: postgres:18.7 # a mesma do compose.yaml
+        env:
+          POSTGRES_USER: crivo
+          POSTGRES_PASSWORD: crivo
+          POSTGRES_DB: crivo
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U crivo -d crivo"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      # Ações presas ao commit: uma etiqueta de versão pode ser movida, um commit não.
+      # Versão, licença (MIT nas duas) e commit conferidos no GitHub em 2026-12-24.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.23"
+          enable-cache: false
+
+      - name: Instalar
+        run: uv sync --locked --no-dev
+
+      - name: Preparar o banco
+        run: uv run --no-sync crivo banco migrar
+
+      # O código de saída decide: 0 passa. 1 é regressão, 2 é "não dá para afirmar" e 3 é erro, e
+      # os três falham. O 2 também falha porque falta de prova não é prova de que está tudo bem.
+      #
+      # Troque aqui: a pasta pelos seus cenários (ao menos 50), --agente pela versão em uso e
+      # --agente-b pela nova. As duas precisam existir ao mesmo tempo, com nomes diferentes.
+      # Não aponte para um bot em produção.
+      - name: Comparar as versões
+        run: >-
+          uv run --no-sync crivo rodar cenarios/lanchonete
+          --agente crivo.demo.lanchonete:responder
+          --agente-b crivo.demo.lanchonete_regressao:responder
+          --semente 42
+          --repeticoes 3
+          --margem 10
+          --comparar
+          --relatorio relatorios
+
+      # Também quando a comparação falha, que é quando mais se quer ler o relatório.
+      - name: Publicar o relatório
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -d relatorios ]; then
+            cat relatorios/*.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Sem relatório. Veja o erro nos passos anteriores." >> "$GITHUB_STEP_SUMMARY"
+          fi
