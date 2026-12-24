@@ -15,13 +15,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from string import Template
 from types import MappingProxyType
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
-from crivo.config_remota import ConfigJuiz
 from crivo.contratos import Papel, Resultado, Uso
 from crivo.dados_pessoais import cortar
 from crivo.llm import MAIOR_INTEIRO, ClienteLLM, ErroLLM
 from crivo.rede import Politica
+
+if TYPE_CHECKING:  # carregaria os adaptadores, que o painel não pode ter
+    from crivo.config_remota import ConfigJuiz
 
 SEMENTE = 20261224
 LIMITE_TRECHO = 500  # caracteres guardados
@@ -123,7 +125,7 @@ class Parecer:
 
 
 def versao_juiz(
-    config: ConfigJuiz, digest: str, criterio: CriterioJuiz, *, semente: int = SEMENTE
+    config: "ConfigJuiz", digest: str, criterio: CriterioJuiz, *, semente: int = SEMENTE
 ) -> str:
     """Muda com qualquer coisa que possa mudar a resposta. A URL e o prazo não entram."""
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -144,7 +146,7 @@ def versao_juiz(
     return f"juiz@1-{hashlib.sha256(json.dumps(partes).encode()).hexdigest()[:12]}"
 
 
-def criar_cliente(config: ConfigJuiz, *, corte: threading.Event | None = None) -> ClienteLLM:
+def criar_cliente(config: "ConfigJuiz", *, corte: threading.Event | None = None) -> ClienteLLM:
     """Só alcança a própria máquina, mesmo que CRIVO_HOSTS_PERMITIDOS tenha outros servidores."""
     politica = Politica()
     return ClienteLLM(

@@ -488,6 +488,7 @@ import sys
 from sqlalchemy import create_engine
 from crivo.painel.app import criar_app
 criar_app(create_engine("postgresql+psycopg://"), 1)
+import crivo.banco.julgamento, crivo.calibracao, crivo.juiz  # o que o painel lê do juiz
 proibidos = "cli adaptadores agentes_remotos execucao isolamento participantes processo_agente demo"
 print([m for m in proibidos.split() if f"crivo.{m}" in sys.modules])
 """

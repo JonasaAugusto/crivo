@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.postgresql import insert
@@ -17,9 +17,11 @@ from sqlalchemy.orm import Session
 
 from crivo.banco.modelos import CenarioVersao, Conversa, Execucao, Julgamento, Turno
 from crivo.cenarios import Cenario
-from crivo.config_remota import ConfigJuiz
 from crivo.contratos import Papel, Resultado
 from crivo.juiz import SEMENTE, CriterioJuiz, ItemJuiz, Parecer
+
+if TYPE_CHECKING:  # carregaria os adaptadores, que o painel não pode ter
+    from crivo.config_remota import ConfigJuiz
 
 
 class ErroJulgamento(Exception):
@@ -125,7 +127,7 @@ def gravar(
     parecer: Parecer,
     *,
     versao: str,
-    config: ConfigJuiz,
+    config: "ConfigJuiz",
     digest: str,
     semente: int = SEMENTE,
 ) -> bool:
