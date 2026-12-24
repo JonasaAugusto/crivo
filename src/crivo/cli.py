@@ -62,7 +62,7 @@ from crivo.regra import (
     ErroRegra,
     RegraComparacao,
 )
-from crivo.relatorio import Cabecalho, em_json, em_markdown, em_texto, sem_ordem
+from crivo.relatorio import em_json, em_markdown, em_texto, montar_cabecalho, sem_ordem
 from crivo.sinais import parada_ordenada
 from crivo.texto_resumo import _dinheiro, formatar_resumo
 
@@ -728,23 +728,7 @@ def _comparar(
     with Session(motor) as sessao:
         origem, entrada = carregar(sessao, base, nova)
     comparacao = calcular(entrada)
-    execucoes = {"A": origem.base, "B": origem.nova}
-    cabecalho = Cabecalho(
-        base=str(origem.base),
-        nova=str(origem.nova),
-        agentes=origem.agentes,
-        repeticoes=origem.repeticoes,
-        intercaladas=origem.intercaladas,
-        aviso=escolher_aviso(origem.agentes, simulado=entrada.simulado),
-        faltam_conversas=entrada.total - len(entrada.conversas),
-        retomar=tuple(
-            dict.fromkeys(
-                str(execucoes[lado])
-                for lado, estado in origem.estado.items()
-                if estado != "concluida"
-            )
-        ),
-    )
+    cabecalho = montar_cabecalho(origem, entrada)
     _escrever(em_texto(cabecalho, comparacao, entrada.moeda))
     _escrever(f"\n{cabecalho.aviso}")
     if pasta is not None:

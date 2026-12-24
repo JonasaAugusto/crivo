@@ -11,14 +11,18 @@ import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from crivo.avisos import escolher_aviso
 from crivo.cli_ptbr import _limpar
-from crivo.comparacao import EXPLICACOES, Comparacao, FalhaCritica, Lado, Secundaria
+from crivo.comparacao import EXPLICACOES, Comparacao, Entrada, FalhaCritica, Lado, Secundaria
 from crivo.dados_pessoais import cortar
 from crivo.estatistica import Intervalo
 from crivo.regra import RegraComparacao
 from crivo.texto_resumo import _brasileiro, _dinheiro, _inteiro, _plural
+
+if TYPE_CHECKING:
+    from crivo.banco.comparacao import Origem
 
 FORMATO = 1  # do JSON; muda se um campo mudar de sentido
 TEXTO_MAXIMO = 200
@@ -44,6 +48,27 @@ class Cabecalho:
     aviso: str
     faltam_conversas: int = 0
     retomar: tuple[str, ...] = ()  # as execuções que pararam no meio
+
+
+def montar_cabecalho(origem: "Origem", entrada: Entrada) -> Cabecalho:
+    """O mesmo para o comando e para o painel."""
+    execucoes = {"A": origem.base, "B": origem.nova}
+    return Cabecalho(
+        base=str(origem.base),
+        nova=str(origem.nova),
+        agentes=origem.agentes,
+        repeticoes=origem.repeticoes,
+        intercaladas=origem.intercaladas,
+        aviso=escolher_aviso(origem.agentes, simulado=entrada.simulado),
+        faltam_conversas=entrada.total - len(entrada.conversas),
+        retomar=tuple(
+            dict.fromkeys(
+                str(execucoes[lado])
+                for lado, estado in origem.estado.items()
+                if estado != "concluida"
+            )
+        ),
+    )
 
 
 def sem_ordem(linha: str) -> str:
