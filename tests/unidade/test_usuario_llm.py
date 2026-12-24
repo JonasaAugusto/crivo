@@ -597,3 +597,19 @@ def test_cancelamento_chega_ao_agente(ligar):
         "Pedido cancelado.",
         "Tchau",
     ]
+
+
+def test_satisfeito_sem_aviso_acaba_marcado_e_nao_culpa_o_agente(ligar):
+    _, usuario = ligar(dizer("Quero um x-salada"), dizer("Valeu", "satisfeito"), cenario=COM_AVISO)
+    resultado = conversar(
+        COM_AVISO,
+        AgenteFuncao(responder),
+        usuario,
+        conversa_id="c",
+        semente=1,
+        verificar_cliente=True,
+    )
+    assert resultado.encerramento == "satisfeito"
+    assert resultado.estado_final["pedido"]["status"] == "rascunho"
+    # A marca tira a conversa da contagem principal, para o bem e para o mal.
+    assert [(s.motivo, s.turno) for s in resultado.simulador_invalido] == [("encerrou_cedo", 7)]

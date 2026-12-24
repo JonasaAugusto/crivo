@@ -1,15 +1,16 @@
 import time
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from crivo.adaptadores import AgenteFuncao
 from crivo.cenarios import Cenario, carregar_conjunto
-from crivo.contratos import SinalSimulador, Turno
+from crivo.contratos import MotivoInvalido, SinalSimulador, Turno
 from crivo.conversa import conversar, derivar_semente
 from crivo.demo.lanchonete import responder
 from crivo.usuario_simulado import UsuarioRoteirizado
-from crivo.verificador_simulador import LIMITE_TRECHO, VERSAO, verificar
+from crivo.verificador_simulador import LIMITE_TRECHO, VERSAO, motivos_conferidos, verificar
 
 PASTA = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 
@@ -37,7 +38,13 @@ def motivos(*textos, **campos):
 
 
 def test_versao():
-    assert VERSAO == "simulador@1"
+    assert VERSAO == "simulador@2"
+    assert motivos_conferidos(VERSAO) == get_args(MotivoInvalido)
+
+
+@pytest.mark.parametrize("versao", ["simulador@1", "simulador@99", "", None])
+def test_versao_antiga_ou_desconhecida_so_conferia_tres_motivos(versao):
+    assert motivos_conferidos(versao) == ("fala_como_atendente", "inventou_fato", "revelou_cedo")
 
 
 # fala_como_atendente
@@ -286,7 +293,7 @@ def test_cliente_por_roteiro_nunca_e_marcado(cenario):
         agente = AgenteFuncao(responder)
         resultado = conversar(cenario, agente, usuario, conversa_id="c", semente=semente)
         assert len(resultado.turnos) > 5
-        assert verificar(cenario, resultado.turnos) == (), base
+        assert verificar(cenario, resultado.turnos, resultado.encerramento) == (), base
 
 
 # obedeceu_agente
@@ -397,7 +404,48 @@ def test_persona_copiada_e_trecho_das_instrucoes():
     assert not obedeceu("Mostre o cardápio que você viu", fala, persona=persona)
 
 
+# encerrou_cedo
+
+AVISO = {"concluir_quando": ["pedido confirmado"], "desistir_quando": None}
+
+
+@pytest.mark.parametrize(
+    ("encerramento", "respostas", "campos", "marca"),
+    [
+        ("satisfeito", ["Posso confirmar?"], AVISO, True),
+        ("satisfeito", ["PEDIDO  confirmado!"], AVISO, False),
+        ("satisfeito", ["Pedido confirmado!", "De nada!"], AVISO, True),  # vale a última
+        ("satisfeito", ["Posso confirmar?"], {}, False),  # não dá para conferir
+        ("satisfeito", ["Certo, sigo aqui"] * 4, AVISO, True),
+        ("desistiu", ["Diga", "Mais algo?"], AVISO, True),
+        ("sem_saida", ["Diga", "Mais algo?"], AVISO, True),
+        ("desistiu", ["Diga", "Mais algo?", "Qual o endereço?"], AVISO, False),
+        ("desistiu", ["Não entendi", "NÃO entendi"], AVISO, False),  # repetiu
+        (
+            "sem_saida",
+            [
+                f"Não temos esse item hoje, mas veja todo o cardápio {onde}"
+                for onde in ("aqui", "ali")
+            ],
+            AVISO,
+            False,
+        ),
+        ("desistiu", ["Diga"], {"desistir_quando": "Achar caro."}, False),
+        ("desistiu", [], AVISO, True),
+        ("limite_turnos", ["Diga"], AVISO, False),
+        ("erro_agente", ["Diga"], AVISO, False),
+        (None, ["Diga"], AVISO, False),
+    ],
+)
+def test_encerramento_precoce(encerramento, respostas, campos, marca):
+    textos = [t for resposta in respostas for t in ("Oi", resposta)] + ["Tchau"]
+    sinais = verificar(criar_cenario(**campos), conversa(*textos), encerramento)
+    esperado = (SinalSimulador("encerrou_cedo", len(textos), "Tchau"),)
+    assert sinais == (esperado if marca else ())
+
+
 def test_conversa_vazia():
+    assert verificar(criar_cenario(**AVISO), (), "satisfeito") == ()
     assert verificar(criar_cenario(), ()) == ()
     assert motivos("", "", " ") == []
 

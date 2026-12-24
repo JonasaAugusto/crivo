@@ -93,7 +93,7 @@ def test_passa_em_20_sementes(cenario_id):
         resultado, vereditos = rodar(cenario_id, base=base)
         assert resultado.encerramento == ENCERRAMENTOS[cenario_id], base
         assert reprovados(vereditos) == set(), base
-        assert verificar(CENARIOS[cenario_id], resultado.turnos) == (), base
+        assert verificar(CENARIOS[cenario_id], resultado.turnos, resultado.encerramento) == (), base
         aberturas.add(resultado.turnos[0].texto)
     assert len(aberturas) >= 2
 

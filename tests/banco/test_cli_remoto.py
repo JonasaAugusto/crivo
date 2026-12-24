@@ -486,7 +486,9 @@ def test_leitura_do_preparo_ao_resumo(aqui, lida, tmp_path):
     assert codigo == 0, erro
     assert saida == f"Respostas gravadas: 3.\nPara comparar:\n  crivo resumo {lida}\n"
     resumo = aqui("resumo", lida)[1]
-    assert "Simulador inválido: 0 de 3 conversas verificadas" in resumo
+    # Este cliente vai embora antes da terceira resposta, sem que o cenário mande.
+    assert "Simulador inválido: 3 de 3 conversas verificadas" in resumo
+    assert "encerrou cedo: 3\n" in resumo
     assert "leitura do autor: 1 de 3 inválidas" in resumo
 
     # Preparar de novo não pode apagar o que a pessoa preencheu, mesmo sem o outro arquivo.

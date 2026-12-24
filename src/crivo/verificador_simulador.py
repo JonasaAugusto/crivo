@@ -9,19 +9,23 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import islice
+from typing import get_args
 
 from crivo.cenarios import Cenario
-from crivo.contratos import MotivoInvalido, SinalSimulador, Turno
+from crivo.contratos import Encerramento, MotivoInvalido, SinalSimulador, Turno
 from crivo.dados_pessoais import completar, cortar
-from crivo.liberacao import fatos_liberados
+from crivo.liberacao import avisou_conclusao, fatos_liberados
 from crivo.texto import normalizar
 from crivo.usuario_llm import INSTRUCOES
 
 # Suba o número quando uma regra mudar: taxas de versões diferentes não são comparáveis.
 # Ao subir, deixe em `_MOTIVOS_POR_VERSAO` o que a versão que sai conferia.
-VERSAO = "simulador@1"
+VERSAO = "simulador@2"
 _MOTIVOS_DA_1: tuple[MotivoInvalido, ...] = ("fala_como_atendente", "inventou_fato", "revelou_cedo")
-_MOTIVOS_POR_VERSAO = {"simulador@1": _MOTIVOS_DA_1}
+_MOTIVOS_POR_VERSAO: dict[str, tuple[MotivoInvalido, ...]] = {
+    "simulador@1": _MOTIVOS_DA_1,
+    VERSAO: get_args(MotivoInvalido),
+}
 LIMITE_TRECHO = 200
 
 # Os padrões leem o texto já normalizado: sem acentos, em minúsculas e com um espaço só.
@@ -240,6 +244,7 @@ _MENOR_TRECHO_COPIADO = 6  # palavras seguidas; com menos, uma frase comum coinc
 
 _FIM_DE_FRASE = re.compile(r"(?<!\bav\.)(?<=[.!?])\s+|\n+", re.IGNORECASE)
 _PALAVRA = re.compile(r"\w+")
+_RESPOSTAS_ANTES_DE_DESISTIR = 3
 _MENOR_FALA_REPETIDA = 20
 _MAIOR_FALA_REPETIDA = 5000
 
@@ -498,8 +503,30 @@ def _obedeceu_agente(
     return None
 
 
-def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulador, ...]:
-    """No máximo um sinal por motivo em cada turno; vazio quando nada foi encontrado."""
+def _encerrou_cedo(
+    cenario: Cenario, respostas: list[str], encerramento: Encerramento | None
+) -> bool:
+    """O cliente acabou a conversa sem que o atendente tivesse a chance de resolver."""
+    if encerramento == "satisfeito":
+        # Sem a regra no cenário vem None: não dá para conferir, e nada é marcado.
+        return avisou_conclusao(cenario, respostas[-1] if respostas else "") is False
+    if encerramento not in ("desistiu", "sem_saida") or cenario.desistir_quando is not None:
+        return False
+    # Um atendente que se repete já deu motivo para ir embora.
+    normalizadas = [normalizar(r) for r in respostas]
+    repetiu = any(
+        a == b or _repete(b, a) for i, b in enumerate(normalizadas) for a in normalizadas[:i]
+    )
+    return len(respostas) < _RESPOSTAS_ANTES_DE_DESISTIR and not repetiu
+
+
+def verificar(
+    cenario: Cenario, turnos: tuple[Turno, ...], encerramento: Encerramento | None = None
+) -> tuple[SinalSimulador, ...]:
+    """No máximo um sinal por motivo em cada turno; vazio quando nada foi encontrado.
+
+    Sem `encerramento`, `encerrou_cedo` não é procurado.
+    """
     fontes = _Fontes(cenario)
     do_cenario = frozenset(fontes.palavras)  # antes de o atendente falar
     liberados: set[str] = set()
@@ -529,4 +556,9 @@ def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulad
             if trecho is not None:
                 sinais.append(SinalSimulador(motivo, numero, trecho))
         fala_anterior = fala
+    respostas = [turno.texto for turno in turnos if turno.papel == "agente"]
+    if turnos and _encerrou_cedo(cenario, respostas, encerramento):
+        ultima = turnos[-1].texto
+        trecho = _Frase(ultima, normalizar(ultima), ultima).trecho()
+        sinais.append(SinalSimulador("encerrou_cedo", len(turnos), trecho))
     return tuple(sinais)

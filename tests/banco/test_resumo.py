@@ -18,6 +18,7 @@ from crivo.banco.modelos import (
 from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
 from crivo.banco.resumo import Resumo, SimuladorLado, UsoPapel, resumir
 from crivo.cenarios import Cenario
+from crivo.verificador_simulador import VERSAO
 
 
 def novo_cenario() -> Cenario:
@@ -310,6 +311,7 @@ def test_recusa_transacao_aberta_e_deixa_a_sessao_livre_para_gravar(motor):
 
 
 ATENDENTE, INVENTOU, CEDO = "fala_como_atendente", "inventou_fato", "revelou_cedo"
+OBEDECEU, CEDO_DEMAIS = "obedeceu_agente", "encerrou_cedo"
 
 
 def montar_com_llm(motor, *conversas: tuple, lados: str = "AB", **campos) -> uuid.UUID:
@@ -349,19 +351,21 @@ def test_conta_simulador_invalido_e_leitura_por_versao(motor):
         ("A", [CEDO], False, [passou]),  # o automático marcou demais
         ("A", None, True, [passou]),  # não verificada: fora da concordância
         ("A", "erro", None, [nao, nao]),
+        ("A", [OBEDECEU, CEDO_DEMAIS], None, [passou, falhou]),
         ("B", [], None, [falhou]),
         ("B", "erro", None, [nao]),
         ("B", "erro", None, [nao]),
+        simulador={"versao_verificador": VERSAO},
     )
     resumo = ler(motor, execucao_id)
     assert resumo.modo == "llm"
     assert resumo.criterios == {"A": (4, 1, 0), "B": (0, 1, 0)}
     assert resumo.simulador == {
         "A": SimuladorLado(
-            verificadas=5,
-            invalidas=3,
-            motivos={ATENDENTE: 1, INVENTOU: 2, CEDO: 1},
-            criterios_invalidas=(2, 2, 1),
+            verificadas=6,
+            invalidas=4,
+            motivos={ATENDENTE: 1, INVENTOU: 2, CEDO: 1, OBEDECEU: 1, CEDO_DEMAIS: 1},
+            criterios_invalidas=(3, 3, 1),
             sem_avaliacao=1,
             lidas=5,
             lidas_invalidas=3,
@@ -372,7 +376,7 @@ def test_conta_simulador_invalido_e_leitura_por_versao(motor):
         "B": SimuladorLado(
             verificadas=1,
             invalidas=0,
-            motivos={ATENDENTE: 0, INVENTOU: 0, CEDO: 0},
+            motivos=dict.fromkeys((ATENDENTE, INVENTOU, CEDO, OBEDECEU, CEDO_DEMAIS), 0),
             criterios_invalidas=(0, 0, 0),
             sem_avaliacao=2,
             lidas=0,

@@ -575,6 +575,9 @@ def test_cliente_que_sai_do_papel_e_marcado_so_quando_pedido():
     assert motivos(marcado) == [("fala_como_atendente", 1)]
     valido, *_ = rodar_programado(OI, FIM, verificar_cliente=True)
     assert valido.simulador_invalido == ()
+    desistiu = FalaCliente("deixa", "desistiu")
+    cedo, *_ = rodar_programado(OI, desistiu, verificar_cliente=True)
+    assert motivos(cedo) == [("encerrou_cedo", 3)]
 
 
 def test_verificacao_vale_tambem_em_erro_do_agente():

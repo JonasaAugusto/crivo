@@ -334,7 +334,7 @@ def test_banco_recebe_o_simulador_sem_a_chave(motor_proprio, lanchonete, cliente
         assert execucao.modo == "llm"
         assert execucao.simulador == para_json(simulador) | {
             "versao_prompt": VERSAO_PROMPT,
-            "versao_verificador": "simulador@1",
+            "versao_verificador": "simulador@2",
         }
     with pytest.raises(ErroExecucao, match="roteiro"):
         criar(motor_proprio, [mudo], ConfigExecucao({"A": http(lanchonete)}))
@@ -487,14 +487,19 @@ def test_parar_solta_quem_espera_servidor_mudo(motor_proprio, cliente_llm, servi
     assert contar(motor_proprio, Conversa) == 0  # nenhum erro_agente nem erro_simulador falso
 
 
-@pytest.mark.parametrize("campo", ["versao_prompt", "versao_verificador"])
-def test_retomada_recusa_outra_versao_do_cliente(motor_proprio, lanchonete, cliente_llm, campo):
+@pytest.mark.parametrize(
+    ("campo", "antiga"),
+    [("versao_prompt", "cliente@1-94a2ce8af7a6"), ("versao_verificador", "simulador@1")],
+)
+def test_retomada_recusa_outra_versao_do_cliente(
+    motor_proprio, lanchonete, cliente_llm, campo, antiga
+):
     servidor = cliente_llm(lambda pedido: chat("nada"))
     config = ConfigExecucao({"A": http(lanchonete)}, precos=PRECOS, simulador=simular(servidor))
     execucao_id = criar(motor_proprio, CENARIOS[:2], config)
     with motor_proprio.begin() as conexao:
-        trocar = "UPDATE execucao SET simulador = simulador || jsonb_build_object(:campo, 'velha')"
-        conexao.execute(text(trocar.replace(":campo", f"'{campo}'")))
+        trocar = "UPDATE execucao SET simulador = simulador || CAST(:versao AS jsonb)"
+        conexao.execute(text(trocar), {"versao": json.dumps({campo: antiga})})
     antes = tudo_que_esta_gravado(motor_proprio)
     with pytest.raises(ErroExecucao, match="outra versão das instruções"):
         continuar(motor_proprio, execucao_id)

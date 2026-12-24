@@ -131,7 +131,7 @@ def conversar(
         estado_final=estado_final,
         erro=erro,
         simulador_invalido=(
-            verificar(cenario, tuple(turnos))
+            verificar(cenario, tuple(turnos), encerramento)
             if verificar_cliente and encerramento != "erro_simulador"
             else None
         ),
