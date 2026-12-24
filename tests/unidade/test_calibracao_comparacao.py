@@ -61,7 +61,9 @@ def comparar_conversas(conversas: Iterable[ConversaAvaliada]) -> Comparacao:
     )
 
 
-def comparacao_simulada(sorteio: random.Random, queda: float, perda: float) -> Comparacao:
+def comparacao_simulada(
+    sorteio: random.Random, queda: float, perda: float, criticos: int = 0
+) -> Comparacao:
     conversas = []
     for cenario in range(CENARIOS):
         chance = sorteio.uniform(0.4, 1)
@@ -82,7 +84,7 @@ def comparacao_simulada(sorteio: random.Random, queda: float, perda: float) -> C
                         lado=lado,
                         repeticao=repeticao,
                         situacao=situacao,
-                        criterios=(CriterioAvaliado("pedido", resultado, False, ""),),
+                        criterios=(CriterioAvaliado("pedido", resultado, cenario < criticos, ""),),
                         custo=None,
                         latencia_ms=None,
                     )
@@ -91,13 +93,16 @@ def comparacao_simulada(sorteio: random.Random, queda: float, perda: float) -> C
 
 
 @lru_cache
-def simular(queda: float = 0.0, perda: float = 0.0, semente: int = SEMENTE) -> Counter[str]:
+def simular(
+    queda: float = 0.0, perda: float = 0.0, semente: int = SEMENTE, criticos: int = 0
+) -> Counter[str]:
     """Quantas vezes saiu cada veredito, e em quantas o intervalo principal excluiu zero."""
     sorteio = random.Random(semente)  # noqa: S311
     contagem: Counter[str] = Counter()
     for _ in range(COMPARACOES):
-        r = comparacao_simulada(sorteio, queda, perda)
+        r = comparacao_simulada(sorteio, queda, perda, criticos)
         contagem[r.veredito] += 1
+        contagem["falha_critica"] += "falha_critica" in r.motivos
         contagem["exclui_zero"] += r.principal.inferior > 0 or r.principal.superior < 0
     return contagem
 
@@ -158,6 +163,14 @@ def test_perdas_ao_acaso_nao_criam_diferenca():
 
 def test_queda_de_20_pontos_vira_regressao():
     assert simular(queda=0.20)["regressao"] / COMPARACOES >= 0.80
+
+
+def test_criterio_critico_so_troca_aprovacao_por_inconclusivo():
+    # Os sorteios são os mesmos; o critério vira crítico em nove cenários, como no conjunto.
+    sem, com = simular(), simular(criticos=9)
+    assert com["regressao"] == sem["regressao"]
+    assert com["exclui_zero"] == sem["exclui_zero"]
+    assert com["sem_regressao_relevante"] < sem["sem_regressao_relevante"]
 
 
 def test_dez_metricas_sem_diferenca_quase_nunca_dao_alarme():
