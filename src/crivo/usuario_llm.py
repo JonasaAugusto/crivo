@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections.abc import Iterator, Set
+from dataclasses import replace
 from string import Template
 from typing import Annotated, Any, get_args
 
@@ -20,7 +21,7 @@ from crivo.contratos import (
     Uso,
 )
 from crivo.dados_pessoais import conhecidos_do_cenario, mascarar_texto
-from crivo.liberacao import MARCA_OCULTO, fatos_liberados, ocultar
+from crivo.liberacao import MARCA_OCULTO, avisou_conclusao, fatos_liberados, ocultar
 from crivo.llm import MAIOR_INTEIRO, ClienteLLM, ErroLLM, estimar_entrada
 from crivo.rede import Cortado, ErroRede
 
@@ -60,23 +61,15 @@ e já pode contar.
 
 Responda só com um JSON neste esquema, com "mensagem" de até $limite caracteres:
 $esquema
-"estado" diz se a conversa segue. Com qualquer valor que não seja "continua", ela acaba na hora \
-e o atendente não responde mais. Por isso, use "continua" sempre que esperar uma resposta, até \
-quando aceita, confirma ou pede para cancelar. Use "satisfeito" só depois que o atendente \
-avisar que está tudo concluído; "desistiu" só depois que ele responder ao cancelamento, ou se \
-você vai embora sem esperar resposta; "sem_saida" quando não há mais como avançar.
-Exemplos:
-- Ele pergunta se pode fechar e você responde que sim: "continua", porque falta ele confirmar.
-- Ele avisa que fechou e você agradece: "satisfeito".
-- Você pede para cancelar: "continua", porque falta ele responder.
-- Ele avisa que cancelou e você se despede: "desistiu"."""
+"estado" diz como você está: "continua" enquanto espera uma resposta; "satisfeito" quando \
+conseguiu o que queria; "desistiu" quando não quer mais; "sem_saida" quando não há como avançar."""
 _FATO = "- $nome: $valor"
 _SEM_FATOS = "- Nada além do que está acima."
 _DESISTIR_PADRAO = "o atendente não resolve depois de algumas tentativas."
 _INICIO = "Comece a conversa com a sua primeira mensagem."
 # Suba quando mudar o que o código decide aqui ou em `liberacao.py`: o cliente passa a se comportar
 # de outro jeito mesmo com o texto igual.
-_CONTROLE = 1
+_CONTROLE = 2
 
 
 def _calcular_versao(*partes: Any) -> str:
@@ -161,7 +154,11 @@ def _instruir(cenario: Cenario) -> str:
 
 
 class UsuarioLLM:
-    """Vale para uma conversa só: conta as tentativas de cada turno."""
+    """Vale para uma conversa só: conta as tentativas de cada turno.
+
+    O LLM diz como o cliente está, e o código decide se a conversa acaba. Encerrar corta a resposta
+    do atendente, e um "sim" que não chega a ele reprovaria o agente sem culpa.
+    """
 
     def __init__(self, cenario: Cenario, semente: int, cliente: ClienteLLM) -> None:
         self._inicio = [
@@ -175,6 +172,8 @@ class UsuarioLLM:
         self._turno = -1  # tamanho do histórico no último pedido
         self._tentativa = 0
         self._tokens_entrada = 0  # da última fala aceita
+        # Pelo tamanho do histórico: uma nova tentativa substitui, em vez de contar de novo.
+        self._estados: dict[int, EstadoFala] = {}
 
     def falar(self, historico: tuple[Turno, ...]) -> FalaCliente:
         """Pede a próxima fala. Chamar de novo com o mesmo histórico é uma nova tentativa."""
@@ -199,7 +198,30 @@ class UsuarioLLM:
             raise falha(f"O cliente simulado está fora do ar: {erro}") from None
         fala = _ler_fala(resposta.texto, resposta.uso)
         self._conferir_crescimento(resposta.uso.tokens_entrada)
-        return fala
+        self._estados[len(historico)] = fala.estado
+        return fala if self._encerra(historico) else replace(fala, estado="continua")
+
+    def _encerra(self, historico: tuple[Turno, ...]) -> bool:
+        """Se a última fala pode ser a do fim, sem que o atendente a receba."""
+        turno = len(historico)
+        estado = self._estados[turno]
+        seguidas = 0  # falas até aqui em que o cliente quis encerrar, por qualquer motivo
+        while self._estados.get(turno, "continua") != "continua":
+            seguidas += 1
+            turno -= 2
+        if seguidas == 0:
+            return False
+        resposta = historico[-1].texto if historico else ""
+        if estado == "satisfeito":
+            avisou = avisou_conclusao(self._cenario, resposta)
+            if avisou:
+                return True
+            espera = avisou is False
+        else:
+            espera = "?" in resposta  # falta responder, como em "Tem certeza?"
+        # A terceira vale sempre: um cliente que só repete "obrigado" gastaria o limite de turnos,
+        # e a culpa cairia no agente. O verificador marca quando o fim foi cedo.
+        return seguidas >= (3 if espera else 2)
 
     def _conferir_crescimento(self, tokens: int | None) -> None:
         """As mensagens só crescem; se a entrada diminuiu, o servidor cortou o início."""

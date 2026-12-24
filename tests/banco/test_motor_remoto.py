@@ -105,9 +105,11 @@ def pela_persona(cenarios):
         ]
         usuario = UsuarioRoteirizado(por_persona[persona(instrucao["content"])], 1)
         # O roteiro guarda as regras já usadas: repetir a conversa o põe no ponto certo.
-        for fim in range(0, len(historico), 2):
-            usuario.falar(tuple(historico[:fim]))
-        fala = usuario.falar(tuple(historico))
+        for fim in range(0, len(historico) + 1, 2):
+            fala = usuario.falar(tuple(historico[:fim]))
+            # O Crivo entrega a fala final ao agente e pergunta de novo: quem acabou, acabou.
+            if fala.estado != "continua":
+                break
         return {"mensagem": fala.texto, "estado": fala.estado}
 
     return falar
@@ -396,8 +398,10 @@ def test_20_conversas_com_llm_terminam_com_encerramento_e_marca(
         assert fins.pop(CENARIOS[0].id) == "erro_simulador"
         assert conversas[CENARIOS[0].id].simulador_invalido is None
         assert fins.pop(CENARIOS[1].id) == "sem_saida"
-        (sinal,) = conversas[CENARIOS[1].id].simulador_invalido
-        assert (sinal["motivo"], sinal["turno"]) == ("fala_como_atendente", 1)
+        # A fala chega ao agente até a terceira vez, porque ele responde com perguntas.
+        sinais = conversas[CENARIOS[1].id].simulador_invalido
+        papel = [s["turno"] for s in sinais if s["motivo"] == "fala_como_atendente"]
+        assert papel == [1, 3, 5]
         assert set(fins.values()) == {"satisfeito", "desistiu"}
         assert all(conversas[id_].simulador_invalido == [] for id_ in fins)
 
@@ -834,6 +838,9 @@ def test_conversa_interrompida_e_retomada_nao_deixa_dado_pessoal(
         (1, "simulador", "concluida", "modelo de [CPF]"),
         (1, "agente", "concluida", "modelo de [CPF]"),
         (2, "simulador", "concluida", "modelo de [CPF]"),
+        (2, "agente", "concluida", "modelo de [CPF]"),
+        (2, "simulador", "concluida", "modelo de [CPF]"),
+        # O primeiro "satisfeito" ainda chega ao agente; o segundo encerra.
         (2, "agente", "concluida", "modelo de [CPF]"),
         (2, "simulador", "concluida", "modelo de [CPF]"),
     ]

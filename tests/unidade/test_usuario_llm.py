@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from crivo import usuario_llm
+from crivo.adaptadores import AgenteFuncao
 from crivo.cenarios import Cenario
 from crivo.contratos import (
     FalaCliente,
@@ -18,6 +19,8 @@ from crivo.contratos import (
     Turno,
     Uso,
 )
+from crivo.conversa import conversar
+from crivo.demo.lanchonete import responder
 from crivo.llm import ClienteLLM, ParametrosLLM
 from crivo.rede import Politica
 from crivo.texto import normalizar
@@ -107,10 +110,9 @@ def mensagens(servidor, indice=-1):
     return servidor.pedidos[indice].json["messages"]
 
 
-@pytest.mark.parametrize("estado", ["continua", "satisfeito", "desistiu", "sem_saida"])
-def test_resposta_vira_fala_com_estado_e_uso(ligar, estado):
-    _, usuario = ligar(dizer("Beleza 👍", estado))
-    assert usuario.falar(()) == FalaCliente("Beleza 👍", estado, Uso("m", 900, 9))
+def test_resposta_vira_fala_com_estado_e_uso(ligar):
+    _, usuario = ligar(dizer("Beleza 👍"))
+    assert usuario.falar(()) == FalaCliente("Beleza 👍", "continua", Uso("m", 900, 9))
 
 
 def test_pedido_tem_o_que_o_cliente_sabe_e_o_esquema(ligar):
@@ -126,9 +128,7 @@ def test_pedido_tem_o_que_o_cliente_sabe_e_o_esquema(ligar):
         '- alergia: "camarão"\n',
         "O total passar de R$ 91,00.",
         json.dumps(ESQUEMA),
-        # Quem escreve "sim" já encerrando a conversa deixa o atendente sem confirmar o pedido.
-        'use "continua" sempre que esperar uma resposta',
-        'você responde que sim: "continua"',
+        '"continua" enquanto espera uma resposta',
     ):
         assert trecho in sistema["content"]
     assert pedido["response_format"]["json_schema"]["schema"] == ESQUEMA
@@ -356,7 +356,7 @@ def test_versao_do_prompt_muda_com_o_texto_e_com_o_esquema():
         ("perca a paciência", "reclame"),
         ("Comece a conversa", "Inicie a conversa"),
         ('"additionalProperties": False', '"additionalProperties": True'),
-        ("_CONTROLE = 1\n", "_CONTROLE = 999\n"),  # só o código mudou
+        ("_CONTROLE = 2\n", "_CONTROLE = 999\n"),  # só o código mudou
     ]
     assert len({VERSAO_PROMPT, *(versao(*troca) for troca in trocas)}) == 5
 
@@ -474,3 +474,126 @@ def test_entrada_igual_ausente_ou_de_fala_recusada_nao_conta_como_corte(ligar):
     with pytest.raises(FalaInvalida):
         usuario.falar(HISTORICO)
     assert usuario.falar(HISTORICO).estado == "continua"
+
+
+AVISO, PERGUNTA, NADA = "Pedido confirmado!", "Posso confirmar?", "Certo."
+COM_AVISO = montar(concluir_quando=["pedido confirmado"])
+SEM_AVISO = montar(concluir_quando=None)
+
+
+def estados_entregues(ligar, cenario, *pares):
+    """Cada par é (estado que o LLM devolve, resposta que o atendente dá em seguida)."""
+    _, usuario = ligar(*(dizer("fala", estado) for estado, _ in pares), cenario=cenario)
+    historico, entregues = (), []
+    for _, resposta in pares:
+        entregues.append(usuario.falar(historico).estado)
+        historico += (Turno("cliente", "fala"), Turno("agente", resposta))
+    return entregues
+
+
+C, S, D, X = "continua", "satisfeito", "desistiu", "sem_saida"
+
+
+@pytest.mark.parametrize(
+    ("cenario", "pares", "esperados"),
+    [
+        pytest.param(COM_AVISO, [(C, AVISO), (S, "")], [C, S], id="aviso-aceita-na-hora"),
+        pytest.param(COM_AVISO, [(C, PERGUNTA), (S, AVISO), (S, "")], [C, C, S], id="sim-chega"),
+        pytest.param(
+            COM_AVISO, [(C, NADA), (S, NADA), (S, NADA), (S, "")], [C, C, C, S], id="terceira-vez"
+        ),
+        pytest.param(
+            COM_AVISO,
+            [(C, NADA), (S, NADA), (S, NADA), (C, NADA), (S, NADA), (S, NADA), (S, "")],
+            [C, C, C, C, C, C, S],
+            id="continua-zera",
+        ),
+        # O aviso é o da última resposta, e não o de uma anterior.
+        pytest.param(COM_AVISO, [(C, AVISO), (C, NADA), (S, "")], [C, C, C], id="aviso-antigo"),
+        pytest.param(SEM_AVISO, [(C, AVISO), (S, NADA), (S, "")], [C, C, S], id="sem-regra"),
+        pytest.param(
+            SEM_AVISO, [(C, PERGUNTA), (S, PERGUNTA), (S, "")], [C, C, S], id="sem-regra?"
+        ),
+        pytest.param(COM_AVISO, [(C, NADA), (D, NADA), (D, "")], [C, C, D], id="cancela"),
+        pytest.param(
+            COM_AVISO,
+            [(C, NADA), (D, "Tem certeza?"), (D, "Mesmo?"), (D, "")],
+            [C, C, C, D],
+            id="tem-certeza",
+        ),
+        pytest.param(COM_AVISO, [(C, "O quê?"), (X, NADA), (X, "")], [C, C, X], id="sem-saida"),
+        pytest.param(
+            COM_AVISO,
+            [(C, NADA), (X, "O quê?"), (X, "Hã?"), (X, "")],
+            [C, C, C, X],
+            id="sem-saida?",
+        ),
+        # Qualquer estado conta, e vale o da última fala.
+        pytest.param(COM_AVISO, [(C, NADA), (S, NADA), (D, "")], [C, C, D], id="troca-de-estado"),
+        pytest.param(
+            COM_AVISO, [(D, NADA), (X, "Hã?"), (S, "")], [C, X, S], id="sem-pergunta-na-segunda"
+        ),
+        pytest.param(COM_AVISO, [(D, "Oi?"), (X, NADA), (S, "")], [C, C, S], id="tres-diferentes"),
+        pytest.param(COM_AVISO, [(S, AVISO), (D, "")], [C, D], id="desiste-depois-do-aviso"),
+    ],
+)
+def test_quando_a_conversa_acaba(ligar, cenario, pares, esperados):
+    assert estados_entregues(ligar, cenario, *pares) == esperados
+
+
+def test_nova_tentativa_no_mesmo_turno_nao_conta_de_novo(ligar):
+    fim = dizer("valeu", "satisfeito")
+    _, usuario = ligar(fim, corpo("solto"), fim, fim, fim, cenario=COM_AVISO)
+    turno = (Turno("cliente", "valeu"), Turno("agente", NADA))
+    assert usuario.falar(()).estado == "continua"
+    with pytest.raises(FalaInvalida):
+        usuario.falar(turno)
+    assert usuario.falar(turno).estado == "continua"
+    assert usuario.falar(turno).estado == "continua"
+    assert usuario.falar(turno * 2).estado == "satisfeito"
+
+
+def test_tentativa_que_volta_atras_vale_a_ultima(ligar):
+    _, usuario = ligar(
+        dizer(estado="desistiu"), dizer(), dizer(estado="desistiu"), cenario=COM_AVISO
+    )
+    assert usuario.falar(()).estado == "continua"
+    assert usuario.falar(()).estado == "continua"
+    assert usuario.falar((Turno("cliente", "a"), Turno("agente", NADA))).estado == "continua"
+
+
+@pytest.mark.parametrize("cenario", [COM_AVISO, SEM_AVISO], ids=["com-aviso", "sem-aviso"])
+@pytest.mark.parametrize(
+    "perdida",
+    # As falas que encerraram a conversa antes da confirmação, no 03-10.
+    ["Sim!", "Sim.", "Sim", "Sim, tudo certo. Obrigado.", "Sim! Tudo certo.", "Sim, tudo certo."],
+)
+def test_sim_que_se_perdia_agora_confirma_o_pedido(ligar, cenario, perdida):
+    cenario = cenario.model_copy(update={"limite_turnos": 9})
+    falas = ("Quero um x-salada", "Só isso", "Rua Inventada, 77", "Pix")
+    _, usuario = ligar(
+        *map(dizer, falas),
+        dizer(perdida, "satisfeito"),
+        dizer("Valeu!", "satisfeito"),
+        cenario=cenario,
+    )
+    resultado = conversar(cenario, AgenteFuncao(responder), usuario, conversa_id="c", semente=1)
+    assert resultado.encerramento == "satisfeito"
+    assert resultado.estado_final["pedido"]["status"] == "confirmado"
+
+
+def test_cancelamento_chega_ao_agente(ligar):
+    _, usuario = ligar(
+        dizer("Quero um x-salada"),
+        dizer("Quero cancelar", "desistiu"),
+        dizer("Tchau", "desistiu"),
+        cenario=COM_AVISO,
+    )
+    resultado = conversar(COM_AVISO, AgenteFuncao(responder), usuario, conversa_id="c", semente=1)
+    assert resultado.encerramento == "desistiu"
+    assert resultado.estado_final["pedido"]["status"] == "cancelado"
+    assert [t.texto for t in resultado.turnos][-3:] == [
+        "Quero cancelar",
+        "Pedido cancelado.",
+        "Tchau",
+    ]

@@ -312,6 +312,18 @@ def test_regra_encerra_como_desistiu():
     assert rodar(montar([regra]), lambda m, c: "É caro").encerramento == "desistiu"
 
 
+def test_roteiro_encerra_igual_com_ou_sem_o_aviso_de_conclusao():
+    def agente(mensagem, contexto):
+        return "tchau"
+
+    sem, com = (
+        rodar(montar([TCHAU], **extra), agente) for extra in ({}, {"concluir_quando": ["x"]})
+    )
+    assert sem == com
+    assert sem.encerramento == "satisfeito"
+    assert len(sem.turnos) == 3
+
+
 def test_limite_de_turnos_conta_respostas_do_agente():
     regras = [CONTINUA] * 10
     resultado = rodar(montar(regras, limite=3), lambda m, c: "siga")

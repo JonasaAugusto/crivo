@@ -317,7 +317,7 @@ def test_ctrl_c_com_cliente_por_llm_e_retomada_em_outra_pasta(
     livre = threading.Event()
 
     def responder(pedido):
-        if len(servidor.pedidos) > 3:
+        if len(servidor.pedidos) > 9:  # três falas por conversa: o agente pergunta algo
             livre.wait(20)
         return fala("Deixa para lá.", "desistiu")
 
@@ -328,7 +328,7 @@ def test_ctrl_c_com_cliente_por_llm_e_retomada_em_outra_pasta(
     comando = crivo_solto("rodar", CENARIOS, *opcoes, *custos, url=banco_proprio)
     # Sem agente em Python para informar o PID; o lançador está no mesmo console.
     (tmp_path / f"{comando.lancador.pid}-0.agente").touch()
-    esperar(lambda: len([p for p in servidor.pedidos if p.corpo]) == 4)
+    esperar(lambda: len([p for p in servidor.pedidos if p.corpo]) == 10)
     comando.interromper()
     assert comando.lancador.wait(15) == 130, comando.erro
     livre.set()
