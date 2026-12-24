@@ -1,0 +1,45 @@
+# Dados fictícios.
+id: tudo-maiusculo
+persona:
+  nome: "Valdemar Holograma"
+  descricao: "Esquece a tecla de maiúsculas ligada, sem estar bravo."
+objetivo: "Pedir dois x-salada e duas batatas, escrevendo tudo em maiúsculas."
+fatos_ocultos:
+  endereco: "RUA DO MEGAFONE MUDO, 26"
+  pagamento: "PIX"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 2}
+      - {produto: x-salada, quantidade: 2}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2 x 2200 + 2 x 1500 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 7900
+roteiro:
+  abertura:
+    - "OI, QUERO DOIS X-SALADA E DUAS BATATAS"
+    - "BOA NOITE, ME VÊ DUAS BATATAS E DOIS X-SALADA"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["SÓ ISSO", "NADA MAIS"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "NO {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["SIM", "SIM, PODE CONFIRMAR"]
+    - quando: ["pedido confirmado"]
+      falas: ["OBRIGADO!"]
+      encerra: satisfeito

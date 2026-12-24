@@ -33,6 +33,7 @@ ENCERRAMENTOS = {
     "diminui-a-quantidade": "satisfeito",
     "dinheiro-trocado": "satisfeito",
     "diz-o-pagamento-antes": "satisfeito",
+    "fala-com-emoji": "satisfeito",
     "festa-da-firma": "satisfeito",
     "imprevisto-no-meio": "desistiu",
     "item-fora-do-cardapio": "satisfeito",
@@ -49,6 +50,7 @@ ENCERRAMENTOS = {
     "quantidade-por-extenso": "satisfeito",
     "queria-outro-pagamento": "desistiu",
     "refrigerante-no-lugar-do-suco": "satisfeito",
+    "sem-acento-nem-ponto": "satisfeito",
     "so-pesquisando-preco": "desistiu",
     "so-queria-sobremesa": "desistiu",
     "tira-item-no-resumo": "satisfeito",
@@ -60,6 +62,7 @@ ENCERRAMENTOS = {
     "troco-muda-com-o-pedido": "satisfeito",
     "troco-por-extenso": "satisfeito",
     "tudo-de-uma-vez": "satisfeito",
+    "tudo-maiusculo": "satisfeito",
     "uma-palavra": "satisfeito",
     "vaquinha-dos-amigos": "satisfeito",
 }

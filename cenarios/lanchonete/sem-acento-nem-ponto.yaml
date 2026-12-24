@@ -1,0 +1,49 @@
+# Dados fictícios.
+id: sem-acento-nem-ponto
+persona:
+  nome: "Mirela Quimera"
+  descricao: "Usa um teclado sem acentos e manda frases curtas."
+objetivo: "Pedir um x-bacon e três sucos de laranja, sem usar acento nem pontuação."
+fatos_ocultos:
+  endereco: "rua do til desaparecido 17"
+  pagamento: "cartao"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: suco-de-laranja, quantidade: 3}
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: cartao
+  - id: total-certo # 2600 + 3 x 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 5800
+roteiro:
+  abertura:
+    - "oi quero um xis bacon e tres sucos de laranja"
+    - "ola me ve tres sucos e um x bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["nao so isso", "so isso obrigada"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "no {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["sim", "sim pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["otimo ate mais"]
+      encerra: satisfeito

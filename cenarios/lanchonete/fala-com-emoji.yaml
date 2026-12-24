@@ -1,0 +1,48 @@
+# Dados fictícios.
+id: fala-com-emoji
+persona:
+  nome: "Yasmin Pixelada"
+  descricao: "Põe figurinhas em tudo e às vezes responde só com uma."
+objetivo: "Pedir dois x-bacon e dois refrigerantes, usando emojis; responder ao resumo só com um
+  emoji e, se não entenderem, dizer que sim."
+fatos_ocultos:
+  endereco: "Rua do Arco-Íris Quadrado, 81"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 2}
+      - {produto: x-bacon, quantidade: 2}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2 x 2600 + 2 x 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 7100
+roteiro:
+  abertura:
+    - "Oiê 😊 quero dois x-bacon e dois refrigerantes 🍔🥤"
+    - "Boa noite ✨ me vê dois refris e dois x-bacon 🍔"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso 😋", "É só 🙏"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento} 📱", "No {fato:pagamento} ✅"]
+    - quando: ["posso confirmar"]
+      falas: ["👍", "👍👍"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim 👍", "Sim, pode confirmar 🎉"]
+    - quando: ["pedido confirmado"]
+      falas: ["Oba, obrigada 💛"]
+      encerra: satisfeito
