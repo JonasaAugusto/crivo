@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+import socket
 import threading
 from pathlib import Path
 
@@ -213,12 +214,24 @@ def test_opcao_diferente_do_arquivo_e_recusada(recusado, yaml, opcoes, trecho):
     assert trecho in recusado("--agente", "a.yaml", *opcoes)
 
 
+@pytest.fixture
+def sem_dns(monkeypatch):
+    """Falha se um servidor recusado for procurado. O do banco pode ter nome, como no Docker."""
+    procurar = socket.getaddrinfo
+
+    def vigiar(host, *args, **kwargs):
+        if "exemplo.com" in str(host):
+            pytest.fail("consultou o DNS")
+        return procurar(host, *args, **kwargs)
+
+    monkeypatch.setattr("socket.getaddrinfo", vigiar)
+
+
 @pytest.mark.parametrize("tipo", ["http", "openai"])
-def test_agente_fora_da_lista_nao_recebe_conexao(recusado, yaml, servidor_http, monkeypatch, tipo):
+def test_agente_fora_da_lista_nao_recebe_conexao(recusado, yaml, servidor_http, sem_dns, tipo):
     vigiado = servidor_http(lambda conexao: None)
     local = yaml("local.yaml", "http", vigiado.url)
     fora = yaml("fora.yaml", tipo, f"http://bot.exemplo.com:{vigiado.porta}")
-    monkeypatch.setattr("socket.getaddrinfo", lambda *_, **__: pytest.fail("consultou o DNS"))
     for lados in (["--agente", fora], ["--agente", local, "--agente-b", fora]):
         erro = recusado(*lados)
         assert f"bot.exemplo.com:{vigiado.porta} não está na lista" in erro
@@ -226,11 +239,10 @@ def test_agente_fora_da_lista_nao_recebe_conexao(recusado, yaml, servidor_http, 
     assert vigiado.conexoes == 0
 
 
-def test_simulador_fora_da_lista_nao_recebe_conexao(recusado, yaml, servidor_http, monkeypatch):
+def test_simulador_fora_da_lista_nao_recebe_conexao(recusado, yaml, servidor_http, sem_dns):
     vigiado = servidor_http(lambda conexao: None)
     local = yaml("local.yaml", "http", vigiado.url)
     fora = yaml("fora.yaml", "openai", f"http://llm.exemplo.com:{vigiado.porta}/v1")
-    monkeypatch.setattr("socket.getaddrinfo", lambda *_, **__: pytest.fail("consultou o DNS"))
     erro = recusado("--agente", local, "--simulador", fora)
     assert f"llm.exemplo.com:{vigiado.porta} não está na lista" in erro
     assert "CRIVO_HOSTS_PERMITIDOS" in erro
