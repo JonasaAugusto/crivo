@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from crivo import cli, clientes_medidos
@@ -457,6 +458,25 @@ def test_falha_do_motor_com_comparar_nao_parece_regressao(aqui, monkeypatch):
     # Sem a comparação, uma falha do Crivo continua aparecendo inteira.
     with pytest.raises(RuntimeError):
         aqui("rodar", SIMPLES)
+
+
+def test_banco_que_cai_no_meio_das_conversas_nao_parece_falta_de_conclusao(aqui, monkeypatch):
+    def cair(*_, **__):
+        raise OperationalError("SELECT", {}, Exception("dado do cliente"))
+
+    monkeypatch.setattr(cli, "continuar", cair)
+    codigo, saida, erro = aqui("rodar", SIMPLES, "--agente-b", BOA, "--comparar")
+    assert codigo == 3
+    assert "Falha no banco (OperationalError)" in erro
+    assert f"  crivo retomar {id_em(saida)}\n" in erro
+    assert "dado do cliente" not in erro
+
+
+def test_linha_mostrada_durante_as_conversas_nao_e_ordem_para_o_ci(capsys):
+    cli._escrever("    ::error::falso\n::stop-commands::x\nfim ##vso[task.complete] ##[error]y")
+    assert capsys.readouterr().out == (
+        "    : :error::falso\n: :stop-commands::x\nfim # #vso[task.complete] # #[error]y\n"
+    )
 
 
 def test_cliente_nao_medido_e_avisado_antes_da_primeira_conversa(
