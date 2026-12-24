@@ -30,6 +30,15 @@ modelos:
 """
 
 
+@pytest.fixture(scope="module")
+def vinte(tmp_path_factory):
+    """Pasta com 20 cenários: aqui o assunto é o comando, e não o conjunto."""
+    pasta = tmp_path_factory.mktemp("vinte")
+    for arquivo in sorted(CENARIOS.glob("*.yaml"))[:20]:
+        shutil.copy(arquivo, pasta)
+    return pasta
+
+
 @pytest.fixture(autouse=True)
 def precos(tmp_path):
     (tmp_path / "precos.yaml").write_text(PRECOS, encoding="utf-8")
@@ -152,7 +161,9 @@ def llm(servidor_http):
     return _llm
 
 
-def test_trocar_o_arquivo_troca_o_adaptador_e_nao_os_vereditos(crivo, banco_proprio, exemplo):
+def test_trocar_o_arquivo_troca_o_adaptador_e_nao_os_vereditos(
+    crivo, banco_proprio, exemplo, vinte
+):
     agentes = {
         "crivo.demo.lanchonete:responder": AVISO,
         exemplo("lanchonete-http.yaml"): AVISO,
@@ -162,7 +173,7 @@ def test_trocar_o_arquivo_troca_o_adaptador_e_nao_os_vereditos(crivo, banco_prop
     resultados = []
     for agente, aviso in agentes.items():
         opcoes = ("--agente", agente, "--precos", "precos.yaml")
-        saida = saiu(crivo("rodar", CENARIOS, *opcoes, url=banco_proprio))
+        saida = saiu(crivo("rodar", vinte, *opcoes, url=banco_proprio))
         assert "Conversas: 20 de 20" in saida
         assert saida.endswith(f"\n\n{aviso}\n")
         with Session(motor) as sessao:
@@ -282,7 +293,7 @@ def test_falta_de_chave_ou_de_preco_diz_o_que_preencher(recusado, yaml, lanchone
 
 
 def test_cliente_por_llm_termina_com_a_taxa_e_o_aviso_dele(
-    crivo, banco_proprio, exemplo, yaml, llm, monkeypatch
+    crivo, banco_proprio, exemplo, yaml, llm, monkeypatch, vinte
 ):
     monkeypatch.setenv(VARIAVEL, CHAVE)
 
@@ -295,7 +306,7 @@ def test_cliente_por_llm_termina_com_a_taxa_e_o_aviso_dele(
     simulador = yaml("s.yaml", "openai", f"{servidor.url}/v1", chave_env=VARIAVEL)
     agente = exemplo("lanchonete-http.yaml")
     opcoes = ("--agente", agente, "--simulador", simulador, "--precos", "precos.yaml")
-    processo = crivo("rodar", CENARIOS, *opcoes, url=banco_proprio)
+    processo = crivo("rodar", vinte, *opcoes, url=banco_proprio)
     saida = saiu(processo)
     assert saida.splitlines()[1] == "Conversas a fazer: 20. Teto de gasto: nenhum."
     assert "Conversas: 20 de 20" in saida
@@ -312,7 +323,7 @@ def test_cliente_por_llm_termina_com_a_taxa_e_o_aviso_dele(
 
 
 def test_ctrl_c_com_cliente_por_llm_e_retomada_em_outra_pasta(
-    aqui, crivo_solto, esperar, banco_proprio, exemplo, yaml, llm, tmp_path, monkeypatch
+    aqui, crivo_solto, esperar, banco_proprio, exemplo, yaml, llm, tmp_path, monkeypatch, vinte
 ):
     livre = threading.Event()
 
@@ -325,7 +336,7 @@ def test_ctrl_c_com_cliente_por_llm_e_retomada_em_outra_pasta(
     simulador = yaml("s.yaml", "openai", f"{servidor.url}/v1", modelo="pago")
     opcoes = ("--agente", exemplo("lanchonete-openai.yaml"), "--simulador", simulador)
     custos = ("--precos", "precos.yaml", "--teto", "50,5", "--concorrencia", 1)
-    comando = crivo_solto("rodar", CENARIOS, *opcoes, *custos, url=banco_proprio)
+    comando = crivo_solto("rodar", vinte, *opcoes, *custos, url=banco_proprio)
     # Sem agente em Python para informar o PID; o lançador está no mesmo console.
     (tmp_path / f"{comando.lancador.pid}-0.agente").touch()
     esperar(lambda: len([p for p in servidor.pedidos if p.corpo]) == 10)
@@ -354,14 +365,14 @@ def test_ctrl_c_com_cliente_por_llm_e_retomada_em_outra_pasta(
 
 
 def test_endereco_errado_do_cliente_pede_outra_execucao(
-    crivo, banco_proprio, exemplo, yaml, llm, tmp_path
+    crivo, banco_proprio, exemplo, yaml, llm, tmp_path, vinte
 ):
     respostas = {"atual": {"pagina": "outra coisa"}}
     servidor = llm(lambda pedido: respostas["atual"])
     opcoes = ("--agente", exemplo("lanchonete-http.yaml"), "--precos", "precos.yaml")
     simulador = ("--simulador", yaml("s.yaml", "openai", f"{servidor.url}/v1"))
     comum = ("--concorrencia", 1)
-    parada = crivo("rodar", CENARIOS, *opcoes, *simulador, *comum, url=banco_proprio)
+    parada = crivo("rodar", vinte, *opcoes, *simulador, *comum, url=banco_proprio)
     execucao = id_em(saiu(parada, 2))
     assert parada.stdout.count("encerramento: erro_simulador") == 3
     assert "nenhuma fala válida em 3 conversas. Última falha: " in parada.stderr

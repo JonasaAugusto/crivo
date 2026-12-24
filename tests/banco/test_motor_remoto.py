@@ -34,7 +34,8 @@ from crivo.usuario_simulado import UsuarioRoteirizado
 
 D = Decimal
 LANCHONETE = "crivo.demo.lanchonete:responder"
-CENARIOS = carregar_conjunto(Path(__file__).parents[2] / "cenarios" / "lanchonete")
+# Aqui o assunto é o adaptador, e não o conjunto: 20 cenários bastam.
+CENARIOS = carregar_conjunto(Path(__file__).parents[2] / "cenarios" / "lanchonete")[:20]
 GRATIS, PAGO = Preco(D(0), D(0)), Preco(D("1.5"), D(2))
 PRECOS = TabelaPrecos("BRL", {"lanchonete-ficticia": GRATIS, "livre": GRATIS, "pago": PAGO})
 LANCHONETE_API = ParametrosLLM("lanchonete-ficticia", 30_000, 1000, 32_768)

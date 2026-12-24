@@ -87,7 +87,9 @@ def test_roda_o_conjunto_e_repete_igual_com_a_mesma_semente(crivo, banco_proprio
     for conversa, cenario in zip(conversas, conjunto, strict=True):
         assert [v.criterio_id for v in conversa.vereditos] == [c.id for c in cenario.criterios]
         assert conversa.turnos
-        assert conversa.estado_final["pedido"]["itens"]
+        # Só um cliente vai embora sem pedir nada.
+        pediu = bool(conversa.estado_final["pedido"]["itens"])
+        assert pediu == (cenario.id != "so-pesquisando-preco")
 
     repetidas = ler_conversas(sessao_propria, id_da_execucao(segunda))
     assert conteudo(repetidas) == conteudo(conversas)

@@ -283,6 +283,8 @@ REVELAR = {
     "quanto_pode_gastar": ["precisa de troco"],
     "novo_pagamento": ["posso confirmar"],
     "endereco_certo": ["posso confirmar"],
+    "novo_troco": ["posso confirmar"],
+    "outra_nota": ["não cobre"],
 }
 
 
