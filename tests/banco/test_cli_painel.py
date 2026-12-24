@@ -1,5 +1,6 @@
 """O comando `painel` de verdade: endereço, encerramento, erros de início e texto hostil."""
 
+import os
 import re
 import socket
 import urllib.request
@@ -59,7 +60,8 @@ def enderecos_da_rede():
 
 def test_painel_atende_so_nesta_maquina_ate_ctrl_c(abrir, tmp_path, monkeypatch):
     (tmp_path / "sitecustomize.py").write_text(PAGINA_DE_TESTE, encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    # Antes do que já houver, para o comando usar o mesmo código que o teste.
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
     comando, endereco = abrir("--porta", 0)
 
     with urllib.request.urlopen(f"{endereco}/teste", timeout=10) as resposta:  # noqa: S310
