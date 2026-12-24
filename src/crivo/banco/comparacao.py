@@ -206,11 +206,17 @@ def _comparar_regras(base: RegraComparacao | None, nova: RegraComparacao | None)
         "minimo_cenarios": ("mínimo de cenários", ""),
         "perda_maxima_pct": ("perda máxima", "%"),
     }
-    return [
+    diferencas = [
         f"{nome}: {getattr(base, campo)}{unidade} na base e {getattr(nova, campo)}{unidade} na nova"
         for campo, (nome, unidade) in nomes.items()
         if getattr(base, campo) != getattr(nova, campo)
     ]
+    if set(base.criterios_juiz) != set(nova.criterios_juiz):
+        na_base, na_nova = (
+            " e ".join(f"`{c}`" for c in regra.criterios_juiz) or "nenhum" for regra in (base, nova)
+        )
+        diferencas.append(f"critérios do juiz: {na_base} na base e {na_nova} na nova")
+    return diferencas
 
 
 def _ler_execucao(sessao: Session, execucao_id: uuid.UUID) -> _Lida:

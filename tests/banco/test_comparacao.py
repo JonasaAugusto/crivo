@@ -353,7 +353,7 @@ def test_execucao_antiga_aparece_sem_regra(motor):
 
 
 def test_regra_ilegivel_nao_vira_a_padrao(motor):
-    execucao_id = gravar(motor, [novo_cenario()], lados="AB", regra=REGRA | {"versao": 2})
+    execucao_id = gravar(motor, [novo_cenario()], lados="AB", regra=REGRA | {"versao": 3})
     with pytest.raises(ErroComparacao, match="versão da regra de comparação não é conhecida"):
         ler(motor, execucao_id)
 

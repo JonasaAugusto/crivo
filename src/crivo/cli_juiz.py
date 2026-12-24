@@ -33,6 +33,7 @@ from crivo.cli import (
     _conferir_segredo,
     _erros_claros,
     _escrever,
+    _ler_criterio_juiz,
     juiz,
 )
 from crivo.cli_ptbr import Comando, _limpar
@@ -52,12 +53,6 @@ def _ler_conversa(valor: object) -> uuid.UUID:
         return uuid.UUID(str(valor))
     except ValueError:
         raise typer.BadParameter("não é um id de conversa") from None
-
-
-def _ler_criterio(valor: object) -> str:
-    if valor in CRITERIOS_JUIZ:
-        return str(valor)
-    raise typer.BadParameter(f"use um destes: {', '.join(CRITERIOS_JUIZ)}")
 
 
 ArquivoJuiz = Annotated[
@@ -86,7 +81,7 @@ def reavaliar(
         str | None,
         typer.Option(
             metavar="ID",
-            parser=_ler_criterio,
+            parser=_ler_criterio_juiz,
             help=f"Só um dos critérios: {', '.join(CRITERIOS_JUIZ)}. Sem isto, todos.",
         ),
     ] = None,

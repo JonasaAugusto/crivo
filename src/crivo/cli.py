@@ -51,6 +51,7 @@ from crivo.execucao import (
     continuar,
     criar,
 )
+from crivo.juiz import CRITERIOS_JUIZ
 from crivo.painel.servidor import ErroPainel, abrir_soquete, criar_servidor
 from crivo.participantes import simulador_para_json
 from crivo.precos import MAXIMO_TOKENS, ErroPrecos, carregar_precos
@@ -231,6 +232,12 @@ def _ler_id(valor: object) -> uuid.UUID:
         raise typer.BadParameter(
             "não é um id de execução; copie o que `crivo rodar` mostrou"
         ) from None
+
+
+def _ler_criterio_juiz(valor: object) -> str:
+    if valor in CRITERIOS_JUIZ:
+        return str(valor)
+    raise typer.BadParameter(f"use um destes: {', '.join(CRITERIOS_JUIZ)}")
 
 
 def _ler_teto(valor: object) -> Decimal:
@@ -581,6 +588,15 @@ def rodar(
             f"{MARGEM_MINIMA} a {MARGEM_MAXIMA}. Não muda depois.",
         ),
     ] = MARGEM_PADRAO,
+    criterio_juiz: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="ID",
+            parser=_ler_criterio_juiz,
+            help="Critério do juiz por LLM que poderá reprovar a versão nova, se estiver "
+            f"calibrado: {' ou '.join(CRITERIOS_JUIZ)}. Repita para usar os dois. Não muda depois.",
+        ),
+    ] = None,
     com_comparacao: Annotated[
         bool,
         typer.Option("--comparar", help="No fim, compara as duas versões, como crivo comparar."),
@@ -592,6 +608,9 @@ def rodar(
         raise typer.BadParameter("exige também --agente-b", param_hint="'--comparar'")
     if relatorio is not None and not com_comparacao:
         raise typer.BadParameter("exige também --comparar", param_hint="'--relatorio'")
+    declarados = criterio_juiz or []
+    if len(set(declarados)) != len(declarados):
+        raise typer.BadParameter("o critério está repetido", param_hint="'--criterio-juiz'")
     codigo = CODIGO_ERRO_COMPARACAO if com_comparacao else CODIGO_ERRO
     if modelo_b is not None and agente_b is None:
         raise typer.BadParameter("exige também --agente-b", param_hint="'--modelo-b'")
@@ -626,11 +645,20 @@ def rodar(
             teto=teto,
             precos=None if precos is None else carregar_precos(precos),
             simulador=None if simulador is None else _ler_simulador(simulador),
-            regra=RegraComparacao(margem_pp=margem),
+            regra=RegraComparacao(
+                margem_pp=margem,
+                versao=2 if declarados else 1,
+                # Sempre na mesma ordem, seja qual for a da linha de comando.
+                criterios_juiz=tuple(c for c in CRITERIOS_JUIZ if c in declarados),
+            ),
         )
         execucao_id = criar(motor, cenarios, config, politica=politica)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
         _escrever(f"Execução: {execucao_id}")
+        if declarados:
+            _escrever(
+                f"Critérios do juiz, fixados agora: {', '.join(config.regra.criterios_juiz)}."
+            )
         depois = None
         if com_comparacao:
             _avisar_sem_conclusao(len(cenarios), config)

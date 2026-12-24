@@ -27,6 +27,7 @@ from crivo.comparacao import (
 from crivo.dados_pessoais import cortar
 from crivo.estatistica import Intervalo
 from crivo.regra import RegraComparacao
+from crivo.regra import para_json as regra_para_json
 from crivo.texto_resumo import _brasileiro, _dinheiro, _inteiro, _plural
 
 if TYPE_CHECKING:
@@ -131,7 +132,7 @@ def em_json(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
         "aviso": cabecalho.aviso,
         "demonstracao": AVISO_PLANTADO if plantada(cabecalho) else None,
         "faltam_conversas": cabecalho.faltam_conversas,
-        "regra": None if comparacao.regra is None else asdict(comparacao.regra),
+        "regra": None if comparacao.regra is None else regra_para_json(comparacao.regra),
         "cenarios": comparacao.cenarios if comparacao.lados else None,
         "fora": [curto(cenario) for cenario in comparacao.fora] if comparacao.lados else None,
         "diferenca": _intervalo_json(comparacao.principal),
