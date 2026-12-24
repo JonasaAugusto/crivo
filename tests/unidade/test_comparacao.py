@@ -401,6 +401,13 @@ def test_falha_critica_sem_par_valido_aparece_e_nao_impede():
         assert (r.criticas[0].impede, r.motivos[0]) == (True, "falha_critica")
 
 
+def test_so_manda_ler_as_conversas_que_impedem():
+    conversas = com_criterio(conjunto(IGUAIS), "c003", "B", {0}, situacao="simulador_invalido")
+    r = comparar(entrada(com_criterio(conversas, "c007", "B", {0})))
+    assert [f.impede for f in r.criticas] == [False, True]
+    assert r.explicacoes[0].endswith("leia as conversas c007-B-0.")
+
+
 def test_falha_critica_conta_mesmo_se_outro_criterio_nao_foi_avaliado():
     # A conversa se perde para a taxa, mas a falha crítica nela foi vista.
     conversas = com_criterio(conjunto((49, "PPP", "PPP"), (1, "PPP", "NPP")), "c049", "B", {0})
