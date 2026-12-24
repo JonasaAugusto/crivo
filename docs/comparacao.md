@@ -117,6 +117,8 @@ A leitura foi feita por um agente de IA, e **nenhuma pessoa a confirmou ainda**.
 
 A lista de aprovados está vazia. Enquanto estiver, uma comparação com cliente por LLM avisa antes da primeira conversa, mostra os números só como informação e sai com 2. Mais cenários não mudam isso.
 
+Isso foi conferido em 2026-12-24 pelo comando real, com 50 cenários e um servidor local que imita a API de um modelo: código 2 e o motivo `cliente_nao_aprovado`. Como nenhum modelo foi aprovado, nenhuma comparação com um LLM de verdade foi rodada, e não há número dela para mostrar.
+
 ## O que o número não diz
 
 - **Não prevê clientes reais.** Ele compara versões diante do mesmo cliente simulado.
@@ -128,3 +130,7 @@ A lista de aprovados está vazia. Enquanto estiver, uma comparação com cliente
 ## Comparar duas execuções separadas
 
 `crivo comparar BASE NOVA` só aceita execuções com os mesmos cenários, nas mesmas versões, e com simulador, avaliadores, semente, repetições, tempo limite e regra iguais. Se algo difere, a comparação é recusada, com a lista das diferenças e código 3. Quando der, prefira as duas versões na mesma execução: as conversas são intercaladas, e uma lentidão passageira da máquina atinge as duas.
+
+## Execuções antigas
+
+Quem já usava o Crivo precisa rodar `crivo banco migrar`. As execuções feitas antes de existir a margem continuam no banco e abrem em `crivo resumo`. Em `crivo comparar`, elas mostram os números, com o aviso "Sem regra", e saem sempre com 2: escolher a margem agora seria escolhê-la depois do resultado. Para ter uma resposta, crie outra execução.
