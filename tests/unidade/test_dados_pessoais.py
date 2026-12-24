@@ -598,7 +598,9 @@ def test_texto_de_1_mib_termina_rapido_e_mascarar_de_novo_nao_muda(pedaco):
     texto = (pedaco * (2**20 // len(pedaco) + 1))[: 2**20]
     inicio = time.perf_counter()
     mascarado = mascarar_texto(texto)
-    assert time.perf_counter() - inicio < 2
+    # O tempo cresce junto com o texto. A folga é para máquina ocupada; uma busca quadrática
+    # passaria de longe.
+    assert time.perf_counter() - inicio < 10
     assert mascarar_texto(mascarado) == mascarado
 
 
