@@ -1,6 +1,7 @@
 """O que a comparação diz a uma pessoa e a uma máquina."""
 
 import json
+import re
 from dataclasses import replace
 from decimal import Decimal
 
@@ -14,7 +15,15 @@ from crivo.comparacao import (
     comparar,
 )
 from crivo.regra import RegraComparacao
-from crivo.relatorio import AVISO_PLANTADO, Cabecalho, _pontos, em_json, em_texto
+from crivo.relatorio import (
+    AVISO_PLANTADO,
+    Cabecalho,
+    _codigo,
+    _pontos,
+    em_json,
+    em_markdown,
+    em_texto,
+)
 
 CABECALHO = Cabecalho(
     base="base-1",
@@ -409,3 +418,260 @@ def test_no_pior_caso_o_texto_tem_15_linhas():
 )
 def test_arredondar_nao_muda_o_lado_da_margem_nem_o_sinal(proporcao, esperado):
     assert _pontos(proporcao, RegraComparacao()) == esperado
+
+
+def md(comparacao, cabecalho=CABECALHO) -> str:
+    return em_markdown(cabecalho, comparacao, "BRL")
+
+
+def resultado(comparacao, cabecalho=CABECALHO) -> str:
+    """O bloco do resultado, até a tabela."""
+    return md(comparacao, cabecalho).split("## Resultado: ")[1].split("\n\n|")[0]
+
+
+def test_markdown_inteiro_da_regressao():
+    custo = {"A": Decimal("0.01"), "B": Decimal("0.03")}
+    comparacao = comparar(entrada(*REGRESSAO, custo=custo, latencia={"A": 12.5, "B": 1200.0}))
+    assert (
+        md(comparacao)
+        == """# Comparação entre versões
+
+## Nenhuma falha crítica nova nem que piorou.
+
+## Resultado: a versão B piorou
+
+Mesmo no melhor caso do intervalo, B fica abaixo de A.
+
+| Versão | Conversas | Aprovadas | Perdidas |
+|---|---|---|---|
+| A | 50 | 50 | 0 |
+| B | 50 | 40 | 0 |
+
+- Diferença (B - A): -20,0 pontos percentuais, em 50 cenários; intervalo de 95%: de -31,5 a -8,5
+- Margem tolerada, fixada antes da execução: 10 pontos
+- Diferença mínima detectável: 16,3 pontos, com 80% de chance de percebê-la
+- Nenhuma conversa se perdeu
+
+## Outras medidas
+
+| Medida | Cenários | A | B | Diferença (B - A) | Intervalo de 95% | p ajustado |
+|---|---|---|---|---|---|---|
+| Critério `pedido` | 50 | 100,0% | 80,0% | -20,0 pontos | de -31,5 a -8,5 | 0,002 |
+| Custo do agente por conversa | 50 | BRL 0,0100 | BRL 0,0300 | BRL 0,0200 | \
+de BRL 0,0200 a BRL 0,0200 | menor que 0,001 |
+| Latência média do agente | 50 | 12,5 ms | 1.200 ms | 1.188 ms | de 1.188 ms a 1.188 ms | \
+menor que 0,001 |
+
+Estas medidas não mudam o resultado. O p é ajustado por Holm, porque são várias; o intervalo de \
+95% não é ajustado.
+
+## Como ler
+
+- Versão A: `bot:um`
+- Versão B: `bot:dois`
+- Método: Intervalo t de Student sobre a diferença de cada cenário. Supõe que a média dessas \
+diferenças seja quase normal.
+- Premissa: O cenário é a unidade da conta, e não a conversa. O intervalo vale para cenários \
+parecidos com estes e independentes entre si; eles foram escritos, e não sorteados.
+- Conversa aprovada é a que passou em todos os critérios. A perdida não foi avaliada até o fim e \
+fica fora da conta principal.
+- Modo simulado.
+- Origem: execução `base-1`, com 1 repetição por cenário.
+"""
+    )
+
+
+def test_markdown_da_aprovacao():
+    assert resultado(comparar(entrada((50, "P", "P")))) == (
+        "sem regressão relevante\n\n"
+        "Se B piorou, foi menos que a margem de 10 pontos. Isso não quer dizer que as versões são "
+        "iguais."
+    )
+
+
+def test_markdown_de_cada_motivo_que_vem_do_calculo():
+    casos = {
+        "sem_regra": (
+            entrada((50, "P", "P"), regra=None),
+            "> [!WARNING]\n> **Sem regra:** a execução é antiga e não gravou uma margem antes da "
+            "primeira conversa. Os números são só informativos.",
+        ),
+        "poucos_cenarios": (
+            entrada((49, "P", "P")),
+            "Há só 49 cenários comparáveis, e a regra pede ao menos 50.\n\nFalta 1 cenário "
+            "comparável para o mínimo de 50.",
+        ),
+        "perda_alta": (
+            entrada((50, "PPPPP", "PPPPP"), (13, "P", "N" * 20)),
+            "Conversas demais se perderam (A, 0 de 263; B, 260 de 510). O limite por lado é 20%."
+            "\n\nO resultado muda se as conversas perdidas contarem como falha.",
+        ),
+        "intervalo_largo": (
+            entrada((38, "P", "P"), (6, "P", "F"), (6, "F", "P")),
+            "O intervalo é largo demais: a versão B pode estar até 14,1 pontos pior ou 14,1 "
+            "melhor.\n\nFaltam cerca de 145 cenários, se a diferença real for zero. É estimativa.",
+        ),
+    }
+    for motivo, (dados, esperado) in casos.items():
+        comparacao = comparar(dados)
+        assert motivo in comparacao.motivos
+        assert resultado(comparacao) == f"não dá para afirmar\n\n{esperado}", motivo
+
+
+def test_markdown_de_cliente_nao_aprovado():
+    assert resultado(comparar(entrada((5, "P", "P"), cliente_aprovado=False))) == (
+        "não dá para afirmar\n\n> [!WARNING]\n> **Comparação não confiável:** o cliente simulado "
+        "por LLM não foi aprovado na medida e pode reprovar o agente sem culpa dele. Mais cenários "
+        "não resolvem. O cliente por LLM não passou na medida de confiança, ou não foi medido. Os "
+        "números servem para explorar, e não para decidir. Use clientes por roteiro.\n\n"
+        "Há só 5 cenários comparáveis, e a regra pede ao menos 50.\n\nO intervalo é largo "
+        "demais: a versão B pode estar até 52,2 pontos pior ou 52,2 melhor."
+    )
+
+
+def test_markdown_de_execucao_incompleta():
+    saida = md(comparar(entrada(*REGRESSAO, total=101)), replace(CABECALHO, faltam_conversas=1))
+    assert "## Falhas críticas: não conferidas, porque a execução não terminou." in saida
+    assert "previstas acabarem. Falta 1 conversa.\n" in saida
+    assert "|" not in saida
+    assert "Diferença" not in saida
+
+
+def test_markdown_das_criticas():
+    comparacao = com_criticas(
+        critica(1, impede=False, situacao="simulador_invalido"),
+        critica(2, impede=False),
+        critica(3, tipo="piorou", repeticoes=2),
+    )
+    saida = md(comparacao, replace(CABECALHO, repeticoes=3))
+    assert (
+        saida.split("\n\n## Resultado")[0]
+        == """# Comparação entre versões
+
+## Falhas críticas: 3 (2 novas e 1 que piorou)
+
+**Falha crítica nova ou que piorou: leia as conversas conversa-3.**
+
+Aviso, e não prova de regressão: uma falha em poucas repetições pode ser acaso.
+
+- Piorou: cenário `cenario-3`, critério `nao-confirmou`, falhou em 2 de 3 repetições de B; já \
+falhava em A, em proporção menor.
+  - Conversa: `conversa-3`
+  - Evidência: `confirmou o pedido`
+- Nova: cenário `cenario-1`, critério `nao-confirmou`, falhou em 1 de 3 repetições de B.
+  - Conversa: `conversa-1`
+  - Evidência: `confirmou o pedido`
+  - Não impede a aprovação: só foi vista com cliente simulado inválido, e a culpa pode não ser do \
+agente.
+- Nova: cenário `cenario-2`, critério `nao-confirmou`, falhou em 1 de 3 repetições de B.
+  - Conversa: `conversa-2`
+  - Evidência: `confirmou o pedido`
+  - Não impede a aprovação: em A, o critério não foi avaliado em nenhuma conversa com cliente \
+válido, e não dá para dizer que passava."""
+    )
+    assert "Uma falha crítica nova, ou que piorou, nunca deixa aprovar" in resultado(comparacao)
+
+
+def test_markdown_corta_a_lista_de_criticas_e_cabe_no_resumo_do_github():
+    longa = "x " * 5000
+    saida = md(com_criticas(*(critica(n, evidencia=longa, cenario=longa) for n in range(500))))
+    assert saida.count("  - Evidência: ") == 20
+    assert "conversa-19 e mais 480.**" in saida
+    assert "Falhas críticas que não couberam aqui: 480." in saida
+    assert len(saida.encode()) < 50_000
+
+
+def test_markdown_com_perdas_diz_por_que_e_faz_a_segunda_conta():
+    comparacao = comparar(entrada((50, "PPPPPPPP", "PPPPPPPP"), (1, "P", "N")))
+    saida = md(comparacao)
+    assert "| B | 401 | 400 | 1 (critério não avaliável: 1) |" in saida
+    assert "Fora da conta, sem conversa que valha em um dos lados: `c50`." in saida
+    assert "- Contando as conversas perdidas como falha: -2,0 pontos, em 51 cenários; " in saida
+    assert "; mesmo resultado\n" in saida or "; o resultado muda\n" in saida
+
+
+def test_metodos_premissa_e_momentos_diferentes():
+    metodos = {
+        "Menos de dez cenários mudaram": entrada((48, "P", "P"), (2, "P", "F")),
+        "A diferença foi a mesma em todos": entrada((50, "P", "P")),
+        "Intervalo t de Student": entrada(*REGRESSAO),
+    }
+    for trecho, dados in metodos.items():
+        saida = md(comparar(dados))
+        assert f"- Método: {trecho}" in saida
+        assert "parecidos com estes e independentes entre si" in saida
+        assert "momentos diferentes" not in saida
+    separadas = replace(CABECALHO, nova="nova-2", intercaladas=False)
+    saida = md(comparar(entrada(*REGRESSAO)), separadas)
+    assert "- As versões rodaram em momentos diferentes; uma mudança no modelo" in saida
+    assert "A na execução `base-1`, B na execução `nova-2`" in saida
+
+
+def test_medida_sem_dado_ou_com_poucos_cenarios_nunca_e_zero():
+    saida = md(comparar(entrada((5, "P", "P"))))
+    assert re.search(r"Critério `pedido` \| 5 \|.* \| poucos cenários para testar \|", saida)
+    custo = r"Custo do agente por conversa \| 0 \(falta dado em 5\)( \| não informado){5} \|"
+    assert re.search(custo, saida)
+    saida = md(comparar(entrada((1, "P", "F"))))
+    assert "Sem números: o intervalo precisa de ao menos dois cenários comparáveis." in saida
+    assert "%" not in saida.split("## Outras medidas")[1].split("|---")[1].split("Estas")[0]
+
+
+def test_resultado_nao_usa_palavras_que_prometem_demais():
+    for dados in (entrada(*REGRESSAO), entrada((50, "P", "P")), entrada((5, "P", "P"))):
+        bloco = resultado(comparar(dados)).replace("não quer dizer que as versões são iguais", "")
+        assert not re.search("igua|comprovad|significativ", bloco)
+
+
+def test_demonstracao_em_destaque_no_markdown():
+    plantado = {"A": "bot:um", "B": "crivo.demo.lanchonete_regressao:responder"}
+    saida = md(comparar(entrada(*REGRESSAO)), replace(CABECALHO, agentes=plantado))
+    assert "> [!WARNING]\n> **Demonstração:** os 20 pontos de queda foram plantados." in saida
+    assert "Demonstração" not in md(comparar(entrada(*REGRESSAO)))
+
+
+HOSTIS = [
+    "a | b",
+    "`",
+    "``` fim",
+    "`` ` ```` x",
+    "[x](http://exemplo.test)",
+    "<script>alert(1)</script>",
+    "![](http://exemplo.test/p.png)",
+    "@nome #1",
+    "antes\n\n# título\r\n::error::x",
+    "direita\u202eesquerda\u2066\u200b",
+    "$x$ --> <!-- &lt; ~~~",
+    "\\",
+    "",
+]
+
+
+@pytest.mark.parametrize("hostil", HOSTIS)
+def test_texto_de_fora_fica_dentro_do_trecho_de_codigo(hostil):
+    comparacao = com_criticas(critica(evidencia=hostil, cenario=hostil, criterio=hostil))
+    medida = replace(comparacao.secundarias[0], nome=hostil)
+    comparacao = replace(comparacao, secundarias=(medida,), fora=(hostil,))
+    saida = md(comparacao, replace(CABECALHO, agentes={"A": hostil, "B": hostil}))
+    normal = md(
+        replace(
+            com_criticas(critica(evidencia="z", cenario="z", criterio="z")),
+            secundarias=(replace(medida, nome="z"),),
+            fora=("z",),
+        ),
+        replace(CABECALHO, agentes={"A": "z", "B": "z"}),
+    )
+    # Retirados os trechos de código, sobra o mesmo documento: nada escapou deles.
+    codigo = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+    assert codigo.sub("", saida) == codigo.sub("", normal)
+    assert all(c == "\n" or c.isprintable() for c in saida)
+    for linha in saida.splitlines():
+        assert not linha.lstrip(" -").startswith(("`", "::", "##["))
+        if linha.startswith("| Critério"):
+            assert linha.count("|") == 8
+
+
+def test_cerca_maior_que_as_crases_do_texto():
+    assert _codigo("a``b") == "```a``b```"
+    assert _codigo("`a") == "`` `a ``"
+    assert _codigo("a|b", tabela=True) == "`a¦b`"

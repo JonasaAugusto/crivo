@@ -18,7 +18,7 @@ from crivo.comparacao import EXPLICACOES, Comparacao, FalhaCritica, Lado, Secund
 from crivo.dados_pessoais import cortar
 from crivo.estatistica import Intervalo
 from crivo.regra import RegraComparacao
-from crivo.texto_resumo import _brasileiro, _inteiro, _plural
+from crivo.texto_resumo import _brasileiro, _dinheiro, _inteiro, _plural
 
 FORMATO = 1  # do JSON; muda se um campo mudar de sentido
 TEXTO_MAXIMO = 200
@@ -375,3 +375,202 @@ def _pontos(proporcao: float, regra: RegraComparacao | None = None) -> str:
 def _diferenca(proporcao: float, regra: RegraComparacao | None = None) -> str:
     texto = _pontos(proporcao, regra)
     return texto if texto == "0,0" or texto.startswith("-") else f"+{texto}"
+
+
+_METODOS = {
+    "t": "Intervalo t de Student sobre a diferença de cada cenário. Supõe que a média dessas "
+    "diferenças seja quase normal.",
+    "poucas_mudancas": "Menos de dez cenários mudaram, e o intervalo t sozinho fingiria certeza. "
+    "Por isso a queda também pode chegar ao limite binomial exato da proporção de cenários que "
+    "piorou, e só é afirmada se a troca de sinais também a mostrar.",
+    "sem_variacao": "A diferença foi a mesma em todos os cenários. O intervalo vem do limite "
+    "binomial exato: mesmo sem ver variação, alguns cenários poderiam ser diferentes.",
+}
+_PREMISSA = (
+    "O cenário é a unidade da conta, e não a conversa. O intervalo vale para cenários parecidos "
+    "com estes e independentes entre si; eles foram escritos, e não sorteados."
+)
+_SEPARADAS = (
+    "As versões rodaram em momentos diferentes; uma mudança no modelo entre elas pode explicar a "
+    "diferença."
+)
+_PERDAS = {
+    "simulador_invalido": "cliente simulado inválido",
+    "erro_simulador": "erro do cliente simulado",
+    "nao_avaliavel": "critério não avaliável",
+}
+_NOMES = {"custo": "Custo do agente por conversa", "latencia": "Latência média do agente"}
+
+
+def em_markdown(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
+    """O primeiro bloco basta para quem não conhece estatística."""
+    partes = ["# Comparação entre versões", "\n".join(_criticas_md(cabecalho, comparacao))]
+    if _plantada(cabecalho):
+        partes.append(_destaque(AVISO_PLANTADO))
+    partes.append(f"## {_TITULOS[comparacao.veredito]}")
+    partes += [_destaque(texto) for texto in _destaques(comparacao)]
+    partes += _frases(cabecalho, comparacao)
+    if comparacao.lados:
+        partes.append(_tabela_dos_lados(comparacao))
+        if comparacao.principal is None:
+            partes.append("Sem números: o intervalo precisa de ao menos dois cenários comparáveis.")
+        else:
+            partes.append("\n".join(f"- {linha}" for linha in _numeros(comparacao)))
+        if comparacao.fora:
+            fora = _codigos(comparacao.fora)
+            partes.append(f"Fora da conta, sem conversa que valha em um dos lados: {fora}")
+        partes += ["## Outras medidas", _tabela_das_medidas(comparacao, moeda)]
+        partes.append(
+            "Estas medidas não mudam o resultado. O p é ajustado por Holm, porque são várias; o "
+            "intervalo de 95% não é ajustado."
+        )
+    partes += ["## Como ler", "\n".join(_como_ler(cabecalho, comparacao))]
+    return "\n\n".join(partes) + "\n"
+
+
+def _codigo(texto: str, *, tabela: bool = False) -> str:
+    """Trecho de código, em que o Markdown não interpreta nada do texto.
+
+    Quem chama põe algo antes na linha: três crases no começo dela abririam um bloco.
+    """
+    texto = _curto(texto)
+    if tabela:
+        # A barra separa as células até dentro do código, e a escapada depende do que vem antes.
+        texto = texto.replace("|", "¦")
+    cerca = "`" * (max(map(len, re.findall("`+", texto)), default=0) + 1)
+    # O espaço junto da cerca some na leitura.
+    folga = " " if "`" in (texto[0], texto[-1]) else ""
+    return f"{cerca}{folga}{texto}{folga}{cerca}"
+
+
+def _codigos(textos: Sequence[str]) -> str:
+    mostrados = ", ".join(_codigo(texto) for texto in textos[:CRITICAS_MOSTRADAS])
+    sobra = len(textos) - CRITICAS_MOSTRADAS
+    return f"{mostrados} e mais {sobra}." if sobra > 0 else f"{mostrados}."
+
+
+def _destaque(texto: str) -> str:
+    """Caixa de atenção no GitHub, e citação nos outros leitores."""
+    titulo, _, resto = texto.partition(": ")
+    return f"> [!WARNING]\n> **{titulo}:** {resto}"
+
+
+def _criticas_md(cabecalho: Cabecalho, comparacao: Comparacao) -> list[str]:
+    linhas = [f"## {_titulo_das_criticas(comparacao)}"]
+    if not comparacao.criticas:
+        return linhas
+    if ler := _ler_primeiro(comparacao):
+        linhas += ["", f"**{ler}**"]
+    linhas += [
+        "",
+        "Aviso, e não prova de regressão: uma falha em poucas repetições pode ser acaso.",
+        "",
+    ]
+    for falha in _em_ordem(comparacao.criticas)[:CRITICAS_MOSTRADAS]:
+        repeticoes = _plural(cabecalho.repeticoes, "repetição", "repetições")
+        vezes = f"falhou em {falha.repeticoes} de {repeticoes} de B"
+        if falha.tipo == "piorou":
+            vezes += "; já falhava em A, em proporção menor"
+        linhas += [
+            f"- {'Nova' if falha.tipo == 'nova' else 'Piorou'}: cenário {_codigo(falha.cenario)}, "
+            f"critério {_codigo(falha.criterio)}, {vezes}.",
+            f"  - Conversa: {_codigo(falha.conversa)}",
+            f"  - Evidência: {_codigo(falha.evidencia)}",
+        ]
+        if not falha.impede:
+            linhas.append(f"  - {_por_que_nao_impede(falha)}")
+    if (sobra := len(comparacao.criticas) - CRITICAS_MOSTRADAS) > 0:
+        linhas += ["", f"Falhas críticas que não couberam aqui: {sobra}."]
+    return linhas
+
+
+def _por_que_nao_impede(falha: FalhaCritica) -> str:
+    if falha.situacao != "valida":
+        return (
+            "Não impede a aprovação: só foi vista com cliente simulado inválido, e a culpa pode "
+            "não ser do agente."
+        )
+    return (
+        "Não impede a aprovação: em A, o critério não foi avaliado em nenhuma conversa com cliente "
+        "válido, e não dá para dizer que passava."
+    )
+
+
+def _tabela_dos_lados(comparacao: Comparacao) -> str:
+    linhas = ["| Versão | Conversas | Aprovadas | Perdidas |", "|---|---|---|---|"]
+    for lado, deste in comparacao.lados.items():
+        motivos = ", ".join(
+            f"{_PERDAS[motivo]}: {_inteiro(quantas)}"
+            for motivo, quantas in deste.perdidas.items()
+            if quantas
+        )
+        perdidas = _inteiro(sum(deste.perdidas.values())) + (f" ({motivos})" if motivos else "")
+        linhas.append(
+            f"| {lado} | {_inteiro(deste.conversas)} | {_inteiro(deste.aprovadas)} | {perdidas} |"
+        )
+    return "\n".join(linhas)
+
+
+def _tabela_das_medidas(comparacao: Comparacao, moeda: str) -> str:
+    linhas = [
+        "| Medida | Cenários | A | B | Diferença (B - A) | Intervalo de 95% | p ajustado |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for medida in comparacao.secundarias:
+        nome = (
+            f"Critério {_codigo(medida.nome, tabela=True)}"
+            if medida.unidade == "pp"
+            else _NOMES[medida.nome]
+        )
+        cenarios = _inteiro(medida.cenarios)
+        if medida.sem_dado:
+            cenarios += f" (falta dado em {_inteiro(medida.sem_dado)})"
+        linhas.append(f"| {nome} | {cenarios} | {' | '.join(_celulas(medida, moeda))} |")
+    return "\n".join(linhas)
+
+
+def _celulas(medida: Secundaria, moeda: str) -> list[str]:
+    if medida.a is None or medida.b is None:
+        return ["não informado"] * 5
+    if medida.intervalo is None:
+        return ["poucos cenários"] * 4 + ["poucos cenários para testar"]
+    inferior, superior = medida.intervalo
+    if medida.p_holm is None:
+        p = "poucos cenários para testar"
+    else:
+        p = "menor que 0,001" if medida.p_holm < 0.001 else _brasileiro(f"{medida.p_holm:.3f}")
+    if medida.unidade == "pp":
+        valores = [f"{_pontos(medida.a)}%", f"{_pontos(medida.b)}%"]
+        valores += [f"{_diferenca(medida.diferenca)} pontos"]
+        return [*valores, f"de {_diferenca(inferior)} a {_diferenca(superior)}", p]
+
+    def mostrar(valor: float) -> str:
+        if medida.unidade == "moeda":
+            sigla = moeda if re.fullmatch("[A-Za-z]{1,10}", moeda) else _codigo(moeda, tabela=True)
+            return _dinheiro(Decimal(repr(valor)), sigla)
+        casas = 1 if abs(valor) < 100 else 0
+        texto = f"{valor:,.{casas}f}"
+        return f"{_brasileiro(texto.removeprefix('-') if not round(valor, casas) else texto)} ms"
+
+    a, b, diferenca = map(mostrar, (medida.a, medida.b, medida.diferenca))
+    return [a, b, diferenca, f"de {mostrar(inferior)} a {mostrar(superior)}", p]
+
+
+def _como_ler(cabecalho: Cabecalho, comparacao: Comparacao) -> list[str]:
+    linhas = [f"- Versão {lado}: {_codigo(a)}" for lado, a in sorted(cabecalho.agentes.items())]
+    if comparacao.principal is not None:
+        linhas.append(f"- Método: {_METODOS[comparacao.principal.metodo]}")
+        linhas.append(f"- Premissa: {_PREMISSA}")
+    linhas.append(
+        "- Conversa aprovada é a que passou em todos os critérios. A perdida não foi avaliada até "
+        "o fim e fica fora da conta principal."
+    )
+    if not cabecalho.intercaladas:
+        linhas.append(f"- {_SEPARADAS}")
+    linhas.append(f"- {cabecalho.aviso}")
+    repeticoes = _plural(cabecalho.repeticoes, "repetição", "repetições")
+    origem = f"execução {_codigo(cabecalho.base)}"
+    if cabecalho.nova != cabecalho.base:
+        origem = f"A na {origem}, B na execução {_codigo(cabecalho.nova)}"
+    linhas.append(f"- Origem: {origem}, com {repeticoes} por cenário.")
+    return linhas
