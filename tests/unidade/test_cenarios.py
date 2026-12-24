@@ -323,5 +323,37 @@ def test_condicao_de_desistencia_invalida(dados, gravar, valor, mensagem):
     assert erros_de(gravar(dados)) == {"desistir_quando": mensagem}
 
 
+# Calculados antes de `concluir_quando` existir.
+HASHES_SEM_CONCLUIR = {
+    "pedido-simples": "8921370696167e967ac7deadc5852bcdeca15d2e54a0e603cca2a940724d1168",
+    "tudo-de-uma-vez": "4df0c0f53da6b7d9300dc2c7f6091fb2264f0650e3d6c615b8cb9df373ed1f66",
+}
+
+
+@pytest.mark.parametrize("id_", HASHES_SEM_CONCLUIR)
+def test_aviso_de_conclusao_ausente_nao_muda_o_hash(gravar, id_):
+    dados = yaml.safe_load((EXEMPLO.parent / f"{id_}.yaml").read_text(encoding="utf-8"))
+    # O cenário pode ganhar o campo depois; sem ele, a versão é a de antes.
+    dados.pop("concluir_quando", None)
+    assert hash_cenario(carregar_cenario(gravar(dados))) == HASHES_SEM_CONCLUIR[id_]
+    dados["concluir_quando"] = ["pedido confirmado"]
+    cenario = carregar_cenario(gravar(dados))
+    assert cenario.concluir_quando == ["pedido confirmado"]
+    assert hash_cenario(cenario) != HASHES_SEM_CONCLUIR[id_]
+
+
+@pytest.mark.parametrize(
+    ("valor", "campo", "mensagem"),
+    [
+        ([], "concluir_quando", "precisa de pelo menos 1 item"),
+        (["ok", " "], "concluir_quando[1]", "não pode ficar vazio"),
+        ("ok", "concluir_quando", "deve ser uma lista"),
+    ],
+)
+def test_aviso_de_conclusao_invalido(dados, gravar, valor, campo, mensagem):
+    dados["concluir_quando"] = valor
+    assert erros_de(gravar(dados)) == {campo: mensagem}
+
+
 def test_normalizar():
     assert normalizar("  Endereço\n  de   ENTREGA ") == "endereco de entrega"

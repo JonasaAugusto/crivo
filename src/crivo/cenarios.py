@@ -119,6 +119,9 @@ class Cenario(_Modelo):
     # pergunta do agente que permitem revelá-lo. Fato sem regra não é conferido.
     revelar_quando: dict[str, ListaTextos] = Field(default_factory=dict)
     desistir_quando: Texto | None = None  # também só para o cliente por LLM
+    # Trechos com que o atendente avisa que terminou. Sem eles, não dá para conferir se o cliente
+    # por LLM se deu por satisfeito antes da hora.
+    concluir_quando: ListaTextos | None = None
     limite_turnos: int = Field(ge=1, le=50)
     criterios: list[Criterio] = Field(min_length=1)
     roteiro: Roteiro | None = None
