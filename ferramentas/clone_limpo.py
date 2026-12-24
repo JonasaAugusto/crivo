@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
@@ -27,13 +28,15 @@ from pathlib import Path
 import yaml
 
 from crivo.arvore_processos import ArvoreProcessos
+from crivo.avisos import AVISO
+from crivo.relatorio import TITULOS
 
 RAIZ = Path(__file__).resolve().parents[1]
 CONTEINER_EM_USO = "crivo-postgres-1"
 PREFIXO = "crivo-limpo-"
 TENTATIVAS_DE_PORTA = 3
 LIMITE_SEGUNDOS = 1200
-PRAZO_SERVIDOR = 30.0  # segundos até o servidor de demonstração dizer a porta
+PRAZO_SERVIDOR = 30.0  # segundos até um servidor dizer a porta
 # Imagem oficial do uv, com versão fixa.
 IMAGEM_LINUX = "ghcr.io/astral-sh/uv:0.12.23-python3.12-trixie-slim"
 # O clone é somente leitura: a suíte roda em uma cópia, sem o ambiente virtual do Windows e sem o
@@ -82,6 +85,8 @@ class Resultado:
 Executor = Callable[[Sequence[str], Path, Mapping[str, str]], Resultado]
 # Recebe a pasta do clone e o ambiente, e entrega a porta do servidor enquanto ele estiver no ar.
 Servidor = Callable[[Path, Mapping[str, str]], AbstractContextManager[int]]
+# Idem, com o painel do clone: entrega a função que abre uma página e devolve o HTML.
+Painel = Callable[[Path, Mapping[str, str]], AbstractContextManager[Callable[[str], str]]]
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,7 @@ class Contexto:
     ambiente: Mapping[str, str]
     executor: Executor
     servidor: Servidor
+    painel: Painel
 
     @property
     def clone(self) -> Path:
@@ -149,12 +155,38 @@ def python_do_clone(clone: Path) -> Path:
 def servir_lanchonete(
     clone: Path, ambiente: Mapping[str, str], *, python: Path | None = None
 ) -> Iterator[int]:
-    """Lanchonete do clone por HTTP, em porta livre. Na saída, encerra só o que iniciou aqui."""
+    """Lanchonete do clone por HTTP, em porta livre."""
     comando = [str(python or python_do_clone(clone)), "-P", "-m", "crivo.demo.servidor"]
+    with _servir("O servidor de demonstração", comando, "/responder", ambiente) as porta:
+        yield porta
+
+
+@contextmanager
+def servir_painel(clone: Path, ambiente: Mapping[str, str]) -> Iterator[Callable[[str], str]]:
+    """O painel do clone, pelo comando do README, em porta livre."""
+    comando = ["uv", "run", "--directory", str(clone), "crivo", "painel"]
+    with _servir("O painel", comando, "", ambiente) as porta:
+
+        def abrir(caminho: str) -> str:
+            endereco = f"http://127.0.0.1:{porta}{caminho}"
+            try:
+                with urllib.request.urlopen(endereco, timeout=30) as resposta:  # noqa: S310
+                    return resposta.read().decode("utf-8")
+            except OSError as erro:
+                raise FalhaEtapa(f"O painel não abriu {caminho}: {erro}.") from None
+
+        yield abrir
+
+
+@contextmanager
+def _servir(
+    nome: str, comando: Sequence[str], fim: str, ambiente: Mapping[str, str]
+) -> Iterator[int]:
+    """Espera a linha com o endereço, que termina em `fim`. Encerra só o que iniciou aqui."""
     try:
         arvore = ArvoreProcessos([*comando, "--porta", "0"], ambiente=dict(ambiente))
     except OSError as erro:
-        raise FalhaEtapa(f"O servidor de demonstração não iniciou: {erro.strerror}.") from None
+        raise FalhaEtapa(f"{nome} não iniciou: {erro.strerror}.") from None
     porta = None
     try:
         # Encerrar o processo fecha a saída dele e solta a leitura abaixo.
@@ -164,9 +196,9 @@ def servir_lanchonete(
             linha = _decodificar(arvore.processo.stdout.readline())
         finally:
             relogio.cancel()
-        achado = re.search(r"http://127\.0\.0\.1:(\d+)/responder\s*$", linha)
+        achado = re.search(rf"http://127\.0\.0\.1:(\d+){fim}\s*$", linha)
         if achado is None:
-            raise FalhaEtapa("O servidor de demonstração não disse a porta.", linha)
+            raise FalhaEtapa(f"{nome} não disse a porta.", linha)
         porta = int(achado[1])
         yield porta
     finally:
@@ -176,7 +208,7 @@ def servir_lanchonete(
         # No Windows, o python.exe do ambiente virtual é um lançador: o servidor é filho dele e
         # termina logo depois.
         if porta is not None and not _porta_fechou(porta):
-            raise FalhaEtapa(f"O servidor de demonstração continuou na porta {porta}.")
+            raise FalhaEtapa(f"{nome} continuou na porta {porta}.")
 
 
 def _porta_fechou(porta: int) -> bool:
@@ -425,6 +457,27 @@ def comparar_versoes(contexto: Contexto) -> None:
         print(f"  {nome}: código {codigo}, {veredito}")
 
 
+def conferir_no_painel(contexto: Contexto) -> None:
+    """A lista e as comparações que o clone acabou de fazer, com o veredito do JSON delas."""
+    arquivos = sorted((contexto.clone / "relatorios").glob("*/comparacao-*.json"))
+    if not arquivos:
+        raise FalhaEtapa("Não há comparação para abrir no painel.")
+    with contexto.painel(contexto.clone, contexto.ambiente) as abrir:
+        lista = abrir("/")
+        for arquivo in arquivos:
+            dados = json.loads(arquivo.read_text(encoding="utf-8"))
+            base, veredito = dados["base"], dados["veredito"]
+            if f"/execucoes/{base}" not in lista:
+                raise FalhaEtapa(f"A lista do painel não tem a execução {base}.")
+            pagina = abrir(f"/comparar?base={base}")
+            mostrados = [nome for nome, titulo in TITULOS.items() if titulo in pagina]
+            if mostrados != [veredito]:
+                raise FalhaEtapa(f"O painel mostra {mostrados}, e o JSON traz {veredito}.")
+            if AVISO not in pagina:
+                raise FalhaEtapa("A comparação no painel está sem o aviso de modo simulado.")
+            print(f"  {base[:8]}: {veredito}, igual ao JSON")
+
+
 ETAPAS: tuple[tuple[str, Callable[[Contexto], None]], ...] = (
     ("Clonar o commit atual", clonar),
     ("Subir o PostgreSQL", subir_banco),
@@ -434,6 +487,7 @@ ETAPAS: tuple[tuple[str, Callable[[Contexto], None]], ...] = (
     ("Rodar os cenários por HTTP", rodar_por_http),
     ("Pausar e retomar A x B", comparar_e_retomar),
     ("Comparar versões", comparar_versoes),
+    ("Conferir no painel", conferir_no_painel),
 )
 
 
@@ -530,13 +584,14 @@ def verificar(
     raiz: Path = RAIZ,
     executor: Executor = executar,
     servidor: Servidor = servir_lanchonete,
+    painel: Painel = servir_painel,
     etapas: Sequence[tuple[str, Callable[[Contexto], None]]] = ETAPAS,
 ) -> int:
     """Roda as etapas, limpa o que criou e devolve o código de saída."""
     inicio = time.monotonic()
     pasta = Path(tempfile.mkdtemp(prefix=PREFIXO)).resolve()
     ambiente = ambiente_limpo(os.environ)
-    contexto = Contexto(raiz, pasta, novo_projeto(), ambiente, executor, servidor)
+    contexto = Contexto(raiz, pasta, novo_projeto(), ambiente, executor, servidor, painel)
     print(f"Projeto: {contexto.projeto}")
     antes: str | None = None
 

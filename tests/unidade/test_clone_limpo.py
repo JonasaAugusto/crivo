@@ -49,6 +49,9 @@ class ExecutorFalso:
             "inconclusivo": (2, "inconclusivo"),
         }
         self.extensoes = (".json", ".md")
+        self.painel = []  # idem ao servidor
+        self.lista = None  # troca a página inicial do painel
+        self.comparacoes = {}  # troca a página de uma comparação, pelo id dela
 
     def comparar(self, comando, pasta):
         """Grava o que `self.vereditos` manda para a pasta pedida."""
@@ -57,7 +60,8 @@ class ExecutorFalso:
         (pasta / relatorios).mkdir(parents=True)
         for extensao in self.extensoes:
             (pasta / relatorios / f"comparacao-0{extensao}").write_text(
-                json.dumps({"veredito": veredito, "codigo": codigo}), encoding="utf-8"
+                json.dumps({"veredito": veredito, "codigo": codigo, "base": f"id-{veredito}"}),
+                encoding="utf-8",
             )
         return limpo.Resultado(codigo, "saída da comparação")
 
@@ -68,6 +72,21 @@ class ExecutorFalso:
             yield PORTA
         finally:
             self.servidor.append("encerrou")
+
+    @contextmanager
+    def abrir_painel(self, clone, ambiente):
+        """Cada execução com o título do veredito que está no próprio id."""
+        paginas = {
+            f"/comparar?base=id-{veredito}": f"{limpo.AVISO} <h2>{titulo}</h2>"
+            for veredito, titulo in limpo.TITULOS.items()
+        } | self.comparacoes
+        links = "".join(f'<a href="/execucoes/id-{veredito}">' for veredito in limpo.TITULOS)
+        paginas["/"] = links if self.lista is None else self.lista
+        self.painel.append("subiu")
+        try:
+            yield paginas.__getitem__
+        finally:
+            self.painel.append("encerrou")
 
     def __call__(self, comando, pasta, ambiente):
         texto = " ".join(comando)
@@ -120,7 +139,9 @@ class ExecutorFalso:
 
 
 def verificar(executor, **opcoes):
-    return limpo.verificar(executor=executor, servidor=executor.servir, **opcoes)
+    return limpo.verificar(
+        executor=executor, servidor=executor.servir, painel=executor.abrir_painel, **opcoes
+    )
 
 
 @pytest.mark.parametrize(
@@ -138,7 +159,9 @@ def verificar(executor, **opcoes):
 )
 def test_recusa_projeto_que_nao_e_do_script(nome, tmp_path):
     executor = ExecutorFalso()
-    contexto = limpo.Contexto(RAIZ, tmp_path, nome, {}, executor, executor.servir)
+    contexto = limpo.Contexto(
+        RAIZ, tmp_path, nome, {}, executor, executor.servir, executor.abrir_painel
+    )
     with pytest.raises(ValueError, match="recusado"):
         limpo.derrubar_banco(contexto)
     with pytest.raises(ValueError, match="recusado"):
@@ -272,6 +295,37 @@ def test_comparacao_sem_os_dois_arquivos_reprova(extensoes, capsys):
 def test_exemplo_de_ci_inesperado_e_recusado(fluxo):
     with pytest.raises(limpo.FalhaEtapa):
         limpo.comando_do_ci(fluxo)
+
+
+def test_painel_mostra_o_veredito_de_cada_comparacao(capsys):
+    executor = ExecutorFalso()
+    assert verificar(executor) == 0
+    assert executor.painel == ["subiu", "encerrou"]
+    assert capsys.readouterr().out.count("igual ao JSON") == 3
+
+
+BOA, RUIM = limpo.TITULOS["sem_regressao_relevante"], limpo.TITULOS["regressao"]
+
+
+@pytest.mark.parametrize(
+    ("lista", "comparacao", "motivo"),
+    [
+        ("Nenhuma execução neste banco", None, "não tem a execução id-"),
+        (None, limpo.AVISO, "mostra [], e o JSON traz regressao"),  # página sem veredito
+        (None, limpo.AVISO + BOA, "e o JSON traz regressao"),
+        (None, limpo.AVISO + BOA + RUIM, "e o JSON traz regressao"),
+        (None, RUIM, "sem o aviso de modo simulado"),
+    ],
+)
+def test_painel_que_nao_confere_reprova_e_e_encerrado(lista, comparacao, motivo, capsys):
+    executor = ExecutorFalso()
+    executor.lista = lista
+    if comparacao is not None:
+        executor.comparacoes["/comparar?base=id-regressao"] = comparacao
+    assert verificar(executor) == 1
+    assert motivo in capsys.readouterr().out
+    assert executor.painel == ["subiu", "encerrou"]
+    assert executor.quantos(" down -v") == 1
 
 
 def test_por_http_troca_so_a_porta_do_exemplo():
