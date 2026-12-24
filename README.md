@@ -8,7 +8,7 @@ O Crivo testa bots de atendimento com clientes simulados. Você descreve um clie
 - Cliente simulado por LLM, experimental, testado só com um modelo local no Ollama.
 - Agente testado: uma função Python, um serviço HTTP ou uma API de chat compatível com a da OpenAI.
 - Critérios verificados por código: estado final, chamada de ferramenta e texto.
-- Uma lanchonete fictícia com vinte cenários em português.
+- Uma lanchonete fictícia com 50 cenários em português.
 - Até 16 conversas ao mesmo tempo, com tempo limite por resposta do agente.
 - Duas versões do agente na mesma execução, com os mesmos cenários.
 - Retomada depois de Ctrl+C ou de queda, sem repetir as conversas concluídas.
