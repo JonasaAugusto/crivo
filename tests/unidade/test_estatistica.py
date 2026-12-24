@@ -4,7 +4,14 @@ from fractions import Fraction
 
 import pytest
 
-from crivo.estatistica import holm, intervalo_t, limite_binomial, quantil_t, troca_de_sinais
+from crivo.estatistica import (
+    holm,
+    intervalo_pareado,
+    intervalo_t,
+    limite_binomial,
+    quantil_t,
+    troca_de_sinais,
+)
 
 # Dados do sono, de Student (1908): horas a mais com o remédio 2 em relação ao 1, por paciente.
 # Calculados do conjunto `sleep` do R:
@@ -206,3 +213,96 @@ def test_holm_nos_extremos():
 def test_holm_recusa_o_que_nao_e_probabilidade(p):
     with pytest.raises(ValueError):
         holm([0.5, p])
+
+
+def cinquenta(pioraram: int, melhoraram: int = 0) -> list[float]:
+    return [-1.0] * pioraram + [1.0] * melhoraram + [0.0] * (50 - pioraram - melhoraram)
+
+
+def test_intervalo_pareado_com_dez_mudancas_usa_o_t():
+    # Desvio = raiz(50 x 0,2 x 0,8 / 49) = 0,40406; dividido por raiz(50), 0,05714.
+    # Com 49 graus: 2,0096 x 0,05714 = 0,1148 e (2,0096 + 0,8489) x 0,05714 = 0,1633.
+    i = intervalo_pareado(cinquenta(10))
+    assert (i.metodo, i.n, i.pioraram, i.melhoraram) == ("t", 50, 10, 0)
+    assert (i.media, i.desvio) == pytest.approx((-0.2, 0.40406), abs=5e-6)
+    assert (i.inferior, i.superior) == pytest.approx((-0.315, -0.085), abs=5e-4)
+    assert i.minima_detectavel == pytest.approx(0.163, abs=5e-4)
+    assert intervalo_pareado(cinquenta(9)).metodo == "poucas_mudancas"
+
+
+def test_nenhuma_mudanca_nao_vira_certeza():
+    i = intervalo_pareado(cinquenta(0))
+    assert (i.metodo, i.media, i.desvio) == ("sem_variacao", 0, 0)
+    assert (i.inferior, i.superior) == pytest.approx((-0.0711, 0.0711), abs=5e-5)
+
+
+def test_duas_mudancas_alargam_o_intervalo_do_t():
+    i = intervalo_pareado(cinquenta(2))
+    assert intervalo_t(cinquenta(2))[0] == pytest.approx(-0.096, abs=5e-4)
+    # Limite binomial superior de 2 em 50: 0,137.
+    assert i.inferior == pytest.approx(-0.137, abs=5e-4)
+    assert i.superior == intervalo_t(cinquenta(2))[1]
+
+
+def test_queda_so_e_afirmada_com_seis_cenarios_unanimes():
+    assert intervalo_t(cinquenta(5))[1] < 0  # o t sozinho já afirmaria
+    assert intervalo_pareado(cinquenta(5)).superior == 0
+    assert intervalo_pareado(cinquenta(6)).superior < 0
+
+
+def test_poucas_mudancas_so_alargam():
+    for pioraram in range(10):
+        for melhoraram in range(10 - pioraram):
+            if pioraram + melhoraram:
+                diferencas = cinquenta(pioraram, melhoraram)
+                i, (inferior, superior) = intervalo_pareado(diferencas), intervalo_t(diferencas)
+                assert i.metodo == "poucas_mudancas"
+                assert i.inferior <= inferior and i.superior >= superior
+                assert i.inferior <= i.media <= i.superior
+
+
+def test_tudo_diferente_para_o_mesmo_lado():
+    piora, melhora = intervalo_pareado([-1.0] * 50), intervalo_pareado([1.0] * 50)
+    assert (piora.metodo, piora.pioraram) == ("sem_variacao", 50)
+    # c + u(1 - c), com c = -1 e u = 0,07112.
+    assert (piora.inferior, piora.superior) == pytest.approx((-1, -1 + 2 * 0.07112), abs=5e-5)
+    assert (melhora.inferior, melhora.superior) == pytest.approx((1 - 2 * 0.07112, 1), abs=5e-5)
+
+
+def test_metade_piora_e_metade_melhora_nao_conclui_nada():
+    i = intervalo_pareado(cinquenta(25, 25))
+    assert i.metodo == "t"
+    assert i.inferior < -0.25 and i.superior > 0.25
+
+
+@pytest.mark.parametrize(
+    "diferencas", [[0, 0], [-1, 0], [1, -1], [0, 0, 0], [-1, -1, -1, 0, 0], [-1 / 3, 0, 0, 0]]
+)
+def test_poucas_observacoes_nunca_concluem(diferencas):
+    i = intervalo_pareado(diferencas)
+    assert -1 <= i.inferior < -0.5
+    assert 0 <= i.superior <= 1
+    assert i.minima_detectavel == math.inf
+
+
+def test_resto_de_ponto_flutuante_nao_muda_o_intervalo():
+    resto = 0.3 - 0.1 - 0.2
+    assert intervalo_pareado([resto] * 2 + [0.0] * 48) == intervalo_pareado(cinquenta(0))
+    assert intervalo_pareado([-1.0] * 9 + [resto] * 41) == intervalo_pareado(cinquenta(9))
+    # 1 - 2/3 e 1/3 diferem no último dígito, mas são a mesma diferença.
+    assert intervalo_pareado([1 - 2 / 3, 1 / 3] * 25).metodo == "sem_variacao"
+
+
+@pytest.mark.parametrize(
+    "diferencas", [[], [0.0], [0.0, math.nan], [0.0, -math.inf], [0.0, 1.01], [-1.01, 0.0]]
+)
+def test_intervalo_pareado_recusa_valores_que_nao_servem(diferencas):
+    with pytest.raises(ValueError):
+        intervalo_pareado(diferencas)
+
+
+@pytest.mark.parametrize("n", [6, 50, 200])
+def test_minima_detectavel_com_poucas_mudancas_da_80_por_cento_de_seis(n):
+    minima = intervalo_pareado([0.0] * n).minima_detectavel
+    menos_de_seis = sum(math.comb(n, i) * minima**i * (1 - minima) ** (n - i) for i in range(6))
+    assert 1 - menos_de_seis == pytest.approx(0.8, abs=1e-9)

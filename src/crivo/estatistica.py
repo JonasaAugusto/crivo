@@ -10,9 +10,14 @@ Os cenários são escritos à mão, e não sorteados: o intervalo só vale para 
 import math
 import random
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from statistics import fmean, stdev
+from typing import Literal
 
+MetodoIntervalo = Literal["t", "poucas_mudancas", "sem_variacao"]
+MUDANCAS_PARA_T = 10  # com menos cenários diferentes, o t sozinho finge certeza
+_PODER = 0.80
 # Metades suficientes para esgotar a precisão de um float, partindo de um intervalo de largura 1.
 _PASSOS_BISSECAO = 60
 # Diferença menor que isto é resto de ponto flutuante, como em 0,3 - 0,1 - 0,2, e não mudança.
@@ -178,3 +183,85 @@ def holm(valores_p: Sequence[float]) -> list[float]:
         maior = max(maior, min(1.0, (len(valores_p) - posicao) * valores_p[indice]))
         ajustados[indice] = maior
     return ajustados
+
+
+@dataclass(frozen=True)
+class Intervalo:
+    """Diferença média B - A, em proporção, e até onde ela pode ir."""
+
+    n: int
+    media: float
+    desvio: float
+    inferior: float
+    superior: float
+    metodo: MetodoIntervalo
+    pioraram: int
+    melhoraram: int
+    # Infinita quando nem a inversão de todos os cenários seria percebida.
+    minima_detectavel: float
+
+
+def _minimo_unanime(confianca: float) -> int:
+    """Menor quantidade de cenários, todos para o mesmo lado, com p abaixo de 1 - confiança."""
+    m = 1
+    while 2 / 2**m >= 1 - confianca:
+        m += 1
+    return m
+
+
+def _limite_pelo_t(desvio: float, n: int, confianca: float) -> float:
+    graus = n - 1
+    fator = quantil_t((1 + confianca) / 2, graus) + quantil_t(_PODER, graus)
+    return fator * desvio / math.sqrt(n)
+
+
+def intervalo_pareado(diferencas: Sequence[float], confianca: float = 0.95) -> Intervalo:
+    """Intervalo da diferença média de taxas, com uma diferença de -1 a 1 por cenário.
+
+    O t supõe média quase normal. Quando quase nenhum cenário muda, o desvio sai pequeno demais: com
+    dois piores em 50, o t diria que a queda não passa de 9,6 pontos. Por isso:
+
+    - de um a nove cenários mudando, a queda também pode chegar ao limite binomial superior da
+      proporção que piorou, porque cada cenário perde no máximo 1 (Clopper e Pearson, 1934). E a
+      queda só é afirmada se a troca de sinais também a mostrar;
+    - com todas as diferenças iguais, o desvio é zero, mas até `u` dos cenários, o limite binomial
+      de nenhum caso em n, poderia ser diferente e estar em qualquer dos extremos. Nunca dá zero de
+      largura: não ver diferença não prova que as versões são iguais.
+    """
+    valores = _sem_resto(_conferir_valores(diferencas, 2))
+    _conferir_probabilidade(confianca, "A confiança")
+    if any(abs(valor) > 1 + _RESTO for valor in valores):
+        raise ValueError("Cada diferença de taxa precisa ficar entre -1 e 1")
+    n, media = len(valores), fmean(valores)
+    pioraram, melhoraram = sum(v < 0 for v in valores), sum(v > 0 for v in valores)
+    metodo: MetodoIntervalo
+    if max(valores) - min(valores) <= _RESTO:
+        metodo, desvio = "sem_variacao", 0.0
+        fora = limite_binomial(0, n, confianca)[1]
+        inferior, superior = media - fora * (1 + media), media + fora * (1 - media)
+    else:
+        desvio = stdev(valores)
+        inferior, superior = intervalo_t(valores, confianca)
+        metodo = "t"
+        if pioraram + melhoraram < MUDANCAS_PARA_T:
+            metodo = "poucas_mudancas"
+            inferior = min(inferior, -limite_binomial(pioraram, n, confianca)[1])
+            if troca_de_sinais(valores) >= 1 - confianca:
+                superior = max(superior, 0.0)
+    if metodo == "t":
+        minima = _limite_pelo_t(desvio, n, confianca)
+    else:
+        unanime = _minimo_unanime(confianca)
+        minima = _proporcao_com_cauda(unanime, n, _PODER) if n >= unanime else math.inf
+    # A diferença média não existe fora de -1 a 1, embora a conta do t possa passar disso.
+    return Intervalo(
+        n=n,
+        media=media,
+        desvio=desvio,
+        inferior=max(-1.0, inferior),
+        superior=min(1.0, superior),
+        metodo=metodo,
+        pioraram=pioraram,
+        melhoraram=melhoraram,
+        minima_detectavel=minima,
+    )
