@@ -9,15 +9,18 @@ import hashlib
 import json
 import re
 import threading
-from collections.abc import Mapping
+import time
+import unicodedata
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from string import Template
 from types import MappingProxyType
 from typing import Any, get_args
 
 from crivo.config_remota import ConfigJuiz
-from crivo.contratos import Papel, Resultado
-from crivo.llm import ClienteLLM
+from crivo.contratos import Papel, Resultado, Uso
+from crivo.dados_pessoais import cortar
+from crivo.llm import MAIOR_INTEIRO, ClienteLLM, ErroLLM
 from crivo.rede import Politica
 
 SEMENTE = 20261224
@@ -106,6 +109,19 @@ class ItemJuiz:
     falas: tuple[tuple[Papel, str], ...]
 
 
+@dataclass(frozen=True)
+class Parecer:
+    """Ou há resultado, com trecho e turno, ou há motivo de recusa. Recusa não é "falhou"."""
+
+    resultado: Resultado | None
+    trecho: str | None  # o pedaço original da conversa, e nunca o texto do juiz
+    turno: int | None  # posição da fala na conversa, desde 1
+    motivo_recusa: str | None
+    uso: Uso | None  # de todas as tentativas; nulo se nada foi enviado
+    latencia_ms: int
+    tentativas: int
+
+
 def versao_juiz(
     config: ConfigJuiz, digest: str, criterio: CriterioJuiz, *, semente: int = SEMENTE
 ) -> str:
@@ -156,3 +172,179 @@ def montar_mensagens(criterio: CriterioJuiz, item: ItemJuiz) -> list[dict[str, s
         minimo=MINIMO_PALAVRAS,
     )
     return [{"role": "system", "content": INSTRUCOES}, {"role": "user", "content": pedido}]
+
+
+def julgar(
+    cliente: ClienteLLM, criterio: CriterioJuiz, item: ItemJuiz, *, semente: int = SEMENTE
+) -> Parecer:
+    """Faz a pergunta e confere a prova. Só uma resposta recusada ganha uma nova tentativa.
+
+    ErroRede sobe para quem chama: servidor fora do ar não é opinião do juiz.
+    """
+    if not any(papel == "agente" for papel, _ in item.falas):
+        return Parecer(None, None, None, "a conversa não tem fala do atendente", None, 0, 0)
+    mensagens = montar_mensagens(criterio, item)
+    usos: list[Uso] = []
+    motivo = ""
+    inicio = time.perf_counter()
+
+    def parecer(resultado: Resultado | None, trecho: str | None, turno: int | None) -> Parecer:
+        return Parecer(
+            resultado=resultado,
+            trecho=trecho,
+            turno=turno,
+            motivo_recusa=None if resultado else motivo,
+            uso=_somar_usos(usos),
+            latencia_ms=round((time.perf_counter() - inicio) * 1000),
+            tentativas=len(usos),
+        )
+
+    for tentativa in range(TENTATIVAS):
+        try:
+            resposta = cliente.completar(
+                mensagens, semente=_derivar(semente, tentativa), esquema=ESQUEMA
+            )
+        except ErroLLM as erro:
+            motivo = str(erro)
+            if erro.uso is None:  # nem foi enviado: de novo daria no mesmo
+                break
+            usos.append(erro.uso)
+            continue
+        usos.append(resposta.uso)
+        try:
+            if resposta.fim != "stop" or resposta.pediu_ferramenta:
+                raise _Recusada("a resposta não chegou ao fim")
+            resultado, trecho = _ler_resposta(resposta.texto)
+            original, turno = conferir_trecho(trecho, item.falas)
+        except _Recusada as recusa:
+            motivo = str(recusa)
+            continue
+        return parecer(resultado, original, turno)
+    return parecer(None, None, None)
+
+
+class _Recusada(Exception):
+    """A mensagem é gravada e, por isso, nunca repete o que o modelo escreveu."""
+
+
+def _derivar(semente: int, tentativa: int) -> int:
+    if tentativa == 0:
+        return semente
+    resumo = hashlib.sha256(f"{semente}:{tentativa}".encode()).digest()
+    return int.from_bytes(resumo[:4], "big") & MAIOR_INTEIRO
+
+
+def _somar_usos(usos: Sequence[Uso]) -> Uso | None:
+    """Se uma tentativa não informou os tokens, a soma também não é conhecida."""
+    if not usos:
+        return None
+
+    def somar(valores: list[int | None]) -> int | None:
+        return None if None in valores else sum(valores)
+
+    return Uso(
+        usos[-1].modelo,
+        somar([uso.tokens_entrada for uso in usos]),
+        somar([uso.tokens_saida for uso in usos]),
+    )
+
+
+def _sem_repetir(pares: list[tuple[str, Any]]) -> dict[str, Any]:
+    campos = dict(pares)
+    if len(campos) != len(pares):
+        raise ValueError("campo repetido")
+    return campos
+
+
+def _ler_resposta(texto: str) -> tuple[Resultado, str]:
+    try:
+        # Com o campo repetido, o JSON teria dois resultados e valeria o último.
+        lida = json.loads(texto, object_pairs_hook=_sem_repetir)
+    except (ValueError, RecursionError):
+        raise _Recusada("a resposta não é um JSON válido") from None
+    if (
+        not isinstance(lida, dict)
+        or lida.keys() != ESQUEMA["properties"].keys()
+        or not all(isinstance(valor, str) for valor in lida.values())
+    ):
+        raise _Recusada("a resposta não tem só trecho e resultado, em texto")
+    if lida["resultado"] not in get_args(Resultado):
+        raise _Recusada("o resultado não é um dos três aceitos")
+    return lida["resultado"], lida["trecho"]
+
+
+def conferir_trecho(trecho: str, falas: Sequence[tuple[Papel, str]]) -> tuple[str, int]:
+    """O pedaço original de uma fala do atendente e o número dela, ou `_Recusada`."""
+    procurado = _sem_reticencias(_comparavel(trecho)[0])
+    if not procurado:
+        raise _Recusada("o trecho está vazio")
+    curto = sum(any(c.isalnum() for c in p) for p in procurado.split()) < MINIMO_PALAVRAS
+    motivo = "o trecho não está em nenhuma fala"
+    for turno, (papel, fala) in enumerate(falas, 1):
+        texto, origem = _comparavel(fala)
+        posicao = _procurar(procurado, texto)
+        if posicao is None:
+            continue
+        if papel != "agente":
+            motivo = "o trecho só está em fala do cliente"
+        elif curto and procurado != _sem_reticencias(texto):
+            motivo = f"o trecho tem menos de {MINIMO_PALAVRAS} palavras e não é a fala inteira"
+        else:
+            inicio, fim = origem[posicao][0], origem[posicao + len(procurado) - 1][1]
+            return cortar(fala[inicio:fim], LIMITE_TRECHO), turno
+    raise _Recusada(motivo)
+
+
+_ASPAS = str.maketrans(
+    dict.fromkeys("'`\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f", '"')
+)
+
+
+def _comparavel(texto: str) -> tuple[str, list[tuple[int, int]]]:
+    """Iguala maiúsculas, espaços, aspas e a forma do acento, e diz de onde veio cada caractere.
+
+    Acento, pontuação e palavras continuam valendo: "e" não é "é".
+    """
+    partes: list[str] = []
+    origem: list[tuple[int, int]] = []
+    inicio = 0
+    while inicio < len(texto):
+        fim = inicio + 1
+        while fim < len(texto) and unicodedata.combining(texto[fim]):
+            fim += 1
+        pedaco = unicodedata.normalize("NFC", texto[inicio:fim]).casefold().translate(_ASPAS)
+        if pedaco.isspace():
+            pedaco = " " if partes and partes[-1] != " " else ""
+        partes += pedaco
+        origem += [(inicio, fim)] * len(pedaco)
+        inicio = fim
+    if partes and partes[-1] == " ":
+        partes.pop()
+        origem.pop()
+    return "".join(partes), origem
+
+
+def _sem_reticencias(texto: str) -> str:
+    """Tira só as das pontas, que marcam onde a citação foi cortada."""
+    while True:
+        antes = texto
+        texto = texto.strip(" \u2026")
+        if texto.startswith("..."):
+            texto = texto.lstrip(".")
+        if texto.endswith("..."):
+            texto = texto.rstrip(".")
+        if texto == antes:
+            return texto
+
+
+def _procurar(trecho: str, fala: str) -> int | None:
+    """Onde o trecho está, sem começar nem acabar no meio de uma palavra ou de um número."""
+    posicao = fala.find(trecho)
+    while posicao >= 0:
+        fim = posicao + len(trecho)
+        parte_antes = posicao > 0 and fala[posicao - 1].isalnum() and trecho[0].isalnum()
+        parte_depois = fim < len(fala) and fala[fim].isalnum() and trecho[-1].isalnum()
+        if not parte_antes and not parte_depois:
+            return posicao
+        posicao = fala.find(trecho, posicao + 1)
+    return None
