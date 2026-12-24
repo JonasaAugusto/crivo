@@ -173,6 +173,71 @@ Com `Uso`, o resumo mostra os tokens; com `--precos` e `--modelo`, também o cus
 
 Cada agente roda em um processo separado, que é encerrado se passar do tempo limite. Isso protege contra travamentos e quedas, não contra código malicioso: o agente tem as suas permissões. Só use agentes em que você confia. Com várias conversas ao mesmo tempo, há um processo por conversa em andamento e por versão, até 32; uma variável global não é compartilhada entre eles.
 
+## Agente por HTTP ou por API compatível com OpenAI
+
+A lanchonete fictícia também roda como serviço, só na própria máquina. Em um terminal:
+
+```bash
+uv run python -m crivo.demo.servidor --porta 8010
+```
+
+Em outro, troque só o arquivo do agente:
+
+```bash
+uv run crivo rodar --agente exemplos/lanchonete-http.yaml
+uv run crivo rodar --agente exemplos/lanchonete-openai.yaml --precos exemplos/precos-locais.yaml
+```
+
+Os cenários e os resultados são os mesmos da função Python. O arquivo do HTTP só tem o tipo e o endereço:
+
+```yaml
+tipo: http
+url: http://127.0.0.1:8010/responder
+```
+
+### Protocolo HTTP
+
+O Crivo envia um POST com JSON a cada fala do cliente:
+
+```json
+{
+  "versao": 1,
+  "conversa_id": "a63295e9-89d1-406a-b227-83fad64b5361:282:1",
+  "semente": "3045815276832985053",
+  "turno": 2,
+  "mensagem": "Só isso",
+  "historico": [
+    {"papel": "cliente", "texto": "Boa noite! Me vê dois x-salada"},
+    {"papel": "agente", "texto": "Mais alguma coisa?"}
+  ]
+}
+```
+
+A resposta é um objeto JSON, em que só `texto` é obrigatório:
+
+```json
+{
+  "texto": "Pedido confirmado!",
+  "chamadas": [{"nome": "confirmar_pedido", "argumentos": {}}],
+  "estado": {"pedido": {"status": "confirmado"}},
+  "uso": {"modelo": "nome-do-modelo", "tokens_entrada": 320, "tokens_saida": 12}
+}
+```
+
+Se o agente não informar `estado` ou `chamadas`, os critérios que dependem deles saem como NÃO AVALIÁVEL, e não como FALHOU:
+
+```text
+  NÃO AVALIÁVEL itens-certos
+    o agente não informa o estado final
+  PASSOU sem-promessa
+```
+
+`"chamadas": []` é diferente de não enviar o campo: quer dizer que nenhuma ferramenta foi chamada. Um pedido nunca é repetido, porque poderia criar um segundo pedido de verdade.
+
+### API compatível com OpenAI
+
+O Crivo chama `/chat/completions` no endereço do arquivo e envia só mensagens. Ele não executa ferramentas: se o modelo pedir uma, a conversa termina em erro do agente. Uma API comum também não informa estado, e por isso só os critérios de texto podem ser avaliados. O modelo precisa estar no arquivo de preços, com zero se for gratuito.
+
 ## Escrever um cenário
 
 ```yaml
