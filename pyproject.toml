@@ -13,7 +13,9 @@ license-files = ["LICENSE"]
 authors = [{ name = "Jonas Augusto" }]
 dependencies = [
     "alembic==1.20.1",
+    "fastapi==0.166.0",
     "httpcore==1.0.9",
+    "jinja2==3.1.6",
     "psycopg[binary]==3.3.10",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
@@ -21,6 +23,7 @@ dependencies = [
     "pyyaml==6.0.5",
     "sqlalchemy==2.1.10",
     "typer==0.29.5",
+    "uvicorn==0.56.0",
 ]
 
 [project.scripts]
