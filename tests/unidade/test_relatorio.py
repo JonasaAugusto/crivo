@@ -20,9 +20,13 @@ from crivo.relatorio import (
     Cabecalho,
     _codigo,
     _pontos,
+    celulas,
+    como_ler,
+    curto,
     em_json,
     em_markdown,
     em_texto,
+    nome_da_medida,
 )
 
 CABECALHO = Cabecalho(
@@ -676,3 +680,15 @@ def test_cerca_maior_que_as_crases_do_texto():
     assert _codigo("a``b") == "```a``b```"
     assert _codigo("`a") == "`` `a ``"
     assert _codigo("a|b", tabela=True) == "`a¦b`"
+
+
+def test_mesmas_frases_sem_a_escrita_do_markdown():
+    """O painel escreve texto de fora do jeito dele, e o resto sai igual ao relatório."""
+    comparacao = comparar(entrada(*REGRESSAO, custo={"A": Decimal(1), "B": Decimal(2)}))
+    saida = md(comparacao).replace("`", "")
+    for linha in como_ler(CABECALHO, comparacao, curto):
+        assert f"- {linha}\n" in saida
+    for medida in comparacao.secundarias:
+        partes = [nome_da_medida(medida, curto), *celulas(medida, "BRL", curto)]
+        assert f"| {' | '.join(partes)} |" in saida
+    assert celulas(comparacao.secundarias[1], "R$", curto)[1] == "R$ 1,0000"

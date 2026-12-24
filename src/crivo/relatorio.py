@@ -2,20 +2,28 @@
 
 Só apresenta: o veredito, os motivos e os números vêm prontos em `Comparacao`. Nenhum número
 aparece sem o intervalo e o tamanho da amostra. Todo texto de fora (agente, conversa, cenário)
-passa por `_curto`.
+passa por `curto`.
 """
 
 import json
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from crivo.avisos import escolher_aviso
 from crivo.cli_ptbr import _limpar
-from crivo.comparacao import EXPLICACOES, Comparacao, Entrada, FalhaCritica, Lado, Secundaria
+from crivo.comparacao import (
+    EXPLICACOES,
+    Comparacao,
+    Entrada,
+    FalhaCritica,
+    Lado,
+    LadoComparado,
+    Secundaria,
+)
 from crivo.dados_pessoais import cortar
 from crivo.estatistica import Intervalo
 from crivo.regra import RegraComparacao
@@ -76,12 +84,12 @@ def sem_ordem(linha: str) -> str:
     return _ORDEM_NO_COMECO.sub(r"\1: :", _ORDEM_NO_MEIO.sub("# #", linha))
 
 
-def _curto(texto: str) -> str:
+def curto(texto: str) -> str:
     """Uma linha, sem caractere de controle ou de direção, e sem partir um dado mascarado."""
     return sem_ordem(cortar(" ".join(_limpar(texto).split()), TEXTO_MAXIMO)) or "(vazio)"
 
 
-def _plantada(cabecalho: Cabecalho) -> bool:
+def plantada(cabecalho: Cabecalho) -> bool:
     return AGENTE_PLANTADO in cabecalho.agentes.values()
 
 
@@ -97,7 +105,7 @@ def _explicacoes(comparacao: Comparacao, limite: int = CRITICAS_MOSTRADAS) -> li
     return textos
 
 
-def _em_ordem(criticas: Sequence[FalhaCritica]) -> list[FalhaCritica]:
+def em_ordem(criticas: Sequence[FalhaCritica]) -> list[FalhaCritica]:
     """As que impedem a aprovação primeiro."""
     return sorted(criticas, key=lambda falha: not falha.impede)
 
@@ -108,7 +116,7 @@ def em_json(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
     Diferenças e taxas são proporções, de -1 a 1; dinheiro é texto decimal. Lança ValueError com
     número que não é finito.
     """
-    criticas = _em_ordem(comparacao.criticas)
+    criticas = em_ordem(comparacao.criticas)
     dados = {
         "formato": FORMATO,
         "veredito": comparacao.veredito,
@@ -117,15 +125,15 @@ def em_json(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
         "explicacoes": _explicacoes(comparacao),
         "base": cabecalho.base,
         "nova": cabecalho.nova,
-        "agentes": {lado: _curto(agente) for lado, agente in sorted(cabecalho.agentes.items())},
+        "agentes": {lado: curto(agente) for lado, agente in sorted(cabecalho.agentes.items())},
         "repeticoes": cabecalho.repeticoes,
         "intercaladas": cabecalho.intercaladas,
         "aviso": cabecalho.aviso,
-        "demonstracao": AVISO_PLANTADO if _plantada(cabecalho) else None,
+        "demonstracao": AVISO_PLANTADO if plantada(cabecalho) else None,
         "faltam_conversas": cabecalho.faltam_conversas,
         "regra": None if comparacao.regra is None else asdict(comparacao.regra),
         "cenarios": comparacao.cenarios if comparacao.lados else None,
-        "fora": [_curto(cenario) for cenario in comparacao.fora] if comparacao.lados else None,
+        "fora": [curto(cenario) for cenario in comparacao.fora] if comparacao.lados else None,
         "diferenca": _intervalo_json(comparacao.principal),
         "contando_perdidas": _intervalo_json(comparacao.contando_perdidas),
         "faltam": comparacao.faltam,
@@ -142,7 +150,7 @@ def em_json(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
         "criticas": [_critica_json(falha) for falha in criticas[:CRITICAS_MOSTRADAS]]
         if comparacao.lados
         else None,
-        "moeda": _curto(moeda),
+        "moeda": curto(moeda),
         "secundarias": [_secundaria_json(medida) for medida in comparacao.secundarias]
         if comparacao.lados
         else None,
@@ -170,7 +178,7 @@ def _intervalo_json(intervalo: Intervalo | None) -> dict[str, Any] | None:
 
 def _critica_json(falha: FalhaCritica) -> dict[str, Any]:
     return asdict(falha) | {
-        campo: _curto(getattr(falha, campo)) for campo in ("cenario", "criterio", "evidencia")
+        campo: curto(getattr(falha, campo)) for campo in ("cenario", "criterio", "evidencia")
     }
 
 
@@ -184,7 +192,7 @@ def _secundaria_json(medida: Secundaria) -> dict[str, Any]:
         return numero
 
     return {
-        "nome": _curto(medida.nome),
+        "nome": curto(medida.nome),
         "unidade": medida.unidade,
         "cenarios": medida.cenarios,
         "sem_dado": medida.sem_dado,
@@ -197,7 +205,7 @@ def _secundaria_json(medida: Secundaria) -> dict[str, Any]:
     }
 
 
-_TITULOS = {
+TITULOS = {
     "regressao": "Resultado: a versão B piorou",
     "sem_regressao_relevante": "Resultado: sem regressão relevante",
     "inconclusivo": "Resultado: não dá para afirmar",
@@ -214,25 +222,25 @@ _CONVERSAS_NO_TERMINAL = 5
 
 def em_texto(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
     """Para o terminal, em até 15 linhas. `moeda` só existe para as três formas serem iguais."""
-    linhas = [_titulo_das_criticas(comparacao)]
-    if ler := _ler_primeiro(comparacao, _CONVERSAS_NO_TERMINAL):
+    linhas = [titulo_das_criticas(comparacao)]
+    if ler := ler_primeiro(comparacao, _CONVERSAS_NO_TERMINAL):
         linhas.append(ler)
-    for falha in _em_ordem(comparacao.criticas)[:_CRITICAS_NO_TERMINAL]:
+    for falha in em_ordem(comparacao.criticas)[:_CRITICAS_NO_TERMINAL]:
         linhas.append(
-            f"- {_curto(falha.cenario)}, {_curto(falha.criterio)}: {_curto(falha.evidencia)}"
+            f"- {curto(falha.cenario)}, {curto(falha.criterio)}: {curto(falha.evidencia)}"
         )
-    linhas.append(_TITULOS[comparacao.veredito])
-    linhas += [f"ATENÇÃO. {texto}" for texto in _destaques(comparacao)]
-    linhas += _frases(cabecalho, comparacao)
+    linhas.append(TITULOS[comparacao.veredito])
+    linhas += [f"ATENÇÃO. {texto}" for texto in destaques(comparacao)]
+    linhas += frases(cabecalho, comparacao)
     if comparacao.principal is not None:
-        diferenca, margem, minima, perdidas = _numeros(comparacao)
+        diferenca, margem, minima, perdidas = numeros(comparacao)
         linhas += [diferenca, f"{margem}. {minima}", perdidas]
-    if _plantada(cabecalho):
+    if plantada(cabecalho):
         linhas.append(AVISO_PLANTADO)
     return "\n".join(linhas)
 
 
-def _titulo_das_criticas(comparacao: Comparacao) -> str:
+def titulo_das_criticas(comparacao: Comparacao) -> str:
     if not comparacao.lados:
         return "Falhas críticas: não conferidas, porque a execução não terminou."
     if not comparacao.criticas:
@@ -244,14 +252,14 @@ def _titulo_das_criticas(comparacao: Comparacao) -> str:
     return f"Falhas críticas: {len(comparacao.criticas)} ({' e '.join(tipos)})"
 
 
-def _ler_primeiro(comparacao: Comparacao, limite: int = CRITICAS_MOSTRADAS) -> str | None:
+def ler_primeiro(comparacao: Comparacao, limite: int = CRITICAS_MOSTRADAS) -> str | None:
     if not any(falha.impede for falha in comparacao.criticas):
         return None
     # Com regressão não há motivo, mas as conversas a ler são as mesmas.
     return _explicacoes(replace(comparacao, motivos=("falha_critica",)), limite)[0]
 
 
-def _destaques(comparacao: Comparacao) -> list[str]:
+def destaques(comparacao: Comparacao) -> list[str]:
     return [
         f"{EXPLICACOES[motivo]} {_EXPLORAR}"
         if motivo == "cliente_nao_aprovado"
@@ -261,7 +269,7 @@ def _destaques(comparacao: Comparacao) -> list[str]:
     ]
 
 
-def _frases(cabecalho: Cabecalho, comparacao: Comparacao) -> list[str]:
+def frases(cabecalho: Cabecalho, comparacao: Comparacao) -> list[str]:
     """O resultado em linguagem simples, com uma frase por motivo fora os destaques."""
     regra, principal = comparacao.regra, comparacao.principal
     if comparacao.veredito == "regressao":
@@ -339,7 +347,7 @@ def _quanto_falta(comparacao: Comparacao) -> str | None:
     return f"Faltam {_inteiro(faltam)} cenários comparáveis para o mínimo de {minimo}."
 
 
-def _numeros(comparacao: Comparacao) -> tuple[str, str, str, str]:
+def numeros(comparacao: Comparacao) -> tuple[str, str, str, str]:
     """Diferença, margem, mínima detectável e a conta com as perdidas. Exige `principal`."""
     regra, principal = comparacao.regra, comparacao.principal
     diferenca = (
@@ -427,34 +435,44 @@ _PERDAS = {
 _NOMES = {"custo": "custo do agente por conversa", "latencia": "latência média do agente"}
 
 
+TIPOS = {"nova": "Nova", "piorou": "Piorou"}
+AVISO_CRITICAS = "Aviso, e não prova de regressão: uma falha em poucas repetições pode ser acaso."
+SEM_NUMEROS = "Sem números: o intervalo precisa de ao menos dois cenários comparáveis."
+NOTA_DAS_MEDIDAS = (
+    "Estas medidas não mudam o resultado. O p é ajustado por Holm, porque são várias; o intervalo "
+    "de 95% não é ajustado."
+)
+
+
 def em_markdown(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
     """O primeiro bloco basta para quem não conhece estatística."""
     partes = ["# Comparação entre versões", "\n".join(_criticas_md(cabecalho, comparacao))]
-    if _plantada(cabecalho):
+    if plantada(cabecalho):
         partes.append(_destaque(AVISO_PLANTADO))
-    partes.append(f"## {_TITULOS[comparacao.veredito]}")
-    partes += [_destaque(texto) for texto in _destaques(comparacao)]
-    partes += _frases(cabecalho, comparacao)
+    partes.append(f"## {TITULOS[comparacao.veredito]}")
+    partes += [_destaque(texto) for texto in destaques(comparacao)]
+    partes += frases(cabecalho, comparacao)
     if comparacao.lados:
         partes.append(_tabela_dos_lados(comparacao))
         if comparacao.principal is None:
-            partes.append("Sem números: o intervalo precisa de ao menos dois cenários comparáveis.")
+            partes.append(SEM_NUMEROS)
         else:
-            partes.append("\n".join(f"- {linha}" for linha in _numeros(comparacao)))
+            partes.append("\n".join(f"- {linha}" for linha in numeros(comparacao)))
         if comparacao.fora:
             fora = _lista([_codigo(cenario) for cenario in comparacao.fora])
             partes.append(f"Fora da conta, sem conversa que valha em um dos lados: {fora}")
         partes += ["## Outras medidas", _tabela_das_medidas(comparacao, moeda)]
-        if sem_numero := [_nome(m) for m in comparacao.secundarias if _sem_intervalo(m)]:
+        if sem_numero := [nome_da_medida(m) for m in comparacao.secundarias if sem_intervalo(m)]:
             partes.append(
                 f"Em um cenário só, e por isso sem intervalo nem número: {_lista(sem_numero)}"
             )
-        partes.append(
-            "Estas medidas não mudam o resultado. O p é ajustado por Holm, porque são várias; o "
-            "intervalo de 95% não é ajustado."
-        )
-    partes += ["## Como ler", "\n".join(_como_ler(cabecalho, comparacao))]
+        partes.append(NOTA_DAS_MEDIDAS)
+    partes += ["## Como ler", "\n".join(f"- {linha}" for linha in como_ler(cabecalho, comparacao))]
     return "\n\n".join(partes) + "\n"
+
+
+# Como escrever um texto de fora no meio de uma frase.
+Escrita = Callable[[str], str]
 
 
 def _codigo(texto: str, *, tabela: bool = False) -> str:
@@ -462,7 +480,7 @@ def _codigo(texto: str, *, tabela: bool = False) -> str:
 
     Quem chama põe algo antes na linha: três crases no começo dela abririam um bloco.
     """
-    texto = _curto(texto)
+    texto = curto(texto)
     if tabela:
         # A barra separa as células até dentro do código, e a escapada depende do que vem antes.
         texto = texto.replace("|", "¦")
@@ -485,35 +503,37 @@ def _destaque(texto: str) -> str:
 
 
 def _criticas_md(cabecalho: Cabecalho, comparacao: Comparacao) -> list[str]:
-    linhas = [f"## {_titulo_das_criticas(comparacao)}"]
+    linhas = [f"## {titulo_das_criticas(comparacao)}"]
     if not comparacao.criticas:
         return linhas
-    if ler := _ler_primeiro(comparacao):
+    if ler := ler_primeiro(comparacao):
         linhas += ["", f"**{ler}**"]
     linhas += [
         "",
-        "Aviso, e não prova de regressão: uma falha em poucas repetições pode ser acaso.",
+        AVISO_CRITICAS,
         "",
     ]
-    for falha in _em_ordem(comparacao.criticas)[:CRITICAS_MOSTRADAS]:
-        repeticoes = _plural(cabecalho.repeticoes, "repetição", "repetições")
-        vezes = f"falhou em {falha.repeticoes} de {repeticoes} de B"
-        if falha.tipo == "piorou":
-            vezes += "; já falhava em A, em proporção menor"
+    for falha in em_ordem(comparacao.criticas)[:CRITICAS_MOSTRADAS]:
         linhas += [
-            f"- {'Nova' if falha.tipo == 'nova' else 'Piorou'}: cenário {_codigo(falha.cenario)}, "
-            f"critério {_codigo(falha.criterio)}, {vezes}.",
+            f"- {TIPOS[falha.tipo]}: cenário {_codigo(falha.cenario)}, "
+            f"critério {_codigo(falha.criterio)}, {vezes(cabecalho, falha)}.",
             f"  - Conversa: {_codigo(falha.conversa)}",
             f"  - Evidência: {_codigo(falha.evidencia)}",
         ]
         if not falha.impede:
-            linhas.append(f"  - {_por_que_nao_impede(falha)}")
+            linhas.append(f"  - {por_que_nao_impede(falha)}")
     if (sobra := len(comparacao.criticas) - CRITICAS_MOSTRADAS) > 0:
         linhas += ["", f"Falhas críticas que não couberam aqui: {sobra}."]
     return linhas
 
 
-def _por_que_nao_impede(falha: FalhaCritica) -> str:
+def vezes(cabecalho: Cabecalho, falha: FalhaCritica) -> str:
+    repeticoes = _plural(cabecalho.repeticoes, "repetição", "repetições")
+    texto = f"falhou em {falha.repeticoes} de {repeticoes} de B"
+    return texto + ("; já falhava em A, em proporção menor" if falha.tipo == "piorou" else "")
+
+
+def por_que_nao_impede(falha: FalhaCritica) -> str:
     if falha.situacao != "valida":
         return (
             "Não impede a aprovação: só foi vista com cliente simulado inválido, e a culpa pode "
@@ -528,25 +548,33 @@ def _por_que_nao_impede(falha: FalhaCritica) -> str:
 def _tabela_dos_lados(comparacao: Comparacao) -> str:
     linhas = ["| Versão | Conversas | Aprovadas | Perdidas |", "|---|---|---|---|"]
     for lado, deste in comparacao.lados.items():
-        motivos = ", ".join(
-            f"{_PERDAS[motivo]}: {_inteiro(quantas)}"
-            for motivo, quantas in deste.perdidas.items()
-            if quantas
-        )
-        perdidas = _inteiro(sum(deste.perdidas.values())) + (f" ({motivos})" if motivos else "")
         linhas.append(
-            f"| {lado} | {_inteiro(deste.conversas)} | {_inteiro(deste.aprovadas)} | {perdidas} |"
+            f"| {lado} | {_inteiro(deste.conversas)} | {_inteiro(deste.aprovadas)} | "
+            f"{perdidas(deste)} |"
         )
     return "\n".join(linhas)
 
 
-def _nome(medida: Secundaria) -> str:
+def perdidas(lado: LadoComparado) -> str:
+    motivos = ", ".join(
+        f"{_PERDAS[motivo]}: {_inteiro(quantas)}"
+        for motivo, quantas in lado.perdidas.items()
+        if quantas
+    )
+    return _inteiro(sum(lado.perdidas.values())) + (f" ({motivos})" if motivos else "")
+
+
+def _codigo_na_tabela(texto: str) -> str:
+    return _codigo(texto, tabela=True)
+
+
+def nome_da_medida(medida: Secundaria, codigo: Escrita = _codigo_na_tabela) -> str:
     if medida.unidade == "pp":
-        return f"critério {_codigo(medida.nome, tabela=True)}"
+        return f"critério {codigo(medida.nome)}"
     return _NOMES[medida.nome]
 
 
-def _sem_intervalo(medida: Secundaria) -> bool:
+def sem_intervalo(medida: Secundaria) -> bool:
     """Tem valor, mas de um cenário só."""
     return medida.a is not None and medida.b is not None and medida.intervalo is None
 
@@ -557,18 +585,19 @@ def _tabela_das_medidas(comparacao: Comparacao, moeda: str) -> str:
         "|---|---|---|---|---|---|---|",
     ]
     for medida in comparacao.secundarias:
-        if _sem_intervalo(medida):
+        if sem_intervalo(medida):
             continue
-        cenarios = _inteiro(medida.cenarios)
-        if medida.sem_dado:
-            cenarios += f" (falta dado em {_inteiro(medida.sem_dado)})"
-        linhas.append(f"| {_nome(medida)} | {cenarios} | {' | '.join(_celulas(medida, moeda))} |")
+        linhas.append(f"| {nome_da_medida(medida)} | {' | '.join(celulas(medida, moeda))} |")
     return "\n".join(linhas)
 
 
-def _celulas(medida: Secundaria, moeda: str) -> list[str]:
+def celulas(medida: Secundaria, moeda: str, codigo: Escrita = _codigo_na_tabela) -> list[str]:
+    """Cenários, A, B, diferença, intervalo e p."""
+    cenarios = _inteiro(medida.cenarios)
+    if medida.sem_dado:
+        cenarios += f" (falta dado em {_inteiro(medida.sem_dado)})"
     if medida.intervalo is None:
-        return ["não informado"] * 5
+        return [cenarios] + ["não informado"] * 5
     inferior, superior = medida.intervalo
     if medida.p_holm is None:
         p = "poucos cenários para testar"
@@ -577,35 +606,35 @@ def _celulas(medida: Secundaria, moeda: str) -> list[str]:
     if medida.unidade == "pp":
         valores = [f"{_pontos(medida.a)}%", f"{_pontos(medida.b)}%"]
         valores += [f"{_diferenca(medida.diferenca)} pontos"]
-        return [*valores, f"de {_diferenca(inferior)} a {_diferenca(superior)}", p]
+        return [cenarios, *valores, f"de {_diferenca(inferior)} a {_diferenca(superior)}", p]
 
     def mostrar(valor: float) -> str:
         if medida.unidade == "moeda":
-            sigla = moeda if re.fullmatch("[A-Za-z]{1,10}", moeda) else _codigo(moeda, tabela=True)
+            sigla = moeda if re.fullmatch("[A-Za-z]{1,10}", moeda) else codigo(moeda)
             return _dinheiro(Decimal(repr(valor)), sigla)
         casas = 1 if abs(valor) < 100 else 0
         texto = f"{valor:,.{casas}f}"
         return f"{_brasileiro(texto.removeprefix('-') if not round(valor, casas) else texto)} ms"
 
     a, b, diferenca = map(mostrar, (medida.a, medida.b, medida.diferenca))
-    return [a, b, diferenca, f"de {mostrar(inferior)} a {mostrar(superior)}", p]
+    return [cenarios, a, b, diferenca, f"de {mostrar(inferior)} a {mostrar(superior)}", p]
 
 
-def _como_ler(cabecalho: Cabecalho, comparacao: Comparacao) -> list[str]:
-    linhas = [f"- Versão {lado}: {_codigo(a)}" for lado, a in sorted(cabecalho.agentes.items())]
+def como_ler(cabecalho: Cabecalho, comparacao: Comparacao, codigo: Escrita = _codigo) -> list[str]:
+    linhas = [f"Versão {lado}: {codigo(a)}" for lado, a in sorted(cabecalho.agentes.items())]
     if comparacao.principal is not None:
-        linhas.append(f"- Método: {_METODOS[comparacao.principal.metodo]}")
-        linhas.append(f"- Premissa: {_PREMISSA}")
+        linhas.append(f"Método: {_METODOS[comparacao.principal.metodo]}")
+        linhas.append(f"Premissa: {_PREMISSA}")
     linhas.append(
-        "- Conversa aprovada é a que passou em todos os critérios. A perdida não foi avaliada até "
+        "Conversa aprovada é a que passou em todos os critérios. A perdida não foi avaliada até "
         "o fim e fica fora da conta principal."
     )
     if not cabecalho.intercaladas:
-        linhas.append(f"- {_SEPARADAS}")
-    linhas.append(f"- {cabecalho.aviso}")
+        linhas.append(_SEPARADAS)
+    linhas.append(cabecalho.aviso)
     repeticoes = _plural(cabecalho.repeticoes, "repetição", "repetições")
-    origem = f"execução {_codigo(cabecalho.base)}"
+    origem = f"execução {codigo(cabecalho.base)}"
     if cabecalho.nova != cabecalho.base:
-        origem = f"A na {origem}, B na execução {_codigo(cabecalho.nova)}"
-    linhas.append(f"- Origem: {origem}, com {repeticoes} por cenário.")
+        origem = f"A na {origem}, B na execução {codigo(cabecalho.nova)}"
+    linhas.append(f"Origem: {origem}, com {repeticoes} por cenário.")
     return linhas
