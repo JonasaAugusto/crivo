@@ -291,6 +291,8 @@ def ler_antigo(id_):
     dados.pop("concluir_quando", None)
     if "revelar_quando" in dados:
         dados["revelar_quando"] = REGRAS_ANTIGAS
+    for criterio in dados["criterios"]:
+        criterio.pop("critico", None)
     return dados | TEXTOS_ANTIGOS.get(id_, {})
 
 
