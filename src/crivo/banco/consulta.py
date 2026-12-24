@@ -4,20 +4,39 @@ Cada função exige uma sessão sem transação aberta: abre e encerra a sua, so
 todas as consultas dela verem o mesmo instante.
 """
 
+import re
 import uuid
-from collections.abc import Iterable, Iterator, Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import Row, Select, func, select
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
-from crivo.banco.modelos import Conversa, Execucao, ExecucaoLado, Lado, LeituraSimulador, Tarefa
+from crivo.avaliadores import _LIMITE_VALOR
+from crivo.banco.comparacao import Origem, _criterios
+from crivo.banco.modelos import (
+    CenarioVersao,
+    Conversa,
+    Execucao,
+    ExecucaoLado,
+    Lado,
+    LeituraSimulador,
+    Tarefa,
+)
+from crivo.banco.modelos import Turno as TurnoGravado
+from crivo.banco.modelos import Veredito as VereditoGravado
+from crivo.contratos import ChamadaFerramenta, Resultado, SinalSimulador, Turno
+from crivo.dados_pessoais import cortar
 
 TAMANHO_MAXIMO = 100
 OUTRAS_MOSTRADAS = 20
 _PAGINA_MAXIMA = 1_000_000  # bem antes do que cabe no OFFSET do banco
+_NUMERO = "([1-9][0-9]{0,5})"
 
 
 @dataclass(frozen=True)
@@ -38,6 +57,42 @@ class ExecucaoListada:
     @property
     def completa(self) -> bool:
         return self.estado == "concluida" and 0 < self.total == self.concluidas
+
+
+@dataclass(frozen=True)
+class VereditoLido:
+    criterio: str
+    tipo: str
+    resultado: Resultado
+    evidencia: str  # como foi gravada
+    critico: bool
+    # Fala a destacar, desde 1; None = a evidência não aponta uma, como no estado final.
+    turno: int | None
+
+
+@dataclass(frozen=True)
+class ConversaLida:
+    id: uuid.UUID
+    encerramento: str
+    erro: str | None
+    turnos: tuple[Turno, ...]
+    estado_final: dict[str, Any] | None  # None = o agente não informa
+    vereditos: tuple[VereditoLido, ...]
+    sinais: tuple[SinalSimulador, ...] | None  # None = não verificado; () = válido
+
+
+@dataclass(frozen=True)
+class Par:
+    """O mesmo cenário e a mesma repetição nos dois lados."""
+
+    cenario: str
+    versao: int
+    persona: str
+    descricao: str
+    objetivo: str
+    repeticao: int
+    repeticoes: int
+    lados: dict[Lado, ConversaLida]
 
 
 def listar_execucoes(
@@ -107,6 +162,66 @@ def leitura_pendente(sessao: Session, ids: Iterable[uuid.UUID]) -> bool:
         return bool(sessao.scalar(select(pendentes.exists())))
 
 
+def ler_par(sessao: Session, origem: Origem, cenario: str, repeticao: int) -> Par | None:
+    """As conversas de A e de B. None se o cenário ou a repetição não existe, ou falta uma delas.
+
+    `origem` vem de `carregar`, que já recusou execuções que não se comparam. O cenário é o gravado
+    com a execução, e nunca o arquivo atual.
+    """
+    # O número grande demais e o caractere nulo, que podem vir de um endereço, o banco recusa.
+    if not 1 <= repeticao <= origem.repeticoes or "\x00" in cenario:
+        return None
+    with _instante(sessao):
+        conversas = sessao.execute(
+            select(
+                Conversa.id,
+                Conversa.execucao_id,
+                Conversa.encerramento,
+                Conversa.erro,
+                Conversa.estado_final,
+                Conversa.simulador_invalido,
+                Tarefa.lado,
+                CenarioVersao.numero,
+                CenarioVersao.conteudo,
+            )
+            .join(Tarefa, Tarefa.id == Conversa.tarefa_id)
+            .join(CenarioVersao, CenarioVersao.id == Tarefa.cenario_versao_id)
+            .where(
+                Tarefa.execucao_id.in_({origem.base, origem.nova}),
+                Tarefa.repeticao == repeticao,
+                Tarefa.estado == "concluida",
+                CenarioVersao.cenario_id == cenario,
+            )
+        ).all()
+        if len(conversas) != 2:
+            return None
+        ids = [conversa.id for conversa in conversas]
+        turnos = _ler_turnos(sessao, ids)
+        vereditos = _ler_vereditos(sessao, ids)
+    # Em duas execuções, as duas gravaram lado A, e a nova é B.
+    duas = origem.nova != origem.base
+    lados: dict[Lado, ConversaLida] = {
+        ("B" if conversa.execucao_id == origem.nova else "A")
+        if duas
+        else conversa.lado: _montar_conversa(
+            conversa, tuple(turnos[conversa.id]), vereditos[conversa.id]
+        )
+        for conversa in conversas
+    }
+    versao = conversas[0]
+    persona = versao.conteudo["persona"]
+    return Par(
+        cenario=cenario,
+        versao=versao.numero,
+        persona=persona["nome"],
+        descricao=persona["descricao"],
+        objetivo=versao.conteudo["objetivo"],
+        repeticao=repeticao,
+        repeticoes=origem.repeticoes,
+        lados=dict(sorted(lados.items())),
+    )
+
+
 @contextmanager
 def _instante(sessao: Session) -> Iterator[None]:
     with sessao.begin():
@@ -174,3 +289,107 @@ def _completar(sessao: Session, linhas: Sequence[Row]) -> list[ExecucaoListada]:
             )
         )
     return listadas
+
+
+def _ler_turnos(sessao: Session, conversas: Iterable[uuid.UUID]) -> dict[uuid.UUID, list[Turno]]:
+    turnos: dict[uuid.UUID, list[Turno]] = defaultdict(list)
+    for linha in sessao.execute(
+        select(
+            TurnoGravado.conversa_id,
+            TurnoGravado.papel,
+            TurnoGravado.texto,
+            TurnoGravado.chamadas,
+        )
+        .where(TurnoGravado.conversa_id.in_(conversas))
+        .order_by(TurnoGravado.conversa_id, TurnoGravado.ordem)
+    ):
+        chamadas = linha.chamadas
+        if chamadas is not None:
+            chamadas = tuple(ChamadaFerramenta(c["nome"], c["argumentos"]) for c in chamadas)
+        turnos[linha.conversa_id].append(Turno(linha.papel, linha.texto, chamadas))
+    return turnos
+
+
+def _ler_vereditos(
+    sessao: Session, conversas: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, dict[str, Row]]:
+    """O último de cada critério, como na comparação, mas só destas conversas."""
+    vereditos: dict[uuid.UUID, dict[str, Row]] = defaultdict(dict)
+    for linha in sessao.execute(
+        select(
+            VereditoGravado.conversa_id,
+            VereditoGravado.criterio_id,
+            VereditoGravado.resultado,
+            VereditoGravado.evidencia,
+        )
+        .where(VereditoGravado.conversa_id.in_(conversas))
+        .ext(distinct_on(VereditoGravado.conversa_id, VereditoGravado.criterio_id))
+        .order_by(
+            VereditoGravado.conversa_id, VereditoGravado.criterio_id, VereditoGravado.id.desc()
+        )
+    ):
+        vereditos[linha.conversa_id][linha.criterio_id] = linha
+    return vereditos
+
+
+def _montar_conversa(
+    conversa: Row, turnos: tuple[Turno, ...], vereditos: Mapping[str, Row]
+) -> ConversaLida:
+    do_cenario = conversa.conteudo["criterios"]
+    sinais = conversa.simulador_invalido
+    # Se a conversa quebrou, a evidência é o erro, e não uma fala.
+    quebrou = conversa.encerramento in ("erro_agente", "erro_simulador")
+    return ConversaLida(
+        id=conversa.id,
+        encerramento=conversa.encerramento,
+        erro=conversa.erro,
+        turnos=turnos,
+        estado_final=conversa.estado_final,
+        vereditos=tuple(
+            VereditoLido(
+                criterio=avaliado.id,
+                tipo=criterio["tipo"],
+                resultado=avaliado.resultado,
+                evidencia=avaliado.evidencia,
+                critico=avaliado.critico,
+                turno=None if quebrou else _turno_apontado(criterio, avaliado.evidencia, turnos),
+            )
+            for criterio, avaliado in zip(
+                do_cenario, _criterios(do_cenario, vereditos), strict=True
+            )
+        ),
+        sinais=None
+        if sinais is None
+        else tuple(SinalSimulador(s["motivo"], s["turno"], s["trecho"]) for s in sinais),
+    )
+
+
+def _turno_apontado(
+    criterio: Mapping[str, Any], evidencia: str, turnos: Sequence[Turno]
+) -> int | None:
+    """A fala do agente que a evidência aponta, no formato que `avaliadores` escreve.
+
+    O começo da evidência vem do cenário, e só depois do número aparece texto do agente. Por isso
+    a busca parte do começo: uma fala que imita o formato não muda o destaque.
+    """
+    if criterio["tipo"] == "texto":
+        procurado = criterio.get("contem")
+        if procurado is None:
+            procurado = criterio["nao_contem"]
+        formatos = [rf'"{re.escape(cortar(procurado, _LIMITE_VALOR))}" no turno {_NUMERO}: "']
+    elif criterio["tipo"] == "ferramenta":
+        nome = re.escape(cortar(criterio["nome"], 50))
+        formatos = [
+            rf"{nome} chamada no turno {_NUMERO} com ",
+            rf"{nome}: o agente não informa as chamadas do turno {_NUMERO}$",
+            # Foi chamada, mas com outros argumentos: a primeira das chamadas.
+            rf"{nome} não foi chamada com .*?; chamadas: turno {_NUMERO}: ",
+        ]
+    else:
+        return None
+    for formato in formatos:
+        if achado := re.match(formato, evidencia, re.DOTALL):
+            turno = int(achado[1])
+            if turno <= len(turnos) and turnos[turno - 1].papel == "agente":
+                return turno
+    return None

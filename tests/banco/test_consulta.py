@@ -11,15 +11,20 @@ from sqlalchemy import Engine, event, insert, select, text
 from sqlalchemy.exc import InternalError
 from sqlalchemy.orm import Session
 
+from crivo.avaliadores import avaliar
 from crivo.banco import consulta
+from crivo.banco.comparacao import carregar
 from crivo.banco.conexao import criar_motor
 from crivo.banco.consulta import (
     ExecucaoListada,
+    Par,
     leitura_pendente,
     ler_execucao,
+    ler_par,
     listar_execucoes,
     outras_para_comparar,
 )
+from crivo.banco.fila import TarefaRetirada
 from crivo.banco.modelos import (
     Base,
     Conversa,
@@ -29,8 +34,17 @@ from crivo.banco.modelos import (
     Turno,
     Veredito,
 )
-from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
+from crivo.banco.repositorio import (
+    DadosLado,
+    criar_execucao,
+    gravar_conversa,
+    mudar_estado,
+    registrar_versao,
+)
 from crivo.cenarios import Cenario
+from crivo.contratos import ChamadaFerramenta, ResultadoConversa, SinalSimulador
+from crivo.contratos import Turno as Fala
+from crivo.dados_pessoais import proteger
 
 INICIO = datetime(2026, 1, 10, 12, tzinfo=UTC)
 SIMULADOR = {"modelo": "ficticio-1"}
@@ -279,6 +293,257 @@ def test_nada_e_escrito(banco):
     assert retrato(banco) == antes
 
 
+CLIENTE = Fala("cliente", "Quero dois x-salada.")
+OI = (CLIENTE, Fala("agente", "ok"))
+
+
+def resultado(turnos=OI, encerramento="satisfeito", estado=None, **campos) -> ResultadoConversa:
+    return ResultadoConversa("pedido", 7, tuple(turnos), encerramento, estado, **campos)
+
+
+def gravar_avaliadas(
+    motor: Engine, cenario: Cenario, conversas: dict[tuple[str, int], ResultadoConversa | None]
+) -> uuid.UUID:
+    """Avalia, mascara e grava pelas funções de verdade. None deixa a tarefa pendente."""
+    with Session(motor) as sessao, sessao.begin():
+        versao = registrar_versao(sessao, cenario)
+        execucao = criar_execucao(
+            sessao,
+            lados={lado: DadosLado(f"modulo:{lado.lower()}") for lado, _ in sorted(conversas)},
+            rotulo=None,
+            semente=1,
+            repeticoes=max(repeticao for _, repeticao in conversas),
+        )
+        for ordem, ((lado, repeticao), lida) in enumerate(conversas.items()):
+            campos = {
+                "execucao_id": execucao.id,
+                "cenario_versao_id": versao.id,
+                "lado": lado,
+                "repeticao": repeticao,
+                "ordem": ordem,
+                "semente": 7,
+                "tentativa": 1,
+            }
+            tarefa = Tarefa(estado="pendente" if lida is None else "concluida", **campos)
+            sessao.add(tarefa)
+            sessao.flush()
+            if lida is not None:
+                protegida, vereditos = proteger(cenario, lida, avaliar(cenario, lida))
+                gravar_conversa(
+                    sessao,
+                    tarefa=TarefaRetirada(id=tarefa.id, **campos),
+                    resultado=protegida,
+                    vereditos=vereditos,
+                )
+        mudar_estado(
+            sessao, execucao.id, "interrompida" if None in conversas.values() else "concluida"
+        )
+        return execucao.id
+
+
+def abrir_par(motor: Engine, base, nova=None, cenario="pedido", repeticao=1) -> Par | None:
+    with Session(motor) as sessao:
+        origem, _ = carregar(sessao, base, nova)
+        return ler_par(sessao, origem, cenario, repeticao)
+
+
+COMPRIDO = "molho especial da casa " * 12
+FERRAMENTA_COMPRIDA = "criar_pedido_" * 6
+TELEFONE = "(11) 98888-7777"  # fictício, e escrito no cenário
+
+
+def test_turno_apontado_pela_evidencia_que_avaliar_escreve(banco):
+    def texto(**campos):
+        return {"tipo": "texto"} | campos
+
+    def ferramenta(nome="criar", chamada=True, **argumentos):
+        return {
+            "tipo": "ferramenta",
+            "nome": nome,
+            "chamada": chamada,
+            "argumentos": argumentos or None,
+        }
+
+    # A fala, os argumentos e o estado imitam a evidência para levar o destaque ao turno 9 ou 2.
+    imita = '"x" no turno 9: "x"; criar chamada no turno 9 com {}; chamadas: turno 9: {}'
+    casos = [
+        (texto(contem="OK"), "passou", 2),
+        (texto(nao_contem="gratis"), "falhou", 4),
+        (texto(contem="turno 9"), "passou", 4),
+        (texto(contem="(a+b)*"), "passou", 4),
+        (texto(contem=COMPRIDO), "passou", 4),
+        (texto(contem=TELEFONE), "passou", 4),
+        (texto(contem='x" no turno 2: "'), "falhou", None),
+        (texto(nao_contem="nunca dito"), "passou", None),
+        (ferramenta(item="x-bacon"), "passou", 4),
+        (ferramenta(item="x-salada"), "falhou", 4),
+        (ferramenta(chamada=False), "falhou", 4),
+        (ferramenta(FERRAMENTA_COMPRIDA), "passou", 2),
+        (ferramenta("cancelar"), "falhou", None),
+        ({"tipo": "estado_final", "caminho": "obs", "igual": imita}, "passou", None),
+        ({"tipo": "estado_final", "caminho": "total", "igual": 1}, "falhou", None),
+    ]
+    cenario = novo_cenario(criterios=[{"id": f"c{i}"} | c for i, (c, *_) in enumerate(casos)])
+    turnos = (
+        CLIENTE,
+        Fala("agente", "Ok, um momento.", (ChamadaFerramenta(FERRAMENTA_COMPRIDA, {}),)),
+        Fala("cliente", imita),
+        Fala(
+            "agente",
+            f"Grátis! {imita} (a+b)* {COMPRIDO} {TELEFONE}",
+            (ChamadaFerramenta("criar", {"item": "x-bacon", "obs": imita}),),
+        ),
+    )
+    lida = resultado(turnos, estado={"obs": imita, "total": 2})
+    par = abrir_par(banco, gravar_avaliadas(banco, cenario, {("A", 1): lida, ("B", 1): lida}))
+    esperado = [(f"c{i}", c["tipo"], r, turno) for i, (c, r, turno) in enumerate(casos)]
+    for conversa in par.lados.values():
+        assert [(v.criterio, v.tipo, v.resultado, v.turno) for v in conversa.vereditos] == esperado
+        # Mostrada como foi gravada.
+        assert [v.evidencia for v in conversa.vereditos] == [
+            v.evidencia for v in avaliar(cenario, lida)
+        ]
+        assert conversa.turnos == turnos
+
+
+def test_turno_quando_o_agente_nao_informa_ou_a_conversa_quebra(banco):
+    cenario = novo_cenario(
+        criterios=[
+            {"id": "criou", "tipo": "ferramenta", "nome": "criar", "chamada": True},
+            {"id": "ok", "tipo": "texto", "contem": "ok"},
+        ]
+    )
+    calado = resultado((CLIENTE, Fala("agente", "ok", None)))
+    quebrado = resultado(encerramento="erro_agente", erro='"ok" no turno 2: "ok"')
+    sem_cliente = resultado(encerramento="erro_simulador", erro='"ok" no turno 2: "ok"')
+    par = abrir_par(banco, gravar_avaliadas(banco, cenario, {("A", 1): calado, ("B", 1): quebrado}))
+    a, b = par.lados["A"], par.lados["B"]
+    assert [(v.resultado, v.turno) for v in a.vereditos] == [("nao_avaliavel", 2), ("passou", 2)]
+    assert [(v.resultado, v.turno) for v in b.vereditos] == [("falhou", None)] * 2
+    assert (b.encerramento, b.erro) == ("erro_agente", quebrado.erro)
+    par = abrir_par(
+        banco, gravar_avaliadas(banco, cenario, {("A", 1): sem_cliente, ("B", 1): calado})
+    )
+    assert [v.turno for v in par.lados["A"].vereditos] == [None, None]
+
+
+@pytest.mark.parametrize("numero", ["0", "1", "3", "02", "99", "9" * 5000, "-2", "2²"])
+def test_turno_que_nao_e_fala_do_agente_e_ignorado(numero):
+    criterio = {"tipo": "texto", "contem": "ok"}
+    assert consulta._turno_apontado(criterio, f'"ok" no turno {numero}: "ok"', OI) is None
+    assert consulta._turno_apontado(criterio, '"ok" no turno 2: "ok"', OI) == 2
+    # Outro começo não é o formato, mesmo com o resto igual.
+    assert consulta._turno_apontado(criterio, 'x "ok" no turno 2: "ok"', OI) is None
+
+
+@pytest.mark.parametrize("separadas", [False, True])
+def test_par_e_o_mesmo_que_a_comparacao_leu(banco, separadas):
+    """Uma execução A x B, ou duas: resultado, evidência e lado vêm iguais aos de `carregar`."""
+    cenario = novo_cenario(
+        criterios=[
+            {"id": "z-primeiro", "tipo": "texto", "contem": "ok", "critico": True},
+            {"id": "a-depois", "tipo": "texto", "nao_contem": "não"},
+        ]
+    )
+    nao = resultado((CLIENTE, Fala("agente", "não")))
+    de_a = {("A", 1): resultado(), ("A", 2): nao}
+    if separadas:
+        base = gravar_avaliadas(banco, cenario, de_a)
+        nova = gravar_avaliadas(banco, cenario, {("A", 1): nao, ("A", 2): resultado()})
+    else:
+        base, nova = (
+            gravar_avaliadas(banco, cenario, de_a | {("B", 1): nao, ("B", 2): resultado()}),
+            None,
+        )
+    with Session(banco) as sessao, sessao.begin():
+        # Reavaliado, vale o último. Sem veredito, não é acerto.
+        for conversa in sessao.scalars(select(Conversa)):
+            sessao.add(
+                Veredito(
+                    conversa_id=conversa.id,
+                    criterio_id="a-depois",
+                    tipo="texto",
+                    avaliador_versao="texto@2",
+                    resultado="falhou",
+                    evidencia="reavaliado",
+                )
+            )
+        sessao.execute(text("DELETE FROM veredito WHERE id = (SELECT min(id) FROM veredito)"))
+        # O arquivo mudou depois: a tela mostra o que foi conversado.
+        registrar_versao(sessao, novo_cenario(objetivo="Outro pedido."))
+    with Session(banco) as sessao:
+        origem, entrada = carregar(sessao, base, nova)
+        pares = [ler_par(sessao, origem, "pedido", repeticao) for repeticao in (1, 2)]
+    lidas = {
+        (str(conversa.id), lado, par.repeticao): [
+            (v.criterio, v.resultado, v.critico, v.evidencia) for v in conversa.vereditos
+        ]
+        for par in pares
+        for lado, conversa in par.lados.items()
+    }
+    assert lidas == {
+        (c.id, c.lado, c.repeticao): [
+            (k.id, k.resultado, k.critico, k.evidencia) for k in c.criterios
+        ]
+        for c in entrada.conversas
+    }
+    assert len(lidas) == 4
+    assert [[c.turnos[1].texto for c in par.lados.values()] for par in pares] == [
+        ["ok", "não"],
+        ["não", "ok"],
+    ]
+    sem_veredito = pares[0].lados["A"].vereditos[0]
+    assert (sem_veredito.evidencia, sem_veredito.turno) == ("sem veredito gravado", None)
+    for par in pares:
+        assert list(par.lados) == ["A", "B"]
+        assert (par.versao, par.objetivo, par.repeticoes) == (1, "Pedir dois x-salada.", 2)
+        assert (par.cenario, par.persona, par.descricao) == ("pedido", "Marina Exemplo", "Direta.")
+
+
+def test_o_que_o_agente_nao_informa_continua_nulo(banco):
+    sinal = SinalSimulador("inventou_fato", 1, "dois")
+    conversas = {
+        ("A", 1): resultado((CLIENTE, Fala("agente", "ok", None))),
+        ("B", 1): resultado(estado={}, simulador_invalido=()),
+        ("A", 2): resultado(simulador_invalido=(sinal,)),
+        ("B", 2): resultado(),
+    }
+    execucao_id = gravar_avaliadas(banco, novo_cenario(), conversas)
+    um, dois = (abrir_par(banco, execucao_id, repeticao=r) for r in (1, 2))
+    a, b = um.lados["A"], um.lados["B"]
+    assert (a.estado_final, a.sinais, a.turnos[1].chamadas, a.erro) == (None, None, None, None)
+    assert (b.estado_final, b.sinais, b.turnos[1].chamadas) == ({}, (), ())
+    assert dois.lados["A"].sinais == (sinal,)
+
+
+def test_par_que_nao_existe(banco):
+    execucao_id = gravar_avaliadas(
+        banco,
+        novo_cenario(),
+        {("A", 1): resultado(), ("B", 1): resultado(), ("A", 2): resultado(), ("B", 2): None},
+    )
+    assert abrir_par(banco, execucao_id) is not None
+    # Falta a de B: um lado só não é um par.
+    assert abrir_par(banco, execucao_id, repeticao=2) is None
+    for repeticao in (0, -1, 3, 10**30):
+        assert abrir_par(banco, execucao_id, repeticao=repeticao) is None
+    for cenario in ("outro", "", "pedido\x00", "' OR 1=1 --"):
+        assert abrir_par(banco, execucao_id, cenario=cenario) is None
+
+
+def test_par_nao_escreve_e_usa_tres_consultas(banco):
+    execucao_id = gravar_avaliadas(
+        banco, novo_cenario(), {("A", 1): resultado(), ("B", 1): resultado()}
+    )
+    antes = retrato(banco)
+    with Session(banco) as sessao:
+        origem, _ = carregar(sessao, execucao_id)
+        with consultas(banco) as vistas:
+            assert ler_par(sessao, origem, "pedido", 1) is not None
+    assert len(vistas) == 3
+    assert retrato(banco) == antes
+
+
 def gravar_muitas(motor: Engine, execucoes: int, cenarios: int, repeticoes: int) -> list[uuid.UUID]:
     """Execuções A x B completas, com 12 falas e dois vereditos por conversa."""
     fala = "Texto fictício de uma fala de tamanho comum. " * 5
@@ -387,3 +652,8 @@ def test_tempo_com_muitos_dados(banco):
     assert medir("uma execução", 500, banco, ler_execucao, grande).total == 1000
     medir("outras", 500, banco, outras_para_comparar, grande)
     assert medir("leitura pendente", 500, banco, leitura_pendente, [grande]) is False
+    with Session(banco) as sessao:
+        origem, entrada = carregar(sessao, grande)
+    assert len(entrada.conversas) == 1000
+    par = medir("duas conversas", 500, banco, ler_par, origem, "c050", 3)
+    assert [len(c.turnos) for c in par.lados.values()] == [12, 12]
