@@ -456,10 +456,10 @@ Mesmo no melhor caso do intervalo, B fica abaixo de A.
 
 | Medida | Cenários | A | B | Diferença (B - A) | Intervalo de 95% | p ajustado |
 |---|---|---|---|---|---|---|
-| Critério `pedido` | 50 | 100,0% | 80,0% | -20,0 pontos | de -31,5 a -8,5 | 0,002 |
-| Custo do agente por conversa | 50 | BRL 0,0100 | BRL 0,0300 | BRL 0,0200 | \
+| critério `pedido` | 50 | 100,0% | 80,0% | -20,0 pontos | de -31,5 a -8,5 | 0,002 |
+| custo do agente por conversa | 50 | BRL 0,0100 | BRL 0,0300 | BRL 0,0200 | \
 de BRL 0,0200 a BRL 0,0200 | menor que 0,001 |
-| Latência média do agente | 50 | 12,5 ms | 1.200 ms | 1.188 ms | de 1.188 ms a 1.188 ms | \
+| latência média do agente | 50 | 12,5 ms | 1.200 ms | 1.188 ms | de 1.188 ms a 1.188 ms | \
 menor que 0,001 |
 
 Estas medidas não mudam o resultado. O p é ajustado por Holm, porque são várias; o intervalo de \
@@ -609,12 +609,13 @@ def test_metodos_premissa_e_momentos_diferentes():
 
 def test_medida_sem_dado_ou_com_poucos_cenarios_nunca_e_zero():
     saida = md(comparar(entrada((5, "P", "P"))))
-    assert re.search(r"Critério `pedido` \| 5 \|.* \| poucos cenários para testar \|", saida)
-    custo = r"Custo do agente por conversa \| 0 \(falta dado em 5\)( \| não informado){5} \|"
+    assert re.search(r"critério `pedido` \| 5 \|.* \| poucos cenários para testar \|", saida)
+    custo = r"custo do agente por conversa \| 0 \(falta dado em 5\)( \| não informado){5} \|"
     assert re.search(custo, saida)
     saida = md(comparar(entrada((1, "P", "F"))))
     assert "Sem números: o intervalo precisa de ao menos dois cenários comparáveis." in saida
-    assert "%" not in saida.split("## Outras medidas")[1].split("|---")[1].split("Estas")[0]
+    assert "sem intervalo nem número: critério `pedido`.\n" in saida
+    assert "| critério" not in saida
 
 
 def test_resultado_nao_usa_palavras_que_prometem_demais():
@@ -667,7 +668,7 @@ def test_texto_de_fora_fica_dentro_do_trecho_de_codigo(hostil):
     assert all(c == "\n" or c.isprintable() for c in saida)
     for linha in saida.splitlines():
         assert not linha.lstrip(" -").startswith(("`", "::", "##["))
-        if linha.startswith("| Critério"):
+        if linha.startswith("| critério"):
             assert linha.count("|") == 8
 
 

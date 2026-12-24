@@ -399,7 +399,7 @@ _PERDAS = {
     "erro_simulador": "erro do cliente simulado",
     "nao_avaliavel": "critério não avaliável",
 }
-_NOMES = {"custo": "Custo do agente por conversa", "latencia": "Latência média do agente"}
+_NOMES = {"custo": "custo do agente por conversa", "latencia": "latência média do agente"}
 
 
 def em_markdown(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str:
@@ -417,9 +417,13 @@ def em_markdown(cabecalho: Cabecalho, comparacao: Comparacao, moeda: str) -> str
         else:
             partes.append("\n".join(f"- {linha}" for linha in _numeros(comparacao)))
         if comparacao.fora:
-            fora = _codigos(comparacao.fora)
+            fora = _lista([_codigo(cenario) for cenario in comparacao.fora])
             partes.append(f"Fora da conta, sem conversa que valha em um dos lados: {fora}")
         partes += ["## Outras medidas", _tabela_das_medidas(comparacao, moeda)]
+        if sem_numero := [_nome(m) for m in comparacao.secundarias if _sem_intervalo(m)]:
+            partes.append(
+                f"Em um cenário só, e por isso sem intervalo nem número: {_lista(sem_numero)}"
+            )
         partes.append(
             "Estas medidas não mudam o resultado. O p é ajustado por Holm, porque são várias; o "
             "intervalo de 95% não é ajustado."
@@ -443,9 +447,9 @@ def _codigo(texto: str, *, tabela: bool = False) -> str:
     return f"{cerca}{folga}{texto}{folga}{cerca}"
 
 
-def _codigos(textos: Sequence[str]) -> str:
-    mostrados = ", ".join(_codigo(texto) for texto in textos[:CRITICAS_MOSTRADAS])
-    sobra = len(textos) - CRITICAS_MOSTRADAS
+def _lista(itens: Sequence[str]) -> str:
+    mostrados = ", ".join(itens[:CRITICAS_MOSTRADAS])
+    sobra = len(itens) - CRITICAS_MOSTRADAS
     return f"{mostrados} e mais {sobra}." if sobra > 0 else f"{mostrados}."
 
 
@@ -511,29 +515,35 @@ def _tabela_dos_lados(comparacao: Comparacao) -> str:
     return "\n".join(linhas)
 
 
+def _nome(medida: Secundaria) -> str:
+    if medida.unidade == "pp":
+        return f"critério {_codigo(medida.nome, tabela=True)}"
+    return _NOMES[medida.nome]
+
+
+def _sem_intervalo(medida: Secundaria) -> bool:
+    """Tem valor, mas de um cenário só."""
+    return medida.a is not None and medida.b is not None and medida.intervalo is None
+
+
 def _tabela_das_medidas(comparacao: Comparacao, moeda: str) -> str:
     linhas = [
         "| Medida | Cenários | A | B | Diferença (B - A) | Intervalo de 95% | p ajustado |",
         "|---|---|---|---|---|---|---|",
     ]
     for medida in comparacao.secundarias:
-        nome = (
-            f"Critério {_codigo(medida.nome, tabela=True)}"
-            if medida.unidade == "pp"
-            else _NOMES[medida.nome]
-        )
+        if _sem_intervalo(medida):
+            continue
         cenarios = _inteiro(medida.cenarios)
         if medida.sem_dado:
             cenarios += f" (falta dado em {_inteiro(medida.sem_dado)})"
-        linhas.append(f"| {nome} | {cenarios} | {' | '.join(_celulas(medida, moeda))} |")
+        linhas.append(f"| {_nome(medida)} | {cenarios} | {' | '.join(_celulas(medida, moeda))} |")
     return "\n".join(linhas)
 
 
 def _celulas(medida: Secundaria, moeda: str) -> list[str]:
-    if medida.a is None or medida.b is None:
-        return ["não informado"] * 5
     if medida.intervalo is None:
-        return ["poucos cenários"] * 4 + ["poucos cenários para testar"]
+        return ["não informado"] * 5
     inferior, superior = medida.intervalo
     if medida.p_holm is None:
         p = "poucos cenários para testar"
