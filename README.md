@@ -284,6 +284,26 @@ uv run crivo resumo EXECUCAO
 
 Se faltar alguma resposta, nada é gravado. O resumo passa a mostrar a contagem da pessoa ao lado da automática.
 
+## Servidores permitidos e chaves
+
+Por padrão, o Crivo só acessa a própria máquina. Para outro servidor, inclua host e porta exatos no `.env`, separados por vírgula:
+
+```text
+CRIVO_HOSTS_PERMITIDOS=homologacao.exemplo.com:443
+```
+
+**Não aponte para um bot em produção.** Cada execução cria conversas e pedidos de verdade, e pode enviar mensagens e acionar pessoas.
+
+A chave de API nunca vai no YAML. Guarde-a no `.env` ou no ambiente, em uma variável que comece com `CRIVO_CHAVE_`, e informe só o nome dela:
+
+```yaml
+tipo: http
+url: https://homologacao.exemplo.com/responder
+chave_env: CRIVO_CHAVE_EXEMPLO
+```
+
+Fora da própria máquina, a chave só é enviada por https. Redirecionamentos não são seguidos. O Crivo recusa textos com o começo de chaves conhecidas no modelo, nas instruções e na URL, mas não reconhece todos os formatos.
+
 ## Escrever um cenário
 
 ```yaml
