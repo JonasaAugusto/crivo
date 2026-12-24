@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from crivo.cenarios import Cenario
 from crivo.contratos import SinalSimulador, Turno
 from crivo.dados_pessoais import completar, cortar
+from crivo.liberacao import fatos_liberados
 from crivo.texto import normalizar
 
 # Suba o número quando uma regra mudar: taxas de versões diferentes não são comparáveis.
@@ -296,7 +297,6 @@ def _revelou_cedo(
 def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulador, ...]:
     """No máximo um sinal por motivo em cada turno; vazio quando nada foi encontrado."""
     fontes = _Fontes(cenario)
-    regras = {f: [normalizar(t) for t in trechos] for f, trechos in cenario.revelar_quando.items()}
     liberados: set[str] = set()
     ultima_do_agente = fala_anterior = ""
     sinais = []
@@ -304,7 +304,7 @@ def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulad
         fala = normalizar(turno.texto)
         if turno.papel == "agente":
             fontes.incluir(fala)
-            liberados |= {f for f, trechos in regras.items() if any(t in fala for t in trechos)}
+            liberados |= fatos_liberados(cenario, turno.texto)
             ultima_do_agente = fala
             continue
         frases = _frases(turno.texto)
