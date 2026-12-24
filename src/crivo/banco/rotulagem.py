@@ -11,8 +11,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import chain, islice, zip_longest
+from typing import get_args
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -31,13 +32,14 @@ from crivo.contratos import Papel, Resultado
 from crivo.dados_pessoais import mascarar_texto
 
 QUANTIDADE_MAXIMA = 200
+OBSERVACAO_MAXIMA = 1000
 PERGUNTA_MAXIMA = 500
 APELIDO_MAXIMO = 40
 _APELIDO = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 
 class ErroRotulagem(Exception):
-    """A rodada não pode ser criada."""
+    """A rodada não pode ser criada ou a resposta não pode ser gravada."""
 
 
 @dataclass(frozen=True)
@@ -224,3 +226,30 @@ def ler_item(sessao: Session, rodada: uuid.UUID, ordem: int) -> ItemCego | None:
         resultado=linha.resultado,
         observacao=linha.observacao,
     )
+
+
+def gravar_rotulo(
+    sessao: Session, rodada: uuid.UUID, ordem: int, resultado: str, observacao: str
+) -> None:
+    """Responder de novo troca a resposta, a observação e a data. Vale a última gravada."""
+    if resultado not in get_args(Resultado):
+        raise ErroRotulagem("Escolha uma das três respostas.")
+    # Limpar antes: um caractere invisível no meio de um dado o esconderia da máscara.
+    observacao = _limpar(observacao).strip()
+    if len(observacao) > OBSERVACAO_MAXIMA:
+        raise ErroRotulagem(f"A observação deve ter até {OBSERVACAO_MAXIMA} caracteres.")
+    gravada = None
+    if 1 <= ordem <= QUANTIDADE_MAXIMA:
+        gravada = sessao.scalar(
+            update(RotuloHumano)
+            .where(RotuloHumano.rodada_id == rodada, RotuloHumano.ordem == ordem)
+            .values(
+                resultado=resultado,
+                observacao=mascarar_texto(observacao) or None,
+                # A hora da gravação, e não a do início da transação.
+                rotulado_em=func.clock_timestamp(),
+            )
+            .returning(RotuloHumano.ordem)
+        )
+    if gravada is None:
+        raise ErroRotulagem(f"A rodada não existe ou não tem a conversa {ordem}.")
