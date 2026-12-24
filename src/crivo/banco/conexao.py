@@ -76,11 +76,18 @@ def migrar(motor: Engine) -> None:
         command.upgrade(config_alembic(conexao), "head")
 
 
-def exigir_banco_pronto(motor: Engine) -> None:
-    esperada = set(ScriptDirectory.from_config(config_alembic()).get_heads())
+def exigir_banco_pronto(motor: Engine, *, desde: str | None = None) -> None:
+    """Exige a última versão. Com `desde`, aceita também dela em diante.
+
+    `desde` é só para comando que não usa nada do que veio depois daquela versão.
+    """
+    roteiro = ScriptDirectory.from_config(config_alembic())
+    aceitas = set(roteiro.get_heads())
+    if desde is not None:
+        aceitas |= {versao.revision for versao in roteiro.walk_revisions(desde, "head")}
     with _conectar(motor) as conexao:
-        atual = set(MigrationContext.configure(conexao).get_current_heads())
-    if atual != esperada:
+        atual = MigrationContext.configure(conexao).get_current_revision()
+    if atual not in aceitas:
         raise ErroBanco(
             f"O banco {motor.url.database} não está na versão esperada. "
             "Execute `uv run crivo banco migrar`."

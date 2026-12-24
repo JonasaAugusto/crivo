@@ -6,7 +6,9 @@ from alembic.util import CommandError
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError
 from sqlalchemy.orm import Session
+from typer.testing import CliRunner
 
+from crivo import cli
 from crivo.banco.conexao import (
     ErroBanco,
     config_alembic,
@@ -498,6 +500,56 @@ def test_banco_pronto(motor):
 def test_banco_nao_migrado_orienta_a_migrar(motor_vazio):
     with pytest.raises(ErroBanco, match="crivo banco migrar"):
         exigir_banco_pronto(motor_vazio)
+
+
+def test_versao_anterior_so_passa_no_comando_que_a_aceita(motor_vazio):
+    with motor_vazio.begin() as conexao:
+        command.upgrade(config_alembic(conexao), "0003")
+    for desde in ("0002", "0003"):
+        exigir_banco_pronto(motor_vazio, desde=desde)
+    for desde in (None, "0004"):
+        with pytest.raises(ErroBanco, match="crivo banco migrar"):
+            exigir_banco_pronto(motor_vazio, desde=desde)
+    assert _revisao(motor_vazio) == "0003"  # conferir não migra
+    migrar(motor_vazio)
+    exigir_banco_pronto(motor_vazio, desde="0002")
+
+
+@pytest.mark.parametrize("versao", [None, "9999"])
+def test_banco_vazio_ou_de_versao_desconhecida_nunca_passa(motor_vazio, versao):
+    if versao:
+        with motor_vazio.begin() as conexao:
+            command.upgrade(config_alembic(conexao), "0003")
+            conexao.execute(text("UPDATE alembic_version SET version_num = :v"), {"v": versao})
+    with pytest.raises(ErroBanco, match="crivo banco migrar"):
+        exigir_banco_pronto(motor_vazio, desde="0003")
+
+
+def test_so_resumo_e_gravar_leitura_aceitam_a_0004(monkeypatch, tmp_path):
+    pedidas = []
+
+    def parar(_motor, *, desde=None):
+        pedidas.append(desde)
+        raise ErroBanco("parou")
+
+    monkeypatch.setattr(cli, "exigir_banco_pronto", parar)
+    monkeypatch.setenv("CRIVO_BANCO_URL", "postgresql+psycopg://crivo:x@127.0.0.1:1/crivo")
+    id_ = "00000000-0000-0000-0000-000000000001"
+    respostas = tmp_path / "r.yaml"
+    respostas.write_text(
+        f"execucao: {id_}\nconversas: [{{numero: 1, id: {id_}, simulador_invalido: false}}]\n",
+        encoding="utf-8",
+    )
+    for comando in (
+        ["resumo", id_],
+        ["leitura", "gravar", str(respostas)],
+        ["leitura", "preparar", id_],
+        ["comparar", id_],
+        ["retomar", id_],
+        ["painel"],
+    ):
+        CliRunner().invoke(cli.app, comando)
+    assert pedidas == ["0004", "0004", None, None, None, None]
 
 
 @pytest.mark.parametrize("operacao", [exigir_banco_pronto, migrar])

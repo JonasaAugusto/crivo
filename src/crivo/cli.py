@@ -70,6 +70,8 @@ CONCORRENCIA_PADRAO = 4
 PORTA_PAINEL = 8765
 CONEXOES_PAINEL = 5
 PASTA_PADRAO = Path("cenarios/lanchonete")
+# `resumo` e `leitura gravar` não usam nada do que veio depois desta versão do banco.
+BANCO_DA_LEITURA = "0004"
 PASTA_LEITURAS = Path("leituras")  # ignorada pelo git
 LEITURA_MAXIMA = 1000
 # Na comparação, 1 é regressão e 2 é "não dá para afirmar": o que falhou não pode ser confundido.
@@ -255,10 +257,12 @@ def _mostrar(conversa: ConversaConcluida, execucao: Resumo) -> None:
             _escrever(f"    {_limpar(veredito.evidencia)}")
 
 
-def _conectar(config: Config | None = None, *, conexoes: int | None = None) -> Engine:
+def _conectar(
+    config: Config | None = None, *, conexoes: int | None = None, desde: str | None = None
+) -> Engine:
     url = (config or Config.carregar()).banco_url.get_secret_value()
     motor = criar_motor(url, conexoes=conexoes)
-    exigir_banco_pronto(motor)
+    exigir_banco_pronto(motor, desde=desde)
     return motor
 
 
@@ -672,7 +676,7 @@ def resumo(execucao: IdExecucao) -> None:
     """Mostra andamento, custo, tokens e latência de uma execução."""
     # Sem obter a trava: serve também com a execução em andamento.
     with _erros_claros():
-        _escrever(formatar_resumo(_ler_resumo(_conectar(), execucao)))
+        _escrever(formatar_resumo(_ler_resumo(_conectar(desde=BANCO_DA_LEITURA), execucao)))
 
 
 def _criar_arquivos(conteudos: dict[Path, str]) -> None:
@@ -851,7 +855,7 @@ def leitura_gravar(
     """Grava as respostas da leitura, todas ou nenhuma."""
     with _erros_claros():
         execucao_id, respostas = ler_respostas(arquivo)
-        with Session(_conectar()) as sessao, sessao.begin():
+        with Session(_conectar(desde=BANCO_DA_LEITURA)) as sessao, sessao.begin():
             quantas = gravar(sessao, execucao_id, respostas)
     _escrever(f"Respostas gravadas: {quantas}.\nPara comparar:\n  crivo resumo {execucao_id}")
 
