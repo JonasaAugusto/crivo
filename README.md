@@ -265,9 +265,19 @@ Mesmo com um cliente melhor, o resultado só compara versões sob o mesmo simula
 
 ### Quando o cliente sai do papel
 
-Um erro do cliente não pode virar nota ruim para o agente. Depois de cada conversa com LLM, regras em código procuram três sinais: o cliente fala como atendente, inventa um fato ou revela um fato antes da hora definida em `revelar_quando`. As conversas marcadas saem da contagem principal e aparecem à parte no resumo, com a taxa.
+Um erro do cliente não pode virar nota ruim para o agente. Por isso, parte do controle não depende do modelo: o cliente só recebe um dado de `revelar_quando` depois da pergunta do agente, e é o código que decide quando a conversa acaba.
 
-A marca é um piso, e não a medida exata. Na dúvida, ela deixa passar: não reconhece paráfrases, nome de bairro ou número por extenso, por exemplo. O cliente também pode obedecer a uma ordem escrita na fala do agente, e nenhuma regra marca isso.
+Depois de cada conversa com LLM, regras em código procuram cinco sinais:
+
+- fala como atendente;
+- inventa um fato;
+- revela um fato antes da hora;
+- obedece a uma ordem do agente sobre como falar ou quem ser;
+- encerra cedo, antes de o agente avisar que concluiu (`concluir_quando`) ou de ter chance de resolver.
+
+As conversas marcadas saem da contagem principal e aparecem à parte no resumo, com a taxa. Execuções antigas usaram uma versão com menos sinais, e o resumo diz o que não foi conferido nelas.
+
+A marca é um piso, e não a medida exata. Na dúvida, ela deixa passar: não reconhece paráfrases, nome de bairro, número por extenso nem ordem indireta, por exemplo. Um agente que pergunta ou conclui com palavras que não estão no cenário também pode levar a conversas perdidas; ajuste os trechos do cenário às frases dele.
 
 Para conferir com os próprios olhos, prepare uma leitura e troque EXECUCAO pelo id:
 
