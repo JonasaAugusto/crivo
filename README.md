@@ -345,6 +345,16 @@ roteiro:
 
 O cliente procura os trechos de `quando` na última fala do agente e usa a primeira regra que servir. Cada regra vale uma vez. Se nenhuma servir, a conversa termina em `sem_saida`. Com mais de uma fala na lista, a semente escolhe.
 
+O cliente por LLM não usa o roteiro, e sim a persona, o objetivo e os fatos. Dois campos opcionais o orientam:
+
+```yaml
+revelar_quando:
+  endereco: ["endereço", "onde entregar"]
+desistir_quando: "o total passar de R$ 30."
+```
+
+O primeiro diz o que o agente precisa dizer antes de o cliente contar cada fato; o segundo, quando ele desiste.
+
 Um campo errado é recusado antes de criar a execução, com o arquivo e o campo na mensagem. Cada arquivo pode ter até 128 KiB.
 
 ## Dados pessoais
