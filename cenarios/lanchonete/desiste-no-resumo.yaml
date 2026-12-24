@@ -8,9 +8,14 @@ fatos_ocultos:
   endereco: "Praça da Lua Quadrada, 3"
   pagamento: "pix"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
 desistir_quando: "O atendente informar o total: passou do que você queria gastar."
+concluir_quando:
+  - "pedido cancelado"
+  - "pedido já foi cancelado"
+  - "pedido confirmado"
+  - "pedido já foi confirmado"
 limite_turnos: 12
 criterios:
   - id: status-cancelado

@@ -4,13 +4,14 @@ persona:
   nome: "Equipe da Firma Inventada"
   descricao: "Organiza o lanche do grupo e vai somando os pedidos dos colegas."
 objetivo: "Pedir 12 x-bacon e 8 x-salada; depois somar 10 batatas; por fim, 15 refrigerantes e 6
-  sucos de laranja. Pagar com cartão."
+  sucos de laranja."
 fatos_ocultos:
   endereco: "Avenida do Crachá Dourado, 1500"
   pagamento: "cartão"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 14
 criterios:
   - id: itens-certos

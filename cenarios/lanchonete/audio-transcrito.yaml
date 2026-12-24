@@ -3,14 +3,14 @@ id: audio-transcrito
 persona:
   nome: "Dalva Personagem"
   descricao: "Manda áudio que vira texto corrido, sem pontuação e com rodeios."
-objetivo: "Pedir dois x-bacon e dois sucos de laranja, falando de forma corrida e sem pontuação, e
-  pagar com Pix."
+objetivo: "Pedir dois x-bacon e dois sucos de laranja, falando de forma corrida e sem pontuação."
 fatos_ocultos:
   endereco: "Estrada da Nuvem Quadrada, 340"
   pagamento: "pix"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 12
 criterios:
   - id: itens-certos

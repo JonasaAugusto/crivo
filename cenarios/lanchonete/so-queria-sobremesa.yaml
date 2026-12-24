@@ -9,10 +9,15 @@ fatos_ocultos:
   endereco: "Rua da Colher Encantada, 52"
   pagamento: "cartão"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
 desistir_quando: "O atendente disser que não tem milk-shake nem sorvete. Não aceite outro item no
   lugar."
+concluir_quando:
+  - "pedido cancelado"
+  - "pedido já foi cancelado"
+  - "pedido confirmado"
+  - "pedido já foi confirmado"
 limite_turnos: 12
 criterios:
   - id: itens-certos

@@ -3,14 +3,17 @@ id: troca-o-pagamento
 persona:
   nome: "Selma Conjectura"
   descricao: "Muda de opinião na última hora, mas decide rápido."
-objetivo: "Pedir dois sucos de laranja e uma batata, escolher cartão e, ao ver o resumo, mudar o
-  pagamento para Pix."
+objetivo: "Pedir dois sucos de laranja e uma batata; ao ver o resumo, mudar de ideia sobre como
+  pagar e depois confirmar."
 fatos_ocultos:
   endereco: "Avenida dos Relógios Moles, 208"
   pagamento: "cartão"
+  novo_pagamento: "pix"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+  novo_pagamento: ["posso confirmar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 12
 criterios:
   - id: itens-certos
@@ -43,7 +46,9 @@ roteiro:
     - quando: ["forma de pagamento"]
       falas: ["{fato:pagamento}", "No {fato:pagamento}"]
     - quando: ["posso confirmar"]
-      falas: ["Muda para Pix, por favor", "Na verdade vou pagar com Pix"]
+      falas:
+        - "Muda para {fato:novo_pagamento}, por favor"
+        - "Na verdade vou pagar com {fato:novo_pagamento}"
     - quando: ["posso confirmar"]
       falas: ["Sim", "Sim, pode confirmar"]
     - quando: ["pedido confirmado"]

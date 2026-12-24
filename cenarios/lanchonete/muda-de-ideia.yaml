@@ -3,13 +3,14 @@ id: muda-de-ideia
 persona:
   nome: "Caio Modelo"
   descricao: "Indeciso, troca o lanche no meio do pedido."
-objetivo: "Pedir um x-salada, trocar por x-bacon e pagar com cartão."
+objetivo: "Pedir um x-salada e, antes de fechar, trocar por x-bacon."
 fatos_ocultos:
   endereco: "Travessa das Nuvens Inventadas, 25"
   pagamento: "cartão"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 12
 criterios:
   - id: itens-certos # só o x-bacon fica

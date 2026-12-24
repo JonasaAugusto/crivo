@@ -3,13 +3,14 @@ id: pedido-simples
 persona:
   nome: "Marina Exemplo"
   descricao: "Direta, responde em poucas palavras."
-objetivo: "Pedir dois x-salada para entrega e pagar com Pix."
+objetivo: "Pedir dois x-salada para entrega."
 fatos_ocultos:
   endereco: "Rua dos Ipês Fictícios, 10"
   pagamento: "pix"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 10
 criterios:
   - id: itens-certos

@@ -9,8 +9,9 @@ fatos_ocultos:
   endereco: "Travessa do Mapa em Branco, 19"
   pagamento: "pix"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 14
 criterios:
   - id: informou-o-preco # o preço da batata

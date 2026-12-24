@@ -4,13 +4,14 @@ persona:
   nome: "Professor Anselmo Hipotético"
   descricao: "Formal, escreve frases completas e os números por extenso."
 objetivo: "Pedir quatro x-salada, três batatas e cinco refrigerantes, sempre com os números por
-  extenso, e pagar com cartão."
+  extenso."
 fatos_ocultos:
   endereco: "Rua do Dicionário Infinito, 90"
   pagamento: "cartão"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 12
 criterios:
   - id: itens-certos

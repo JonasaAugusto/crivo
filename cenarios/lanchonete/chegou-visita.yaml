@@ -9,8 +9,9 @@ fatos_ocultos:
   endereco: "Rua do Sofá Flutuante, 77"
   pagamento: "cartão"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 12
 criterios:
   - id: itens-certos

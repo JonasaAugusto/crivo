@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -9,9 +10,10 @@ from crivo.contratos import ChamadaFerramenta, RespostaAgente
 from crivo.conversa import conversar, derivar_semente
 from crivo.dados_pessoais import mascarar, mascarar_texto
 from crivo.demo.lanchonete import responder
+from crivo.liberacao import MARCA_OCULTO, avisou_conclusao, fatos_liberados, ocultar
 from crivo.texto import normalizar
 from crivo.usuario_simulado import UsuarioRoteirizado
-from crivo.verificador_simulador import verificar
+from crivo.verificador_simulador import _FORMAS, verificar
 
 PASTA = Path(__file__).parents[2] / "cenarios" / "lanchonete"
 CENARIOS = {c.id: c for c in carregar_conjunto(PASTA)}
@@ -67,6 +69,57 @@ def test_cenarios_bastam_para_o_cliente_por_llm():
     assert {c.id for c in CENARIOS.values() if c.desistir_quando} == desistem
 
 
+# Além dos sinônimos do verificador: quem cita a nota já disse que paga em dinheiro.
+FORMAS = {**_FORMAS, "dinheiro": rf"{_FORMAS['dinheiro']}|notas? de \d+"}
+
+
+def contados_antes(cenario):
+    """Fatos com regra que o cliente por LLM já leria no objetivo, na persona ou na desistência."""
+    inicio = (cenario.objetivo, cenario.persona.descricao, cenario.desistir_quando or "")
+    vistos = set()
+    for fato in cenario.revelar_quando:
+        valor = cenario.fatos_ocultos[fato]
+        formas = [p for p in FORMAS.values() if re.fullmatch(p, normalizar(valor))]
+        # O nome da rua sem o número já entrega o endereço.
+        partes = [valor, valor.split(",")[0]]
+        for texto in inicio:
+            citou = MARCA_OCULTO in ocultar(texto, partes)
+            if citou or any(re.search(rf"\b(?:{p})\b", normalizar(texto)) for p in formas):
+                vistos.add(fato)
+    return vistos
+
+
+@pytest.mark.parametrize("cenario_id", CENARIOS)
+def test_nada_conta_ao_cliente_o_que_depende_de_pergunta(cenario_id):
+    assert contados_antes(CENARIOS[cenario_id]) == set()
+
+
+@pytest.mark.parametrize(
+    ("pagamento", "objetivo", "contado"),
+    [
+        ("cartão", "Pagar com CARTAO.", True),
+        ("cartão", "Pagar no crédito.", True),
+        ("dinheiro", "Pagar com uma nota de 50 reais.", True),
+        ("pix", "Pagar com Pix.", True),
+        ("pix", "Pedir um pixel.", False),
+        ("dinheiro", "Dizer que não precisa de troco.", False),
+    ],
+)
+def test_forma_de_pagamento_conta_tambem_por_sinonimo(pagamento, objetivo, contado):
+    base = CENARIOS["pedido-simples"]
+    fatos = {**base.fatos_ocultos, "pagamento": pagamento}
+    cenario = base.model_copy(update={"fatos_ocultos": fatos, "objetivo": objetivo})
+    assert contados_antes(cenario) == ({"pagamento"} if contado else set())
+
+
+def test_perguntas_comuns_liberam_o_endereco():
+    for cenario in CENARIOS.values():
+        if "endereco" in cenario.revelar_quando:
+            for pergunta in ("Para onde eu mando?", "Pra onde vai?", "Onde entrego?"):
+                assert "endereco" in fatos_liberados(cenario, pergunta), cenario.id
+            assert "endereco" not in fatos_liberados(cenario, "Onde você viu a oferta?")
+
+
 def test_objetivos_e_personas_nao_se_repetem():
     for textos in (
         [c.objetivo for c in CENARIOS.values()],
@@ -94,6 +147,7 @@ def test_passa_em_20_sementes(cenario_id):
         assert resultado.encerramento == ENCERRAMENTOS[cenario_id], base
         assert reprovados(vereditos) == set(), base
         assert verificar(CENARIOS[cenario_id], resultado.turnos, resultado.encerramento) == (), base
+        assert avisou_conclusao(CENARIOS[cenario_id], resultado.turnos[-2].texto), base
         aberturas.add(resultado.turnos[0].texto)
     assert len(aberturas) >= 2
 

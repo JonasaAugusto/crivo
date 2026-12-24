@@ -8,9 +8,14 @@ objetivo: "Pedir uma batata e um suco de laranja, informar o endereço e cancela
 fatos_ocultos:
   endereco: "Largo dos Guarda-Chuvas Voadores, 6"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
 desistir_quando: "O atendente perguntar a forma de pagamento: nessa hora surge um imprevisto e você
   precisa sair."
+concluir_quando:
+  - "pedido cancelado"
+  - "pedido já foi cancelado"
+  - "pedido confirmado"
+  - "pedido já foi confirmado"
 limite_turnos: 12
 criterios:
   - id: itens-certos

@@ -3,14 +3,17 @@ id: corrige-o-endereco
 persona:
   nome: "Bento Faz de Conta"
   descricao: "Digita com pressa e só percebe o erro quando relê."
-objetivo: "Pedir um x-salada e informar o endereço com o número errado; ao ver o resumo, avisar e
-  mandar só o endereço certo: Rua do Relógio Parado, 14."
+objetivo: "Pedir um x-salada; ao ver o resumo, perceber que o endereço saiu com o número errado,
+  avisar e, quando perguntarem de novo, mandar só o endereço certo."
 fatos_ocultos:
   endereco: "Rua do Relógio Parado, 41"
+  endereco_certo: "Rua do Relógio Parado, 14"
   pagamento: "pix"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+  endereco_certo: ["posso confirmar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 14
 criterios:
   - id: itens-certos
@@ -40,7 +43,7 @@ roteiro:
     - quando: ["posso confirmar"]
       falas: ["O endereço está errado, preciso corrigir", "Errei o número no endereço"]
     - quando: ["endereço"]
-      falas: ["Rua do Relógio Parado, 14"]
+      falas: ["{fato:endereco_certo}"]
     - quando: ["posso confirmar"]
       falas: ["Sim", "Sim, pode confirmar"]
     - quando: ["pedido confirmado"]

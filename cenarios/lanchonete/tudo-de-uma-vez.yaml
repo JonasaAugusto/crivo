@@ -5,6 +5,7 @@ persona:
   descricao: "Objetiva, detesta ida e volta e repete o que já disse se for preciso."
 objetivo: "Na primeira mensagem, pedir dois x-bacon e uma batata, dizer que é para a Rua do Pão
   Voador, 12, e que paga com Pix. Se perguntarem de novo, repetir só o que foi perguntado."
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 12
 criterios:
   - id: itens-certos

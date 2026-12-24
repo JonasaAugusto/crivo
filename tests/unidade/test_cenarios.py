@@ -263,9 +263,36 @@ def test_hash_muda_com_o_conteudo(dados, gravar):
     assert len(hashes) == len(variantes)
 
 
+# O que o 04-12 tirou do objetivo, da persona e das regras. Com isto de volta, os hashes calculados
+# antes de cada campo opcional continuam servindo de referência.
+TEXTOS_ANTIGOS = {
+    "muda-de-ideia": {"objetivo": "Pedir um x-salada, trocar por x-bacon e pagar com cartão."},
+    "pedido-simples": {"objetivo": "Pedir dois x-salada para entrega e pagar com Pix."},
+    "troco-em-dinheiro": {
+        "objetivo": "Pedir um x-bacon e um suco de laranja e pagar com uma nota de 50 reais.",
+        "persona": {
+            "nome": "Dona Lourdes Fictícia",
+            "descricao": "Educada, prefere pagar em dinheiro.",
+        },
+    },
+}
+REGRAS_ANTIGAS = {
+    "endereco": ["endereço", "onde entregar", "onde entrego"],
+    "pagamento": ["pagamento", "pagar"],
+}
+
+
+def ler_antigo(id_):
+    dados = yaml.safe_load((EXEMPLO.parent / f"{id_}.yaml").read_text(encoding="utf-8"))
+    dados.pop("concluir_quando", None)
+    if "revelar_quando" in dados:
+        dados["revelar_quando"] = REGRAS_ANTIGAS
+    return dados | TEXTOS_ANTIGOS.get(id_, {})
+
+
 @pytest.mark.parametrize("id_", HASHES_ANTES_DA_FASE_3)
 def test_campos_opcionais_novos_nao_mudam_cenario_antigo(gravar, id_):
-    dados = yaml.safe_load((EXEMPLO.parent / f"{id_}.yaml").read_text(encoding="utf-8"))
+    dados = ler_antigo(id_)
     # O cenário pode ganhar os campos depois; sem eles, a versão é a de antes.
     dados.pop("revelar_quando", None)
     dados.pop("desistir_quando", None)
@@ -332,9 +359,8 @@ HASHES_SEM_CONCLUIR = {
 
 @pytest.mark.parametrize("id_", HASHES_SEM_CONCLUIR)
 def test_aviso_de_conclusao_ausente_nao_muda_o_hash(gravar, id_):
-    dados = yaml.safe_load((EXEMPLO.parent / f"{id_}.yaml").read_text(encoding="utf-8"))
-    # O cenário pode ganhar o campo depois; sem ele, a versão é a de antes.
-    dados.pop("concluir_quando", None)
+    dados = ler_antigo(id_)
+    # Sem o campo, a versão é a de antes.
     assert hash_cenario(carregar_cenario(gravar(dados))) == HASHES_SEM_CONCLUIR[id_]
     dados["concluir_quando"] = ["pedido confirmado"]
     cenario = carregar_cenario(gravar(dados))

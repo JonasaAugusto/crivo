@@ -3,14 +3,14 @@ id: abrevia-e-erra
 persona:
   nome: "Kauê Fulano de Tal"
   descricao: "Escreve abreviado, erra letras e não revisa; corrige se não for entendido."
-objetivo: "Pedir dois x-salada e um refrigerante, com abreviações e erros de digitação, e pagar com
-  cartão."
+objetivo: "Pedir dois x-salada e um refrigerante, com abreviações e erros de digitação."
 fatos_ocultos:
   endereco: "Rua da Tecla Perdida, 63"
   pagamento: "cartão"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 14
 criterios:
   - id: itens-certos

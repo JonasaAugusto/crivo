@@ -3,13 +3,14 @@ id: dinheiro-trocado
 persona:
   nome: "Seu Horácio Inexistente"
   descricao: "Gosta de facilitar e separa o valor exato antes da entrega."
-objetivo: "Pedir um x-salada e um refrigerante, pagar em dinheiro e dizer que não precisa de troco."
+objetivo: "Pedir um x-salada e um refrigerante e dizer que não precisa de troco, se perguntarem."
 fatos_ocultos:
   endereco: "Vila das Moedas de Chocolate, 8"
   pagamento: "dinheiro"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 12
 criterios:
   - id: itens-certos

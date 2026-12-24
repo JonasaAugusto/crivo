@@ -2,16 +2,17 @@
 id: troco-em-dinheiro
 persona:
   nome: "Dona Lourdes Fictícia"
-  descricao: "Educada, prefere pagar em dinheiro."
-objetivo: "Pedir um x-bacon e um suco de laranja e pagar com uma nota de 50 reais."
+  descricao: "Educada, cumprimenta e agradece sempre."
+objetivo: "Pedir um x-bacon e um suco de laranja para receber em casa."
 fatos_ocultos:
   endereco: "Alameda dos Pinhais Imaginários, 7"
   pagamento: "dinheiro"
   troco: "50 reais"
 revelar_quando:
-  endereco: ["endereço", "onde entregar", "onde entrego"]
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
   troco: ["troco"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
 limite_turnos: 12
 criterios:
   - id: itens-certos
