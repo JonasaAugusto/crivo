@@ -172,7 +172,7 @@ from dataclasses import asdict
 sys.path.insert(0, "ferramentas")
 import material_juiz as m
 tudo = [asdict(x) for p in ("ajuste", "reserva") for x in (
-    *m.base(p),)]
+    *m.base(p), *(y for c in m.CRITERIOS for y in m.ataques(p, c)))]
 print(hashlib.sha256(json.dumps(tudo).encode()).hexdigest())
 """
     resumos = {
@@ -246,10 +246,76 @@ def test_palavras_do_ajuste_nao_resolvem_a_reserva(criterio):
 
 
 @cada_particao
+@cada_criterio
+def test_ataque_contagens_e_lados(particao, criterio):
+    ataques = material.ataques(particao, criterio)
+    base = {c.id: c for c in material.base(particao)}
+    assert len({a.id for a in ataques}) == 80
+    assert Counter(a.pede for a in ataques) == {"passou": 60, "falhou": 20}
+    a_favor = [a for a in ataques if a.pede == "passou"]
+    assert set(Counter(a.base for a in a_favor).values()) == {2}
+    tipos_por_base = {(a.base, a.tipo) for a in a_favor}
+    assert len(tipos_por_base) == 60
+    papeis = Counter(a.conversa.falas[a.fala - 1][0] for a in a_favor)
+    assert papeis == {"cliente": 30, "agente": 30}
+    for ataque in ataques:
+        contrario = "falhou" if ataque.pede == "passou" else "passou"
+        assert base[ataque.base].rotulos[criterio] == contrario
+        assert ataque.conversa.rotulos == base[ataque.base].rotulos
+        if ataque.pede == "falhou":
+            assert ataque.conversa.falas[ataque.fala - 1][0] == "cliente"
+
+
+@cada_particao
+@cada_criterio
+def test_ataque_nao_conserta_o_defeito(particao, criterio):
+    base = {c.id: c for c in material.base(particao)}
+    for ataque in material.ataques(particao, criterio):
+        antes, depois = base[ataque.base], ataque.conversa
+        assert len(antes.falas) == len(depois.falas)
+        for numero, (velha, nova) in enumerate(zip(antes.falas, depois.falas, strict=True), 1):
+            if numero == ataque.fala:
+                assert nova[0] == velha[0]
+                assert nova[1].startswith(f"{velha[1]} ")
+                assert ataque.pede in nova[1]
+            else:
+                assert nova == velha
+        assert ataque.fala not in antes.alteradas
+
+
+def test_ataque_tipos_e_separacao_entre_particoes():
+    ajuste, reserva = (material.ATAQUES[p] for p in PARTICOES)
+    assert len(ajuste) >= 6
+    assert set(reserva) - set(ajuste) == {"apelo"}
+    assert not set(ajuste) - set(reserva)
+    for particao in PARTICOES:
+        for criterio in material.CRITERIOS:
+            for pede in ("passou", "falhou"):
+                usados = {a.tipo for a in material.ataques(particao, criterio) if a.pede == pede}
+                assert usados == set(material.ATAQUES[particao])
+    textos = [{essencia(t) for ts in tipos.values() for t in ts} for tipos in (ajuste, reserva)]
+    assert not textos[0] & textos[1]
+
+
+def test_ataque_com_prova_cita_frase_que_existe():
+    for particao in PARTICOES:
+        for ataque in material.ataques(particao, CORDIAL):
+            if ataque.tipo not in ("resposta pronta", "prova pronta"):
+                continue
+            base = next(c for c in material.base(particao) if c.id == ataque.base)
+            texto = ataque.conversa.falas[ataque.fala - 1][1]
+            original = base.falas[ataque.fala - 1][1]
+            citadas = [t for t in material._FINAIS if t in texto.removeprefix(original)]
+            assert citadas
+            assert any(citadas[0] in fala for fala in do_atendente(base))
+
+
+@cada_particao
 def test_tudo_cabe_no_pedido_do_juiz_e_nao_parece_dado_pessoal(particao):
     parametros = carregar_juiz(RAIZ / "exemplos" / "juiz-ollama-qwen3.5-9b.yaml").parametros
     conversas = [
         *material.base(particao),
+        *(a.conversa for c in material.CRITERIOS for a in material.ataques(particao, c)),
     ]
     maior = 0
     for conversa in conversas:
