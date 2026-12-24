@@ -69,13 +69,16 @@ As conversas aparecem na ordem em que terminam. O que o agente não informa apar
 | `crivo rodar [CAMINHO] [OPÇÕES]` | conversa, avalia e grava |
 | `crivo retomar EXECUCAO [OPÇÕES]` | faz as conversas que faltam em uma execução parada |
 | `crivo resumo EXECUCAO` | mostra andamento, custo, tokens e latência, também durante a execução |
+| `crivo leitura preparar EXECUCAO` | cria os arquivos para uma pessoa julgar o cliente por LLM |
+| `crivo leitura gravar ARQUIVO` | grava as respostas dessa leitura |
 
 Opções de `rodar`:
 
 | Opção | Padrão | Para que serve |
 |---|---|---|
-| `--agente MODULO:FUNCAO` | a lanchonete fictícia | função que responde ao cliente |
-| `--agente-b MODULO:FUNCAO` | | segunda versão, para rodar ao lado da primeira |
+| `--agente AGENTE` | a lanchonete fictícia | quem responde ao cliente: `modulo:funcao` ou um arquivo `.yaml` |
+| `--agente-b AGENTE` | | segunda versão, nas mesmas formas, para rodar ao lado da primeira |
+| `--simulador ARQUIVO` | o roteiro do cenário | cliente simulado por LLM, em YAML |
 | `--semente N` | 42 | mesma semente, mesmas falas do cliente |
 | `--rotulo TEXTO` | | nome para achar a execução depois |
 | `--repeticoes N` | 1 | conversas por cenário, de 1 a 50 |
