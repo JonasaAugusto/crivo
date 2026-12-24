@@ -1,4 +1,4 @@
-"""Monta o painel: modelos, arquivos estáticos, páginas de erro e as três partes."""
+"""Monta o painel: modelos, arquivos estáticos, páginas de erro e as partes."""
 
 import mimetypes
 from pathlib import Path
@@ -92,7 +92,7 @@ async def _erro_http(request: Request, erro: HTTPException) -> Response:
 def criar_app(motor: Engine, porta: int) -> FastAPI:
     """O painel para `127.0.0.1:porta`. As partes leem o banco por `request.app.state.motor`."""
     # As partes usam `pagina` e `NaoEncontrado`, deste módulo.
-    from crivo.painel import comparacoes, execucoes, rotulagem
+    from crivo.painel import comparacoes, execucoes, rotulagem, rotulagem_par
 
     # O Windows lê os tipos do registro, que pode dizer que .js é texto; com nosniff, não rodaria.
     mimetypes.add_type("text/javascript", ".js")
@@ -112,6 +112,6 @@ def criar_app(motor: Engine, porta: int) -> FastAPI:
     for queda in (ErroBanco, OperationalError, InterfaceError, EsperaEsgotada):
         app.add_exception_handler(queda, _sem_banco)
     app.mount("/estaticos", StaticFiles(directory=PASTA / "estaticos"))
-    for parte in (execucoes, comparacoes, rotulagem):
+    for parte in (execucoes, comparacoes, rotulagem, rotulagem_par):
         app.include_router(parte.rotas)
     return app

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{# As páginas entre conversas. `tipo`: pausa, fim ou sair. #}
+{% set titulo = {
+  "pausa": "Bloco terminado, pode parar aqui" if fim_de_bloco else "Pode parar aqui",
+  "fim": "Obrigado, a rodada terminou",
+  "sair": "A rodada ainda não terminou",
+}[tipo] %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block sair %}{{ "/" if tipo == "fim" else rota ~ "/sair" }}{% endblock %}
+{% block conteudo %}
+<h1 class="comeco" tabindex="-1" autofocus>{{ titulo }}</h1>
+{% if tipo == "fim" %}
+<p>As duas respostas de <strong>{{ andamento.anotador }}</strong> estão gravadas {{ "na única conversa" if andamento.total == 1 else "nas " ~ andamento.total ~ " conversas" }}.</p>
+<p>Elas ainda podem ser trocadas, de preferência antes de você abrir os resultados desta execução.</p>
+<p class="passos"><a class="botao" href="{{ rota }}/1">Rever desde a primeira</a></p>
+{% else %}
+<p>{{ "Falta 1 conversa" if faltam == 1 else "Faltam " ~ faltam ~ " conversas" }} de {{ andamento.total }}. As que você já respondeu estão gravadas.</p>
+<progress max="{{ andamento.total }}" value="{{ andamento.feitos }}" aria-label="Conversas respondidas"></progress>
+{% if tipo == "pausa" %}
+{% if tempo %}
+<p>Tempo que falta: <strong>{{ tempo }}</strong>. Foi medido no seu ritmo: {{ segundos }} {{ "segundo" if segundos == 1 else "segundos" }} por conversa, pela mediana de {{ usadas }} intervalos entre respostas, sem contar as pausas.</p>
+{% else %}
+<p>O tempo que falta ainda não foi medido: ele aparece quando houver respostas seguidas suficientes.</p>
+{% endif %}
+<p>Para continuar outro dia, guarde o endereço desta página. Ela leva à conversa em que você parou.</p>
+<p class="passos"><a class="botao" href="{{ rota }}">Continuar</a></p>
+{% else %}
+<p>As páginas de execução mostram como cada versão se saiu. Saber disso antes do fim muda o que você responde, e a rodada deixa de ser às cegas.</p>
+<p class="passos"><a class="botao" href="{{ rota }}">Continuar a rodada</a> <a href="/">Ver as execuções mesmo assim</a></p>
+{% endif %}
+{% endif %}
+{% endblock %}

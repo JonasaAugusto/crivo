@@ -53,6 +53,16 @@ legend { margin-bottom: .6rem; padding: 0; font-size: 1.1rem; line-height: 1.35;
 .conflito p { margin: 0 0 .5rem; }
 .passos { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; margin-top: 1.5rem; }
 
+/* Duas perguntas: as respostas ficam lado a lado, para tudo caber na altura da tela. */
+.comeco:focus { outline: none; }
+.falta { margin-top: -.5rem; }
+.do-par { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; margin-bottom: 1rem; }
+.do-par legend { margin-bottom: .4rem; font-size: 1rem; }
+.do-par .opcao { margin-top: 0; padding: .45rem .65rem; }
+.do-par .opcao:last-child, .do-par .erro-campo { grid-column: 1 / -1; }
+.do-par .erro-campo { margin: 0; }
+ol.pergunta-antes { padding-left: 1.4rem; }
+
 @media (max-width: 860px) {
   .antes, .cega { grid-template-columns: minmax(0, 1fr); }
   .cega .resposta { position: static; max-height: none; }

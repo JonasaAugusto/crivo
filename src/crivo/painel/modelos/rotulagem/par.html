@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{# Sem `par`, o banco caiu ao gravar: só o formulário volta, com o que a pessoa preencheu. #}
+{% block titulo %}{% if par is none %}O banco não respondeu{% else %}{% if erros or conflito %}Não gravado: {% endif %}Conversa {{ ordem }} de {{ par.total }}{% endif %}{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block sair %}{{ rota }}/sair{% endblock %}
+{% macro formulario() %}
+<input type="hidden" name="visto" value="{{ visto }}">
+{% for pergunta in perguntas %}
+{% set campo = campos[loop.index0] %}
+{% set marcada = marcadas[loop.index0] %}
+<fieldset class="do-par">
+<legend>{% if par is not none %}{{ loop.index }}. {% endif %}{{ pergunta|texto }}</legend>
+{% if erros[campo] is defined %}<p class="erro-campo" id="erro-{{ campo }}" role="alert">{{ erros[campo] }}</p>{% endif %}
+{% set foco = erros and campo == (erros|list)[0] %}
+{% for valor, texto in respostas.items() %}
+<label class="opcao"><input type="radio" name="{{ campo }}" value="{{ valor }}" required{% if valor == marcada %} checked{% endif %}{% if erros[campo] is defined %} aria-describedby="erro-{{ campo }}"{% if foco and loop.first %} autofocus{% endif %}{% endif %}>{{ texto }}</label>
+{% endfor %}
+</fieldset>
+{% endfor %}
+<div class="campo">
+<label for="observacao">Observação <span class="apoio">(opcional)</span></label>
+<p class="apoio" id="ajuda-observacao">Se o atendente disser qual versão ele é, conte aqui. Não escreva dados pessoais.</p>
+{% if erros.observacao is defined %}<p class="erro-campo" id="erro-observacao" role="alert">{{ erros.observacao }}</p>{% endif %}
+{# A quebra depois da abertura é engolida pelo navegador; sem ela, ele engoliria a da pessoa. #}
+<textarea id="observacao" name="observacao" rows="2" maxlength="{{ limites.observacao }}" aria-describedby="ajuda-observacao{% if erros.observacao is defined %} erro-observacao{% endif %}"{% if erros.observacao is defined %} aria-invalid="true" autofocus{% endif %}>
+{{ observacao }}</textarea>
+</div>
+{% endmacro %}
+{% block conteudo %}
+{% if par is none %}
+<h1>O banco não respondeu</h1>
+<p role="alert">As respostas da conversa {{ ordem }} podem não ter sido gravadas. O que você marcou e escreveu continua aqui: não feche esta página.</p>
+<p>Confira se o PostgreSQL está no ar, com <code>docker compose up -d --wait</code>, e grave de novo. Repetir o envio não grava duas vezes.</p>
+<form class="papel resposta sozinha" method="post" action="{{ rota }}/{{ ordem }}">
+{{ formulario() }}
+<button type="submit">Gravar de novo</button>
+</form>
+{% else %}
+{# O foco começa no título: a primeira tecla Tab já chega à primeira resposta. #}
+<h1 class="comeco" tabindex="-1"{% if not erros and not conflito %} autofocus{% endif %}>Conversa {{ ordem }} de {{ par.total }}</h1>
+{% if falta %}<p class="apoio falta">Tempo que falta: {{ falta }}, medido no seu ritmo.</p>{% endif %}
+<div class="cega">
+<div class="lida">
+<ol class="pergunta-antes">
+{% for pergunta in perguntas %}
+<li><strong>{{ pergunta|texto }}</strong></li>
+{% endfor %}
+</ol>
+<dl class="cliente">
+<div><dt>Cliente</dt><dd>{{ par.cliente|texto }}. {{ par.descricao|texto }}</dd></div>
+<div><dt>O que ele quer</dt><dd>{{ par.objetivo|texto }}</dd></div>
+</dl>
+<h2>Conversa</h2>
+<ol class="falas">
+{% for papel, fala in par.falas %}
+<li class="{{ "do-cliente" if papel == "cliente" else "do-atendente" }}">
+<span class="quem-fala">{{ "Cliente" if papel == "cliente" else "Atendente" }}</span>
+<div class="conversa">{{ fala|texto or "(fala vazia)" }}</div>
+</li>
+{% endfor %}
+</ol>
+<p class="apoio">As conversas foram geradas para teste. Nenhum cliente é real.</p>
+</div>
+<form class="papel resposta" method="post" action="{{ rota }}/{{ ordem }}">
+{% if conflito %}
+<div class="conflito" role="alert">
+<p><strong>Nada foi trocado.</strong> Esta conversa já foi respondida em outra aba ou antes de você voltar:</p>
+{% for resultado in par.resultados %}
+<p>Pergunta {{ loop.index }}: {{ respostas[resultado] if resultado else "sem resposta" }}</p>
+{% endfor %}
+{% if gravada %}<p class="conversa">{{ gravada|texto }}</p>{% endif %}
+<p>Para trocar pelas respostas abaixo, grave de novo. Para manter o que está gravado, <a href="{{ rota }}" autofocus>siga sem trocar</a>.</p>
+</div>
+{% endif %}
+{{ formulario() }}
+<button type="submit">{{ "Trocar respostas" if par.resultados[0] and par.resultados[1] else "Gravar e continuar" }}</button>
+</form>
+</div>
+{# Depois do formulário: pelo teclado, a primeira parada do conteúdo é a resposta. #}
+<nav class="passos" aria-label="Conversas da rodada">
+{% if ordem > 1 %}<a href="{{ rota }}/{{ ordem - 1 }}" rel="prev">Conversa anterior</a>{% endif %}
+{% if par.resultados[0] and par.resultados[1] %}
+{% if ordem < par.total %}<a href="{{ rota }}/{{ ordem + 1 }}" rel="next">Conversa seguinte</a>{% endif %}
+<a href="{{ rota }}">Ir para onde parei</a>
+{% endif %}
+<a href="{{ rota }}/pausa">Parar por aqui</a>
+</nav>
+{% endif %}
+{% endblock %}
