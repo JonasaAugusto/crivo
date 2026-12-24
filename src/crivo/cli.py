@@ -51,6 +51,7 @@ from crivo.execucao import (
     continuar,
     criar,
 )
+from crivo.painel.servidor import ErroPainel, abrir_soquete, criar_servidor
 from crivo.participantes import simulador_para_json
 from crivo.precos import MAXIMO_TOKENS, ErroPrecos, carregar_precos
 from crivo.rede import Politica
@@ -66,6 +67,8 @@ from crivo.sinais import parada_ordenada
 from crivo.texto_resumo import _dinheiro, formatar_resumo
 
 CONCORRENCIA_PADRAO = 4
+PORTA_PAINEL = 8765
+CONEXOES_PAINEL = 5
 PASTA_PADRAO = Path("cenarios/lanchonete")
 PASTA_LEITURAS = Path("leituras")  # ignorada pelo git
 LEITURA_MAXIMA = 1000
@@ -128,6 +131,7 @@ def _erros_claros(continuar_com: str | None = None, *, codigo: int = CODIGO_ERRO
         ErroComparacao,
         ErroExecucao,
         ErroLeitura,
+        ErroPainel,
         ErroPrecos,
         ErroRegra,
         ErroRelatorio,
@@ -251,8 +255,9 @@ def _mostrar(conversa: ConversaConcluida, execucao: Resumo) -> None:
             _escrever(f"    {_limpar(veredito.evidencia)}")
 
 
-def _conectar(config: Config | None = None) -> Engine:
-    motor = criar_motor((config or Config.carregar()).banco_url.get_secret_value())
+def _conectar(config: Config | None = None, *, conexoes: int | None = None) -> Engine:
+    url = (config or Config.carregar()).banco_url.get_secret_value()
+    motor = criar_motor(url, conexoes=conexoes)
     exigir_banco_pronto(motor)
     return motor
 
@@ -775,6 +780,34 @@ def comparar(
     houve erro."""
     with _erros_claros(codigo=CODIGO_ERRO_COMPARACAO):
         _comparar(_conectar(), base, nova, relatorio)
+
+
+@app.command(cls=Comando)
+def painel(
+    porta: Annotated[
+        int,
+        typer.Option(
+            metavar="N",
+            parser=_ler_inteiro(0, 65535),
+            help="Porta do painel, de 0 a 65535; 0 escolhe uma livre.",
+        ),
+    ] = PORTA_PAINEL,
+) -> None:
+    """Mostra execuções e conversas no navegador, só nesta máquina, até Ctrl+C."""
+    # Só aqui: o FastAPI atrasaria o começo de todos os outros comandos.
+    from crivo.painel.app import criar_app
+
+    with _erros_claros():
+        motor = _conectar(conexoes=CONEXOES_PAINEL)
+        with abrir_soquete(porta) as soquete:
+            porta = soquete.getsockname()[1]
+            servidor = criar_servidor(criar_app(motor, porta))
+            _escrever(f"Painel aberto em http://127.0.0.1:{porta}")
+            _escrever("Só esta máquina acessa. Para encerrar, pressione Ctrl+C.")
+            # O Uvicorn termina os pedidos em andamento e só então repete o Ctrl+C.
+            with suppress(KeyboardInterrupt):
+                servidor.run(sockets=[soquete])
+    _escrever("Painel encerrado.")
 
 
 @leitura.command("preparar", cls=Comando)
