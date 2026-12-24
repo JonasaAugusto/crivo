@@ -1,6 +1,6 @@
 # Crivo
 
-O Crivo testa bots de atendimento com clientes simulados. Você descreve um cliente em YAML, ele conversa com o seu agente, e cada critério recebe PASSOU ou FALHOU com a evidência. O objetivo é responder se a versão nova de um bot está melhor ou pior que a anterior; hoje ele já roda as duas versões lado a lado, mas o veredito ainda não existe. O nome é provisório.
+O Crivo testa bots de atendimento com clientes simulados. Você descreve um cliente em YAML, ele conversa com o seu agente, e cada critério recebe PASSOU ou FALHOU com a evidência. Com duas versões, ele diz se a nova piorou, se não piorou além do que você tolera ou se não dá para afirmar, e o código de saída serve para reprovar um CI. O nome é provisório.
 
 ## O que funciona hoje
 
@@ -11,6 +11,7 @@ O Crivo testa bots de atendimento com clientes simulados. Você descreve um clie
 - Uma lanchonete fictícia com 50 cenários em português.
 - Até 16 conversas ao mesmo tempo, com tempo limite por resposta do agente.
 - Duas versões do agente na mesma execução, com os mesmos cenários.
+- Comparação entre elas, com intervalo de 95%, relatório em Markdown e JSON e [exemplo de GitHub Actions](exemplos/github-actions/comparar.yml).
 - Retomada depois de Ctrl+C ou de queda, sem repetir as conversas concluídas.
 - Custo, tokens e latência no resumo, e um teto de gasto que pausa a execução.
 - Execuções, conversas e versões dos cenários gravadas no PostgreSQL. Editar um cenário cria uma versão nova, e a execução antiga continua ligada à original.
@@ -31,12 +32,13 @@ uv run crivo rodar
 
 O PostgreSQL fica em `127.0.0.1:55432`, para não disputar a porta 5432. Se a 55432 estiver ocupada, mude no `.env` o valor de `CRIVO_PORTA` e a porta em `CRIVO_BANCO_URL`; as duas precisam ser iguais.
 
-Se você já usava uma versão anterior, rode `uv run crivo banco migrar` de novo depois de atualizar. As execuções antigas continuam no banco, mas as que ficaram incompletas não podem ser retomadas.
+Se você já usava uma versão anterior, rode `uv run crivo banco migrar` de novo depois de atualizar. As execuções antigas continuam legíveis, mas as que pararam antes de existir `retomar` não podem ser retomadas. As que não gravaram uma margem mostram os números na comparação, mas nunca um veredito.
 
 Trecho da saída:
 
 ```text
-Execução: 2a97b7b7-359a-43f4-b177-8a6bcbbb0001
+Execução: 0a7a8a75-5c79-4d46-8215-6198ed0883b8
+Margem da comparação, fixada agora: 10 pontos percentuais.
 ...
 muda-de-ideia (versão 1), encerramento: satisfeito
   PASSOU itens-certos
@@ -44,18 +46,18 @@ muda-de-ideia (versão 1), encerramento: satisfeito
   PASSOU total-certo
   PASSOU tirou-o-x-salada
 ...
-Execução 2a97b7b7-359a-43f4-b177-8a6bcbbb0001
+Execução 0a7a8a75-5c79-4d46-8215-6198ed0883b8
 Estado: concluída
-Conversas: 20 de 20
+Conversas: 50 de 50
 Gasto contabilizado: não informado; sem teto
 
 Agente: crivo.demo.lanchonete:responder
-  Critérios: 79 passaram, 0 falharam, 0 não avaliáveis
-  Agente (modelo não informado): 115 chamadas
+  Critérios: 200 passaram, 0 falharam, 0 não avaliáveis
+  Agente (modelo não informado): 297 chamadas
     custo não informado
     tokens não informados
-    latência: mediana menos de 1 ms, p95 16 ms
-  Cliente simulado (roteiro, sem LLM): 135 chamadas
+    latência: mediana menos de 1 ms, p95 menos de 1 ms
+  Cliente simulado (roteiro, sem LLM): 347 chamadas
 
 Modo simulado: verifica a plataforma, não mede qualidade de LLM.
 ```
@@ -68,6 +70,7 @@ As conversas aparecem na ordem em que terminam. O que o agente não informa apar
 | `crivo banco migrar` | cria ou atualiza as tabelas |
 | `crivo rodar [CAMINHO] [OPÇÕES]` | conversa, avalia e grava |
 | `crivo retomar EXECUCAO [OPÇÕES]` | faz as conversas que faltam em uma execução parada |
+| `crivo comparar BASE [NOVA]` | diz se a versão B piorou |
 | `crivo resumo EXECUCAO` | mostra andamento, custo, tokens e latência, também durante a execução |
 | `crivo leitura preparar EXECUCAO` | cria os arquivos para uma pessoa julgar o cliente por LLM |
 | `crivo leitura gravar ARQUIVO` | grava as respostas dessa leitura |
@@ -88,6 +91,9 @@ Opções de `rodar`:
 | `--modelo NOME`, `--modelo-b NOME` | | modelo de cada versão; exige `--precos` |
 | `--max-entrada N`, `--max-saida N` | | máximo de tokens em uma chamada do agente |
 | `--teto VALOR` | sem teto | gasto máximo da execução |
+| `--margem N` | 10 | queda tolerada na comparação, em pontos percentuais, de 1 a 50 |
+| `--comparar` | | no fim, compara as duas versões e sai com o código do veredito |
+| `--relatorio PASTA` | | com `--comparar`, grava o relatório em Markdown e JSON |
 
 `retomar` aceita `--concorrencia`, `--teto`, `--max-entrada` e `--max-saida`.
 
@@ -97,7 +103,15 @@ Opções de `rodar`:
 | 2 | erro de uso, cenário, agente ou banco, ou pausa por teto |
 | 130 | interrompida com Ctrl+C |
 
-Como critérios reprovados não mudam o código, o comando ainda não serve para reprovar um CI.
+Em `crivo comparar` e em `crivo rodar --comparar`, os códigos são outros. Para reprovar um CI, use um desses dois:
+
+| Código de saída | Quando |
+|---|---|
+| 0 | sem regressão relevante |
+| 1 | regressão |
+| 2 | não dá para afirmar, ou a execução parou antes do fim |
+| 3 | erro: não houve comparação |
+| 130 | interrompida com Ctrl+C |
 
 ## Parar e retomar
 
@@ -105,20 +119,74 @@ O id da execução aparece antes da primeira conversa. Ao apertar Ctrl+C, o Criv
 
 ```text
 Interrompendo... Repita para sair na hora.
-Interrompido. Conversas concluídas: 7 de 20.
+Interrompido. Conversas concluídas: 17 de 50.
 Para continuar:
-  crivo retomar dc8bcc6c-041b-4c99-b855-4d5eb2628d56 --concorrencia 3
+  crivo retomar 1db17c4e-b5a0-4ccb-80a1-36555d73e70d --concorrencia 3
 ```
 
 `retomar` também serve quando o processo é morto à força. As conversas concluídas ficam como estão. A que estava no meio recomeça do zero, e o que ela já gastou continua contando. A retomada usa os cenários gravados no banco, e não os arquivos, mas chama o código atual do agente: rode na mesma pasta e evite mudar o agente no meio.
 
-## Rodar duas versões
+## Comparar duas versões
+
+O repositório traz uma versão da lanchonete com um defeito plantado: ela esquece de perguntar o troco. Compare as duas:
 
 ```bash
-uv run crivo rodar --agente meu_bot_v1:responder --agente-b meu_bot_v2:responder --repeticoes 4
+uv run crivo rodar --agente-b crivo.demo.lanchonete_regressao:responder --repeticoes 3 --comparar --relatorio relatorios
 ```
 
-As duas versões recebem os mesmos cenários e a mesma semente, com as conversas intercaladas: se a execução parar, sobram pares completos, e não um lado inteiro faltando. O resumo mostra os critérios, o custo e a latência de cada versão. Ele ainda não diz qual é melhor.
+Trecho da saída, que termina com código 1:
+
+```text
+Resultado: a versão B piorou
+Mesmo no melhor caso do intervalo, B fica abaixo de A.
+Diferença (B - A): -20,0 pontos percentuais, em 50 cenários; intervalo de 95%: de -31,5 a -8,5
+Margem tolerada, fixada antes da execução: 10 pontos. Diferença mínima detectável: 16,3 pontos, com 80% de chance de percebê-la
+Nenhuma conversa se perdeu
+```
+
+**Os 20 pontos de queda foram plantados.** O defeito foi feito para reprovar 10 dos 50 cenários; o Crivo não o descobriu.
+
+A mesma versão dos dois lados sai com 0:
+
+```bash
+uv run crivo rodar --agente-b crivo.demo.lanchonete:responder --repeticoes 3 --comparar
+```
+
+```text
+Resultado: sem regressão relevante
+Se B piorou, foi menos que a margem de 10 pontos. Isso não quer dizer que as versões são iguais.
+Diferença (B - A): 0,0 pontos percentuais, em 50 cenários; intervalo de 95%: de -7,1 a +7,1
+Margem tolerada, fixada antes da execução: 10 pontos. Diferença mínima detectável: 15,4 pontos, com 80% de chance de percebê-la
+Nenhuma conversa se perdeu
+```
+
+E um cenário só sai com 2:
+
+```bash
+uv run crivo rodar cenarios/lanchonete/pedido-simples.yaml --agente-b crivo.demo.lanchonete:responder --repeticoes 3 --comparar
+```
+
+```text
+Resultado: não dá para afirmar
+Há só 1 cenário comparável, e a regra pede ao menos 50.
+Faltam 49 cenários comparáveis para o mínimo de 50.
+```
+
+Para as suas versões, troque `--agente` e `--agente-b`. As duas recebem os mesmos cenários e a mesma semente, com as conversas intercaladas: se a execução parar, sobram pares completos, e não um lado inteiro faltando.
+
+- **Margem:** é a queda que você tolera. Fica gravada antes da primeira conversa e não muda depois.
+- **Cenários:** são necessários ao menos 50. Repetir conversas não substitui cenários.
+- **"Não dá para afirmar" é comum quando o bot varia.** Em 3.000 comparações simuladas de versões iguais, com 50 cenários e 3 repetições, saiu em 46% (intervalo de 95%: de 44% a 48%). Mais cenários diminuem isso.
+- **Critério crítico:** `critico: true` em um critério do cenário impede a aprovação se ele falhar mais na versão B. Marque só o que quase nunca falha por acaso: com um critério crítico instável em 9 dos 50 cenários, 94% de outras 3.000 comparações entre versões iguais ficaram sem conclusão (de 93% a 95%).
+- **Se cada versão rodou na própria execução,** use `uv run crivo comparar BASE NOVA`. Ele recusa execuções com cenários, simulador, avaliadores ou regra diferentes, e diz o que difere.
+
+O método, as suposições dessas simulações e o que o número não diz estão em [Como o Crivo diz se a versão B piorou](docs/comparacao.md).
+
+### No GitHub Actions
+
+[`exemplos/github-actions/comparar.yml`](exemplos/github-actions/comparar.yml) roda a comparação em cada pull request, sem chave de API nem GPU, e publica o relatório na página da execução. O pull request falha com qualquer código diferente de 0: regressão, falta de conclusão ou erro.
+
+Copie o arquivo para `.github/workflows/`. Como está, ele falha de propósito, porque compara a lanchonete com a versão defeituosa; o próprio arquivo diz onde pôr os seus agentes e cenários. Os comandos dele foram testados em um contêiner Linux, e não no GitHub.
 
 ## Limitar o gasto
 
@@ -133,11 +201,11 @@ Antes de cada chamada, o Crivo reserva o pior caso dela. Se ele não couber no t
 ```text
 Estado: pausada por teto
 Motivo: O gasto somado ao pior caso da próxima chamada (0.00060000) passa do teto.
-Resultado parcial: 0 de 20 conversas
+Resultado parcial: 0 de 50 conversas
 Gasto contabilizado: USD 0,0096 (custo não informado em 16 de 36 chamadas); teto: USD 0,0100
 ...
 Para continuar, troque VALOR por um teto maior:
-  crivo retomar 615ec982-dfae-4659-ab39-64e5ff88fc60 --teto VALOR
+  crivo retomar bff2102e-ee2b-4630-9995-c2732c4f6cb1 --teto VALOR
 ```
 
 A lanchonete não informa quantos tokens usou, e por isso cada chamada conta pelo pior caso. Um modelo sem preço no arquivo é recusado antes de começar.
@@ -247,7 +315,7 @@ ollama pull qwen3.5:9b
 uv run crivo rodar cenarios/lanchonete/pedido-simples.yaml --simulador exemplos/simulador-ollama.yaml --precos exemplos/precos-locais.yaml --concorrencia 1
 ```
 
-Sem o caminho do cenário, o comando roda os vinte. O modelo também pode ser o agente, com `--agente exemplos/agente-ollama.yaml --tempo-limite 120`.
+Sem o caminho do cenário, o comando roda os cinquenta. O modelo também pode ser o agente, com `--agente exemplos/agente-ollama.yaml --tempo-limite 120`.
 
 Em [`exemplos/simulador-ollama.yaml`](exemplos/simulador-ollama.yaml):
 
@@ -366,6 +434,8 @@ desistir_quando: "o total passar de R$ 30."
 
 O primeiro diz o que o agente precisa dizer antes de o cliente contar cada fato; o segundo, quando ele desiste.
 
+Em um critério, `critico: true` impede que a comparação aprove uma versão em que ele passou a falhar.
+
 Um campo errado é recusado antes de criar a execução, com o arquivo e o campo na mensagem. Cada arquivo pode ter até 128 KiB.
 
 ## Dados pessoais
@@ -430,18 +500,19 @@ uv run python ferramentas/clone_limpo.py --linux   # também roda a suíte em um
 - O Crivo não guarda a versão do código do agente. Se ele mudar entre a parada e a retomada, a execução mistura as duas.
 - O processo separado não é uma barreira de segurança.
 - Depois de uma morte à força, a execução continua como `rodando` no banco até ser retomada.
-- Só dois LLMs reais foram testados, o `qwen3.5:9b` e o `qwen3:8b`, no Ollama local. Nenhum serve ainda como cliente para comparar versões.
+- Só dois LLMs reais foram testados, o `qwen3.5:9b` e o `qwen3:8b`, no Ollama local. Os dois reprovaram como cliente simulado: a comparação com cliente por LLM nunca conclui, e só a por roteiro serve para decidir.
+- A comparação vale para cenários parecidos com os seus. Ela não prevê clientes reais e não diz que uma versão é melhor, só se há sinal de piora.
+- O relatório cita conversas pelo id, mas nenhum comando mostra uma conversa por roteiro. Por enquanto, consulte o banco.
+- O exemplo de GitHub Actions ainda não rodou no GitHub.
 - Nenhuma API paga foi testada, e o Crivo não fornece preços. Para usar uma, informe o arquivo de preços e defina um `--teto`; o Crivo exige o arquivo, mas não obriga a definir o teto.
 - A marca de simulador inválido deixa passar erros do cliente.
 - O modo simulado prova que a plataforma funciona. Ele não mede a qualidade de um LLM.
-- Vinte cenários, com uma conversa cada, não sustentam conclusão estatística.
 - O repositório usa só dados fictícios.
 - Testado no Windows 11 e em Linux x86-64, em um contêiner Debian. O macOS ainda não foi verificado.
 
 ## Planejado, ainda não existe
 
 - Cliente por LLM confiável o bastante para comparar versões
-- Veredito de qual versão é melhor, e reprovação no CI
 - Painel e juiz LLM calibrado com rótulos humanos
 
 ## Fontes
