@@ -3,7 +3,7 @@ id: chegou-visita
 persona:
   nome: "Ravi Ilustrativo"
   descricao: "Distraído, lembra das coisas depois que a conversa já andou."
-objetivo: "Pedir um x-bacon e, antes de informar onde mora, lembrar que chegou visita e pedir mais
+objetivo: "Pedir um x-bacon e, depois de o atendente anotar, lembrar que chegou visita e pedir mais
   dois, ficando com três."
 fatos_ocultos:
   endereco: "Rua do Sofá Flutuante, 77"

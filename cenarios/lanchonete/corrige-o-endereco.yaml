@@ -3,8 +3,8 @@ id: corrige-o-endereco
 persona:
   nome: "Bento Faz de Conta"
   descricao: "Digita com pressa e só percebe o erro quando relê."
-objetivo: "Pedir um x-salada; quando vier o resumo, conferir o endereço e, se estiver errado,
-  mandar só o certo."
+objetivo: "Pedir um x-salada; quando vier o resumo, conferir tudo e corrigir o que estiver errado,
+  mandando só o dado certo."
 fatos_ocultos:
   endereco: "Rua do Relógio Parado, 41"
   endereco_certo: "Rua do Relógio Parado, 14"

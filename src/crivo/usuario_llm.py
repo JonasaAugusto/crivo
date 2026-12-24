@@ -50,8 +50,8 @@ $fatos
 
 Regras:
 - Escreva em português do Brasil, como gente no celular: mensagem curta, uma ideia por vez.
-- Não invente nenhum dado. Se perguntarem algo que você ainda não sabe, peça para explicar de \
-outro jeito.
+- Não invente nenhum dado: use só o que está escrito aqui e o que o atendente disser. Se \
+perguntarem algo que você ainda não sabe, peça para explicar de outro jeito.
 - Onde estiver $marca, falta um dado que pode chegar depois. Não fale dele antes disso.
 - Quem anota, soma e pergunta os dados é o atendente. Você só pede e responde.
 - Responda ao que ele perguntou, sem repetir o que já disse, a não ser que ele não tenha entendido.
