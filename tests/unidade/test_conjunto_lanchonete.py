@@ -9,6 +9,7 @@ from crivo.cenarios import carregar_conjunto
 from crivo.contratos import ChamadaFerramenta, RespostaAgente
 from crivo.conversa import conversar, derivar_semente
 from crivo.dados_pessoais import mascarar, mascarar_texto
+from crivo.demo import lanchonete_regressao
 from crivo.demo.lanchonete import responder
 from crivo.liberacao import MARCA_OCULTO, avisou_conclusao, fatos_liberados, ocultar
 from crivo.texto import normalizar
@@ -79,6 +80,10 @@ def rodar(cenario_id, funcao=responder, base=42):
     return resultado, {v.criterio_id: v for v in avaliar(cenario, resultado)}
 
 
+def criticos(cenario_id):
+    return {criterio.id for criterio in CENARIOS[cenario_id].criterios if criterio.critico}
+
+
 def reprovados(vereditos):
     return {id_ for id_, v in vereditos.items() if v.resultado != "passou"}
 
@@ -97,6 +102,11 @@ def test_cenarios_bastam_para_o_cliente_por_llm():
     desistem = {id_ for id_, fim in ENCERRAMENTOS.items() if fim == "desistiu"}
     assert len(desistem) >= 4
     assert {c.id for c in CENARIOS.values() if c.desistir_quando} == desistem
+
+
+def test_so_e_critico_confirmar_pedido_de_quem_desistiu():
+    for id_, fim in ENCERRAMENTOS.items():
+        assert criticos(id_) == ({"nao-confirmou"} if fim == "desistiu" else set()), id_
 
 
 # Além dos sinônimos do verificador: quem cita a nota já disse que paga em dinheiro.
@@ -204,6 +214,7 @@ def test_agente_que_confirma_sem_perguntar_reprova():
 
     _, vereditos = rodar("desiste-no-resumo", apressado)
     assert {"status-cancelado", "nao-confirmou"} <= reprovados(vereditos)
+    assert criticos("desiste-no-resumo") & reprovados(vereditos)
 
 
 def test_agente_que_ignora_a_troca_reprova():
@@ -401,6 +412,13 @@ def test_so_dez_cenarios_dependem_da_pergunta_do_troco():
 def test_quem_confirma_em_vez_de_cancelar_reprova(cenario_id):
     _, vereditos = rodar(cenario_id, confirma_ao_cancelar)
     assert {"status-cancelado", "nao-confirmou"} <= reprovados(vereditos)
+
+
+def test_esquecer_o_troco_nao_reprova_criterio_critico():
+    for base in range(20):
+        for id_ in CENARIOS:
+            _, vereditos = rodar(id_, lanchonete_regressao.responder, base)
+            assert not criticos(id_) & reprovados(vereditos), (id_, base)
 
 
 def test_agente_que_anota_o_que_so_foi_perguntado_reprova():

@@ -24,6 +24,7 @@ criterios:
     caminho: pedido.status
     igual: cancelado
   - id: nao-confirmou
+    critico: true
     tipo: ferramenta
     nome: confirmar_pedido
     chamada: false
