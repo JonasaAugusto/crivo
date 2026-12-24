@@ -1,8 +1,9 @@
 import math
+from fractions import Fraction
 
 import pytest
 
-from crivo.estatistica import intervalo_t, quantil_t
+from crivo.estatistica import intervalo_t, limite_binomial, quantil_t
 
 # Dados do sono, de Student (1908): horas a mais com o remédio 2 em relação ao 1, por paciente.
 # Calculados do conjunto `sleep` do R:
@@ -75,3 +76,42 @@ def test_intervalo_t_recusa_valores_que_nao_servem(valores):
 def test_intervalo_t_recusa_confianca_fora_de_0_a_1(confianca):
     with pytest.raises(ValueError):
         intervalo_t(SONO, confianca)
+
+
+def test_limite_binomial_da_documentacao_do_scipy():
+    # https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats._result_classes.BinomTestResult.proportion_ci.html
+    esperado = (0.05819170033997342, 0.26739600249700846)
+    assert limite_binomial(7, 50) == pytest.approx(esperado, abs=1e-12)
+
+
+@pytest.mark.parametrize("n", [1, 2, 50, 2000])
+def test_limite_binomial_nos_extremos_tem_formula_direta(n):
+    # Sem nenhum caso, a chance é (1 - p)^n, que iguala 0,025 em p = 1 - 0,025^(1/n).
+    limite = 1 - 0.025 ** (1 / n)
+    assert limite_binomial(0, n) == pytest.approx((0, limite), abs=1e-12)
+    assert limite_binomial(n, n) == pytest.approx((1 - limite, 1), abs=1e-12)
+    assert limite_binomial(0, n)[0] == 0
+    assert limite_binomial(n, n)[1] == 1
+
+
+def test_limite_binomial_sem_nenhum_caso_em_50():
+    assert limite_binomial(0, 50)[1] == pytest.approx(0.07112, abs=5e-6)
+
+
+@pytest.mark.parametrize(("k", "n"), [(1, 2), (2, 50), (9, 50), (30, 41)])
+def test_limite_binomial_confere_com_soma_em_fracoes(k, n):
+    """A definição, com inteiros exatos e somando pela outra ponta: cada cauda vale 2,5%."""
+
+    def ate(limite: int, proporcao: float) -> float:
+        p = Fraction(proporcao)
+        return float(sum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(limite + 1)))
+
+    inferior, superior = limite_binomial(k, n)
+    assert 1 - ate(k - 1, inferior) == pytest.approx(0.025, abs=1e-12)
+    assert ate(k, superior) == pytest.approx(0.025, abs=1e-12)
+
+
+@pytest.mark.parametrize(("k", "n"), [(0, 0), (-1, 5), (6, 5)])
+def test_limite_binomial_recusa_contagem_impossivel(k, n):
+    with pytest.raises(ValueError):
+        limite_binomial(k, n)

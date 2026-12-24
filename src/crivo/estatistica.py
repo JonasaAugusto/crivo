@@ -79,3 +79,35 @@ def intervalo_t(valores: Sequence[float], confianca: float = 0.95) -> tuple[floa
     media = fmean(lista)
     margem = quantil_t((1 + confianca) / 2, len(lista) - 1) * stdev(lista) / math.sqrt(len(lista))
     return media - margem, media + margem
+
+
+def _proporcao_com_cauda(k: int, n: int, alvo: float) -> float:
+    """Proporção em que P(X >= k), em n casos, chega ao alvo. A chance cresce com ela."""
+    # Os logaritmos evitam estouro com n grande.
+    combinacoes = [(i, math.log(math.comb(n, i))) for i in range(k, n + 1)]
+
+    def cauda(p: float) -> float:
+        sim, nao = math.log(p), math.log1p(-p)
+        return math.fsum(math.exp(c + i * sim + (n - i) * nao) for i, c in combinacoes)
+
+    menor, maior = 0.0, 1.0
+    for _ in range(_PASSOS_BISSECAO):
+        meio = (menor + maior) / 2
+        if cauda(meio) < alvo:
+            menor = meio
+        else:
+            maior = meio
+    return (menor + maior) / 2
+
+
+@lru_cache(maxsize=1024)
+def limite_binomial(k: int, n: int, confianca: float = 0.95) -> tuple[float, float]:
+    """Limites exatos de Clopper e Pearson (1934) para a proporção, com k casos em n."""
+    if n < 1 or not 0 <= k <= n:
+        raise ValueError(f"São necessários n de 1 em diante e k de 0 a n: k={k}, n={n}")
+    _conferir_probabilidade(confianca, "A confiança")
+    cauda = (1 - confianca) / 2
+    inferior = 0.0 if k == 0 else _proporcao_com_cauda(k, n, cauda)
+    # P(X <= k) = cauda é o mesmo que P(X >= k + 1) = 1 - cauda.
+    superior = 1.0 if k == n else _proporcao_com_cauda(k + 1, n, 1 - cauda)
+    return inferior, superior
