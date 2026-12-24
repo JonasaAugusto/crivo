@@ -1,0 +1,7 @@
+{% extends "comparacoes/base.html" %}
+{% from "comparacoes/partes.html" import veredito_e_frases %}
+{% block titulo %}Comparação incompleta{% endblock %}
+{% block corpo %}
+{{ veredito_e_frases(veredito, titulo, destaques, frases) }}
+<p>O andamento está na página de cada execução, nos links acima.</p>
+{% endblock %}

@@ -1,0 +1,61 @@
+{# Pedaços das telas de comparação. #}
+
+{% macro ficha(versoes) %}
+<dl class="versoes">
+{% for v in versoes %}
+<div><dt>Versão {{ v.lado }}</dt><dd><code>{{ v.agente }}</code> · <a href="{{ v.execucao }}">execução de {{ v.lado }}</a></dd></div>
+{% endfor %}
+</dl>
+{%- endmacro %}
+
+{% macro caixas(destaques) %}
+{% for partes in destaques %}
+<div class="caixa"><p><strong>{{ partes[0] }}{% if partes|length > 1 %}:</strong> {{ partes[1] }}{% else %}</strong>{% endif %}</p></div>
+{% endfor %}
+{%- endmacro %}
+
+{% macro veredito_e_frases(veredito, titulo, destaques, frases) %}
+<section class="veredito {{ veredito }}" aria-labelledby="resultado">
+<h2 id="resultado"><span aria-hidden="true">{{ {"regressao": "✕", "sem_regressao_relevante": "✓", "inconclusivo": "?"}[veredito] }}</span> {{ titulo }}</h2>
+{{ caixas(destaques) }}
+{% for frase in frases %}
+<p>{{ frase }}</p>
+{% endfor %}
+</section>
+{%- endmacro %}
+
+{% macro falha(c) %}
+<li class="falha{{ "" if c.impede else " nao-impede" }}">
+<p><strong>{{ c.tipo }}</strong>: cenário <code>{{ c.cenario }}</code>, critério <code>{{ c.criterio }}</code>, {{ c.vezes }}.</p>
+<p>Evidência: <q class="conversa">{{ c.evidencia }}</q></p>
+{% if c.porque %}
+<p>{{ c.porque }}</p>
+{% endif %}
+<p><a href="{{ c.endereco }}">Ler as conversas de A e B de {{ c.cenario }}, repetição {{ c.repeticao }}</a></p>
+</li>
+{%- endmacro %}
+
+{% macro tabela(cenarios, nome, situacao) %}
+<div class="rolagem" tabindex="0" role="region" aria-label="{{ nome }}">
+<table class="cenarios">
+<thead><tr><th scope="col">Cenário, com link para as conversas</th><th scope="col">Aprovadas em A</th><th scope="col">Aprovadas em B</th>{% if situacao %}<th scope="col">Situação</th>{% endif %}</tr></thead>
+<tbody>
+{% for c in cenarios %}
+<tr><th scope="row"><a href="{{ c.endereco }}">{{ c.nome }}</a> <span class="apoio">repetição {{ c.repeticao }}</span></th><td>{{ c.a }}</td><td>{{ c.b }}</td>{% if situacao %}<td>{{ c.situacao }}</td>{% endif %}</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{%- endmacro %}
+
+{# Quem se apoia neste ponto da conversa para o veredito. #}
+{% macro provas(vereditos) %}
+{% from "partes.html" import resultado %}
+{% if vereditos %}
+<ul class="provas">
+{% for v in vereditos %}
+<li>Prova do critério <code>{{ v.criterio|texto }}</code>: {{ resultado(v.resultado) }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{%- endmacro %}

@@ -1,0 +1,102 @@
+{% extends "comparacoes/base.html" %}
+{% from "comparacoes/partes.html" import falha, tabela, veredito_e_frases %}
+{% block titulo %}Comparação entre versões{% endblock %}
+{% block corpo %}
+<section class="{{ "criticas" if criticas else "sem-criticas" }}" aria-labelledby="criticas">
+<h2 id="criticas">{% if criticas %}<span aria-hidden="true">!</span> {% endif %}{{ titulo_criticas }}</h2>
+{% if criticas %}
+{% if ler_primeiro %}
+<p><strong>{{ ler_primeiro }}</strong></p>
+{% endif %}
+<p>{{ aviso_criticas }}</p>
+<ul>
+{% for c in criticas %}
+{{ falha(c) }}
+{% endfor %}
+</ul>
+{% if mais_criticas %}
+<details>
+<summary>Mais falhas críticas: {{ mais_criticas|length }}</summary>
+<ul>
+{% for c in mais_criticas %}
+{{ falha(c) }}
+{% endfor %}
+</ul>
+</details>
+{% endif %}
+{% endif %}
+</section>
+{{ veredito_e_frases(veredito, titulo, destaques, frases) }}
+<section aria-labelledby="acerto">
+<h2 id="acerto">Acerto de A e B</h2>
+<div class="acerto">
+<div>
+<div class="rolagem">
+<table>
+<thead><tr><th scope="col">Versão</th><th scope="col">Aprovadas</th><th scope="col">Perdidas</th></tr></thead>
+<tbody>
+{% for l in lados %}
+<tr><th scope="row">{{ l.lado }}</th><td>{{ l.aprovadas }}</td><td>{{ l.perdidas }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<ul class="numeros">
+{% for linha in numeros %}
+<li>{{ linha }}</li>
+{% endfor %}
+</ul>
+</div>
+{% if grafico %}
+<div class="papel">
+{% include "comparacoes/grafico.html" %}
+</div>
+{% endif %}
+</div>
+{% if fora %}
+<p>Fora da conta, sem conversa que valha em um dos lados: {% for nome in fora %}<code>{{ nome }}</code>{{ ", " if not loop.last else "." }}{% endfor %}</p>
+{% endif %}
+</section>
+<section aria-labelledby="pioraram">
+<h2 id="pioraram">Cenários que pioraram: {{ pioraram|length }} de {{ total_cenarios }}</h2>
+{% if pioraram %}
+<p>São poucas conversas por cenário, e um deles sozinho não prova regressão. O link abre a repetição que melhor mostra a queda.</p>
+{{ tabela(pioraram, "Cenários que pioraram", false) }}
+{% else %}
+<p>Nenhum cenário teve menos conversas aprovadas em B, em proporção.</p>
+{% endif %}
+{% if outros %}
+<details>
+<summary>Os outros cenários: {{ outros|length }}</summary>
+{{ tabela(outros, "Os outros cenários", true) }}
+</details>
+{% endif %}
+</section>
+<section aria-labelledby="medidas">
+<h2 id="medidas">Outras medidas</h2>
+{% if medidas %}
+<div class="rolagem" tabindex="0" role="region" aria-label="Outras medidas">
+<table class="medidas">
+<thead><tr><th scope="col">Medida</th><th scope="col">Cenários</th><th scope="col">A</th><th scope="col">B</th><th scope="col">Diferença (B - A)</th><th scope="col">Intervalo de 95%</th><th scope="col">p ajustado</th></tr></thead>
+<tbody>
+{% for nome, celulas in medidas %}
+<tr><th scope="row">{{ nome }}</th>{% for celula in celulas %}<td>{{ celula }}</td>{% endfor %}</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+{% if sem_numero %}
+<p>Em um cenário só, e por isso sem intervalo nem número: {{ sem_numero|join(", ") }}.</p>
+{% endif %}
+<p class="apoio">{{ nota_medidas }}</p>
+</section>
+<section aria-labelledby="como-ler">
+<h2 id="como-ler">Como ler</h2>
+<ul>
+{% for linha in como_ler %}
+<li>{{ linha }}</li>
+{% endfor %}
+</ul>
+</section>
+{% endblock %}

@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% from "comparacoes/partes.html" import ficha %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/comparacoes.css">{% endblock %}
+{% block conteudo %}
+<p class="voltar">{% if voltar %}<a href="{{ voltar }}">Voltar à comparação</a>{% else %}<a href="/">Execuções</a>{% endif %}</p>
+<h1>{% block nome %}Comparação entre versões{% endblock %}</h1>
+{{ ficha(versoes) }}
+{% block corpo %}{% endblock %}
+{% endblock %}

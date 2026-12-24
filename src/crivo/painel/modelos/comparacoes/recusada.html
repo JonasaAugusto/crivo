@@ -1,0 +1,18 @@
+{% extends "comparacoes/base.html" %}
+{% block titulo %}Não dá para comparar{% endblock %}
+{% block corpo %}
+<section class="veredito" aria-labelledby="recusa">
+<h2 id="recusa">Não dá para comparar</h2>
+{% if diferencas %}
+<p>Os dois lados não se comparam. O que é diferente, além do agente:</p>
+<ul>
+{% for diferenca in diferencas %}
+<li>{% for parte in diferenca.split("`") %}{% if loop.index is even %}<code>{{ parte|texto }}</code>{% else %}{{ parte|texto }}{% endif %}{% endfor %}</li>
+{% endfor %}
+</ul>
+<p>Rode as duas versões com os mesmos cenários e as mesmas opções.</p>
+{% else %}
+<p>{{ mensagem|texto }}</p>
+{% endif %}
+</section>
+{% endblock %}

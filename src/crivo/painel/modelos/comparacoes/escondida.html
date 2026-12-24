@@ -1,0 +1,6 @@
+{% extends "comparacoes/base.html" %}
+{% from "partes.html" import nao_lida %}
+{% block titulo %}Comparação escondida{% endblock %}
+{% block corpo %}
+{{ nao_lida(mostrar) }}
+{% endblock %}

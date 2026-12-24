@@ -1,0 +1,26 @@
+{# Cada elemento tem forma e nome próprios: nada depende da cor. #}
+{% macro rotulo(x, y, texto) %}
+<text x="{{ x + 5 if x < 240 else x - 5 }}" y="{{ y }}" text-anchor="{{ "start" if x < 240 else "end" }}">{{ texto }}</text>
+{%- endmacro %}
+<svg class="grafico" viewBox="0 0 480 158" role="img" aria-labelledby="grafico-titulo grafico-texto">
+<title id="grafico-titulo">Diferença entre B e A, com o intervalo de 95%</title>
+<desc id="grafico-texto">{{ numeros[0] }}. {{ numeros[1] }}.</desc>
+<line class="eixo" x1="20" x2="460" y1="112" y2="112"/>
+{% for x, texto in grafico.marcas %}
+<line class="eixo" x1="{{ x }}" x2="{{ x }}" y1="112" y2="117"/>
+<text x="{{ x }}" y="131" text-anchor="middle">{{ texto }}</text>
+{% endfor %}
+<line class="zero" x1="{{ grafico.zero }}" x2="{{ grafico.zero }}" y1="4" y2="112"/>
+{{ rotulo(grafico.zero, 15, "zero: sem diferença") }}
+{% if grafico.margem is not none %}
+<line class="margem" x1="{{ grafico.margem }}" x2="{{ grafico.margem }}" y1="24" y2="112"/>
+{{ rotulo(grafico.margem, 35, "margem tolerada") }}
+{% endif %}
+<line class="intervalo" x1="{{ grafico.inferior }}" x2="{{ grafico.superior }}" y1="76" y2="76"/>
+<line class="intervalo" x1="{{ grafico.inferior }}" x2="{{ grafico.inferior }}" y1="65" y2="87"/>
+<line class="intervalo" x1="{{ grafico.superior }}" x2="{{ grafico.superior }}" y1="65" y2="87"/>
+<circle class="ponto" cx="{{ grafico.diferenca }}" cy="76" r="7"/>
+<text x="20" y="152">← B pior</text>
+<text x="240" y="152" text-anchor="middle">pontos percentuais</text>
+<text x="460" y="152" text-anchor="end">B melhor →</text>
+</svg>
