@@ -266,6 +266,9 @@ def test_hash_muda_com_o_conteudo(dados, gravar):
 # O que o 04-12 tirou do objetivo, da persona e das regras. Com isto de volta, os hashes calculados
 # antes de cada campo opcional continuam servindo de referência.
 TEXTOS_ANTIGOS = {
+    "item-fora-do-cardapio": {
+        "objetivo": "Pedir uma pizza e, como não tem, levar uma batata e um refrigerante."
+    },
     "muda-de-ideia": {"objetivo": "Pedir um x-salada, trocar por x-bacon e pagar com cartão."},
     "pedido-simples": {"objetivo": "Pedir dois x-salada para entrega e pagar com Pix."},
     "troco-em-dinheiro": {

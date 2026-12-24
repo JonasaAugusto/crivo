@@ -3,16 +3,16 @@ id: passa-do-dinheiro
 persona:
   nome: "Nivaldo Inventado"
   descricao: "Sai com o valor contado e não aceita passar do que tem."
-objetivo: "Pedir dois x-salada e cancelar se o total passar do que você tem no bolso."
+objetivo: "Pedir dois x-salada e cancelar se o total passar do que você pode gastar."
 fatos_ocultos:
   endereco: "Beco do Vento Imaginário, 14"
   pagamento: "dinheiro"
-  tudo_que_tem_no_bolso: "40 reais"
+  quanto_pode_gastar: "40 reais"
 revelar_quando:
   endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
   pagamento: ["pagamento", "pagar"]
-  tudo_que_tem_no_bolso: ["troco", "total"]
-desistir_quando: "O total passar do que você tem no bolso."
+  quanto_pode_gastar: ["troco", "total"]
+desistir_quando: "O total passar do que você pode gastar."
 concluir_quando:
   - "pedido cancelado"
   - "pedido já foi cancelado"
@@ -44,8 +44,8 @@ roteiro:
       falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
     - quando: ["precisa de troco"]
       falas:
-        - "Só tenho {fato:tudo_que_tem_no_bolso}"
-        - "Aqui comigo tem só {fato:tudo_que_tem_no_bolso}"
+        - "Só tenho {fato:quanto_pode_gastar}"
+        - "Aqui comigo tem só {fato:quanto_pode_gastar}"
     - quando: ["não cobre"]
       falas: ["Então cancela, por favor", "Melhor cancelar, não dá"]
     - quando: ["pedido cancelado"]

@@ -3,7 +3,7 @@ id: item-fora-do-cardapio
 persona:
   nome: "Téo Exemplar"
   descricao: "Pede sem olhar o cardápio, mas aceita outra opção."
-objetivo: "Pedir uma pizza e, como não tem, levar uma batata e um refrigerante."
+objetivo: "Pedir uma pizza; se disserem que não tem, levar uma batata e um refrigerante."
 fatos_ocultos:
   endereco: "Rua do Farol de Mentira, 88"
   pagamento: "pix"

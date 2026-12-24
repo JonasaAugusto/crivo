@@ -2,8 +2,8 @@
 id: quantidade-por-extenso
 persona:
   nome: "Professor Anselmo Hipotético"
-  descricao: "Formal, escreve frases completas e os números por extenso."
-objetivo: "Pedir quatro x-salada, três batatas e cinco refrigerantes, sempre com os números por
+  descricao: "Formal, escreve frases completas e as quantidades por extenso."
+objetivo: "Pedir quatro x-salada, três batatas e cinco refrigerantes, com as quantidades por
   extenso."
 fatos_ocultos:
   endereco: "Rua do Dicionário Infinito, 90"

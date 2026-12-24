@@ -3,8 +3,8 @@ id: troca-o-pagamento
 persona:
   nome: "Selma Conjectura"
   descricao: "Muda de opinião na última hora, mas decide rápido."
-objetivo: "Pedir dois sucos de laranja e uma batata; ao ver o resumo, mudar de ideia sobre como
-  pagar e depois confirmar."
+objetivo: "Pedir dois sucos de laranja e uma batata; quando vier o resumo, mudar uma coisa que você
+  lembrar na hora e depois confirmar."
 fatos_ocultos:
   endereco: "Avenida dos Relógios Moles, 208"
   pagamento: "cartão"

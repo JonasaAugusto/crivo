@@ -280,7 +280,7 @@ REVELAR = {
     "endereco": ["endereço"],
     "pagamento": ["forma de pagamento"],
     "troco": ["precisa de troco"],
-    "tudo_que_tem_no_bolso": ["precisa de troco"],
+    "quanto_pode_gastar": ["precisa de troco"],
     "novo_pagamento": ["posso confirmar"],
     "endereco_certo": ["posso confirmar"],
 }
