@@ -1,0 +1,53 @@
+# Dados fictícios.
+id: um-de-cada
+persona:
+  nome: "Crítica Gastronômica Fictícia"
+  descricao: "Quer provar tudo para comparar depois."
+objetivo: "Pedir um de cada item do cardápio; quando o atendente mostrar a lista, repetir os cinco
+  nomes."
+fatos_ocultos:
+  endereco: "Rua do Garfo Curioso, 5"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: refrigerante, quantidade: 1}
+      - {produto: suco-de-laranja, quantidade: 1}
+      - {produto: x-bacon, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2200 + 2600 + 1500 + 900 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 8400
+roteiro:
+  abertura:
+    - "Oi, quero um de cada item do cardápio"
+    - "Boa noite, me vê o cardápio inteiro, um de cada"
+  respostas:
+    - quando: ["o que vai querer"]
+      falas:
+        - "Um x-salada, um x-bacon, uma batata, um suco de laranja e um refrigerante"
+        - "Quero um x-bacon, um x-salada, um refrigerante, um suco e uma batata"
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Depois conto o que achei!"]
+      encerra: satisfeito

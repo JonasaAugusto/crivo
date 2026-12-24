@@ -1,0 +1,49 @@
+# Dados fictícios.
+id: lanche-da-equipe
+persona:
+  nome: "Mutirão do Bairro Fictício"
+  descricao: "Fecha a lista e ainda recebe pedidos de última hora."
+objetivo: "Pedir 10 x-salada e 10 refrigerantes; quando perguntarem se falta algo, trocar 2 dos
+  x-salada por 2 x-bacon."
+fatos_ocultos:
+  endereco: "Praça da Enxada de Papelão, 300"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 10}
+      - {produto: x-bacon, quantidade: 2}
+      - {produto: x-salada, quantidade: 8}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 8 x 2200 + 2 x 2600 + 10 x 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 30300
+roteiro:
+  abertura:
+    - "Bom dia, quero 10 x-salada e 10 refrigerantes"
+    - "Oi, é para o mutirão: 10 refrigerantes e 10 x-salada"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Tira 2 x-salada e coloca 2 x-bacon", "Troca 2 x-salada por 2 x-bacon"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["O mutirão agradece!"]
+      encerra: satisfeito

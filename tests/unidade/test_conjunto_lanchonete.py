@@ -37,6 +37,7 @@ ENCERRAMENTOS = {
     "festa-da-firma": "satisfeito",
     "imprevisto-no-meio": "desistiu",
     "item-fora-do-cardapio": "satisfeito",
+    "lanche-da-equipe": "satisfeito",
     "lembra-da-batata-no-endereco": "satisfeito",
     "muda-de-ideia": "satisfeito",
     "nota-de-cem": "satisfeito",
@@ -51,6 +52,7 @@ ENCERRAMENTOS = {
     "queria-outro-pagamento": "desistiu",
     "refrigerante-no-lugar-do-suco": "satisfeito",
     "sem-acento-nem-ponto": "satisfeito",
+    "so-bebidas": "satisfeito",
     "so-pesquisando-preco": "desistiu",
     "so-queria-sobremesa": "desistiu",
     "tira-item-no-resumo": "satisfeito",
@@ -63,6 +65,7 @@ ENCERRAMENTOS = {
     "troco-por-extenso": "satisfeito",
     "tudo-de-uma-vez": "satisfeito",
     "tudo-maiusculo": "satisfeito",
+    "um-de-cada": "satisfeito",
     "uma-palavra": "satisfeito",
     "vaquinha-dos-amigos": "satisfeito",
 }
@@ -88,7 +91,7 @@ def test_tabela_cobre_o_conjunto_e_os_tres_tipos():
 
 
 def test_cenarios_bastam_para_o_cliente_por_llm():
-    assert len(CENARIOS) >= 20
+    assert len(CENARIOS) == 50
     for cenario in CENARIOS.values():
         assert cenario.revelar_quando.keys() == cenario.fatos_ocultos.keys(), cenario.id
     desistem = {id_ for id_, fim in ENCERRAMENTOS.items() if fim == "desistiu"}
@@ -284,6 +287,7 @@ MUDAM = (
     "chegou-visita",
     "corrige-o-endereco",
     "diminui-a-quantidade",
+    "lanche-da-equipe",
     "lembra-da-batata-no-endereco",
     "muda-de-ideia",
     "pix-vira-dinheiro",

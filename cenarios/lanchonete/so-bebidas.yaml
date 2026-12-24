@@ -1,0 +1,45 @@
+# Dados fictícios.
+id: so-bebidas
+persona:
+  nome: "Grêmio da Sede Inventada"
+  descricao: "Já tem comida e cuida só do que falta para o encontro."
+objetivo: "Pedir seis refrigerantes e quatro sucos de laranja, e recusar comida se oferecerem."
+fatos_ocultos:
+  endereco: "Rua do Canudo Gigante, 140"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: refrigerante, quantidade: 6}
+      - {produto: suco-de-laranja, quantidade: 4}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 6 x 700 + 4 x 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 8300
+roteiro:
+  abertura:
+    - "Oi, quero seis refrigerantes e quatro sucos de laranja"
+    - "Boa tarde, me vê 4 sucos e 6 refrigerantes"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Nada para comer, obrigado", "Só as bebidas mesmo"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Matou a nossa sede, valeu!"]
+      encerra: satisfeito
