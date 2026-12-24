@@ -1,0 +1,11 @@
+# Cliente simulado por um modelo local no Ollama. Antes, baixe: ollama pull qwen3:8b
+tipo: openai
+url: http://127.0.0.1:11434/v1
+modelo: qwen3:8b
+max_entrada: 3500
+max_saida: 500
+contexto: 4096
+# Sem isto, o modelo gasta os tokens de saída raciocinando e a fala vem vazia ou cortada.
+raciocinio: none
+# Segundos por fala. A primeira demora mais, porque o Ollama ainda carrega o modelo.
+prazo: 120

@@ -7,3 +7,6 @@ modelos:
   qwen3.5:9b:
     entrada_por_milhao: 0
     saida_por_milhao: 0
+  qwen3:8b:
+    entrada_por_milhao: 0
+    saida_por_milhao: 0
