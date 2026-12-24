@@ -12,10 +12,11 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from crivo import cli, clientes_medidos
+from crivo.avisos import AVISO, AVISO_LLM
 from crivo.banco.modelos import Base, Conversa, Execucao, Tarefa, Veredito
 from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
 from crivo.cenarios import Cenario
-from crivo.cli import AVISO, AVISO_LLM, app
+from crivo.cli import app
 from crivo.cli_ptbr import executar_app
 from crivo.clientes_medidos import ClienteMedido
 from crivo.config_remota import carregar_simulador

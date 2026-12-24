@@ -5,7 +5,7 @@ import re
 import sys
 import traceback
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from decimal import Decimal
@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.avisos import escolher_aviso
 from crivo.banco.comparacao import ErroComparacao, carregar
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
 from crivo.banco.leitura import ErroLeitura, gravar, ler_respostas, preparar
@@ -64,12 +65,6 @@ from crivo.relatorio import Cabecalho, em_json, em_markdown, em_texto, sem_ordem
 from crivo.sinais import parada_ordenada
 from crivo.texto_resumo import _dinheiro, formatar_resumo
 
-AVISO = "Modo simulado: verifica a plataforma, não mede qualidade de LLM."
-AVISO_ROTEIRO = "Cliente por roteiro, sem LLM: as falas são fixas e não representam clientes reais."
-AVISO_LLM = (
-    "Cliente simulado por LLM: o resultado compara versões sob este simulador e não prevê o "
-    "sucesso com clientes reais."
-)
 CONCORRENCIA_PADRAO = 4
 PASTA_PADRAO = Path("cenarios/lanchonete")
 PASTA_LEITURAS = Path("leituras")  # ignorada pelo git
@@ -318,15 +313,6 @@ def _ler_lado(
     return LadoConfig(descrever(config), modelo, max_entrada, max_saida, config)
 
 
-def _escolher_aviso(agentes: Mapping[Lado, str], *, simulado: bool) -> str:
-    if not simulado:
-        return AVISO_LLM
-    # O endereço vem depois do tipo; em MODULO:FUNCAO não há espaço.
-    if any(agente.startswith("openai ") for agente in agentes.values()):
-        return AVISO_ROTEIRO
-    return AVISO
-
-
 def _anunciar_gasto(execucao: Resumo, teto: Decimal | None) -> None:
     """Diz o tamanho e o teto antes da primeira chamada que pode ser cobrada."""
     remoto = any(a.startswith(("http ", "openai ")) for a in execucao.agentes.values())
@@ -385,7 +371,7 @@ def _conduzir(
     _escrever()
     _escrever(formatar_resumo(_ler_resumo(motor, execucao.execucao_id)))
     _escrever()
-    _escrever(_escolher_aviso(execucao.agentes, simulado=execucao.modo != "llm"))
+    _escrever(escolher_aviso(execucao.agentes, simulado=execucao.modo != "llm"))
     if final.estado == "interrompida" and final.motivo == MOTIVO_USUARIO:
         _escrever(
             f"Interrompido. Conversas concluídas: {final.concluidas} de {final.total}.\n"
@@ -740,7 +726,7 @@ def _comparar(
         agentes=origem.agentes,
         repeticoes=origem.repeticoes,
         intercaladas=origem.intercaladas,
-        aviso=_escolher_aviso(origem.agentes, simulado=entrada.simulado),
+        aviso=escolher_aviso(origem.agentes, simulado=entrada.simulado),
         faltam_conversas=entrada.total - len(entrada.conversas),
         retomar=tuple(
             dict.fromkeys(

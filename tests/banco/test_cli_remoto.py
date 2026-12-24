@@ -11,9 +11,10 @@ import pytest
 from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
+from crivo.avisos import AVISO, AVISO_LLM, AVISO_ROTEIRO
 from crivo.banco.conexao import criar_motor
 from crivo.banco.modelos import Conversa
-from crivo.cli import AVISO, AVISO_LLM, AVISO_ROTEIRO, _conferir_segredo, app
+from crivo.cli import _conferir_segredo, app
 from crivo.cli_ptbr import executar_app
 from crivo.demo.servidor import criar_servidor
 
