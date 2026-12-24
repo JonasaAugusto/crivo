@@ -11,10 +11,13 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import Engine, select
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as EsperaEsgotada
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
+from crivo.banco.conexao import ErroBanco
 from crivo.banco.leitura import _limpar
 from crivo.banco.modelos import Execucao, RodadaRotulo, RotuloHumano
 from crivo.banco.rotulagem import (
@@ -56,6 +59,7 @@ _LIMITES = {
     "observacao": OBSERVACAO_MAXIMA,
     "quantidade": QUANTIDADE_MAXIMA,
 }
+_QUEDAS = (ErroBanco, OperationalError, InterfaceError, EsperaEsgotada)
 Campos = Annotated[dict[str, str], Depends(ler_formulario)]
 
 
@@ -73,19 +77,22 @@ def criar(request: Request, campos: Campos) -> Response:
         return _inicio(request, digitado, status=422, erros=erros)
     execucao = uuid.UUID(digitado["execucao"])
     try:
-        with Session(motor) as sessao, sessao.begin():
-            rodada = criar_rodada(
-                sessao,
-                execucao,
-                criterio=digitado["criterio"],
-                pergunta=digitado["pergunta"],
-                anotador=digitado["anotador"],
-                quantidade=int(digitado["quantidade"]),
-            )
-    except ErroRotulagem as erro:
-        repetida = _repetida(motor, execucao, digitado)
-        erros = {} if repetida else {"execucao": str(erro)}
-        return _inicio(request, digitado, status=422, erros=erros, repetida=repetida)
+        try:
+            with Session(motor) as sessao, sessao.begin():
+                rodada = criar_rodada(
+                    sessao,
+                    execucao,
+                    criterio=digitado["criterio"],
+                    pergunta=digitado["pergunta"],
+                    anotador=digitado["anotador"],
+                    quantidade=int(digitado["quantidade"]),
+                )
+        except ErroRotulagem as erro:
+            repetida = _repetida(motor, execucao, digitado)
+            erros = {} if repetida else {"execucao": str(erro)}
+            return _inicio(request, digitado, status=422, erros=erros, repetida=repetida)
+    except _QUEDAS:
+        return _inicio_sem_banco(request, digitado)
     return _ir(f"/rotular/{rodada}/1")
 
 
@@ -113,28 +120,44 @@ def responder(request: Request, rodada: uuid.UUID, ordem: int, campos: Campos) -
     resultado, observacao = campos.get("resultado", ""), campos.get("observacao", "")
     if not 1 <= ordem <= QUANTIDADE_MAXIMA:
         raise NaoEncontrado
-    with Session(request.app.state.motor) as sessao, sessao.begin():
-        # Quem responde a mesma conversa em outra aba espera aqui, e depois lê o que ficou.
-        sessao.execute(
-            select(RotuloHumano.ordem)
-            .where(RotuloHumano.rodada_id == rodada, RotuloHumano.ordem == ordem)
-            .with_for_update()
+    try:
+        with Session(request.app.state.motor) as sessao, sessao.begin():
+            # Quem responde a mesma conversa em outra aba espera aqui, e depois lê o que ficou.
+            sessao.execute(
+                select(RotuloHumano.ordem)
+                .where(RotuloHumano.rodada_id == rodada, RotuloHumano.ordem == ordem)
+                .with_for_update()
+            )
+            item = ler_item(sessao, rodada, ordem)
+            if item is None:
+                raise NaoEncontrado
+            gravada = (item.resultado, item.observacao or "")
+            # Igual ao que está gravado é clique duplo ou reenvio: não há o que fazer.
+            if gravada != (resultado, mascarar_texto(_limpar(observacao).strip())):
+                if item.resultado is not None and campos.get("visto") != _visto(item):
+                    return _conversa(
+                        request, item, resultado, observacao, status=409, conflito=True
+                    )
+                try:
+                    gravar_rotulo(sessao, rodada, ordem, resultado, observacao)
+                except ErroRotulagem as erro:
+                    campo = "resultado" if resultado not in RESPOSTAS else "observacao"
+                    return _conversa(
+                        request, item, resultado, observacao, status=422, erros={campo: str(erro)}
+                    )
+    except _QUEDAS:
+        return pagina(
+            request,
+            "rotulagem/queda.html",
+            status=503,
+            rodada=rodada,
+            ordem=ordem,
+            respostas=RESPOSTAS,
+            limites=_LIMITES,
+            resultado=resultado,
+            observacao=observacao,
+            visto=campos.get("visto", ""),
         )
-        item = ler_item(sessao, rodada, ordem)
-        if item is None:
-            raise NaoEncontrado
-        gravada = (item.resultado, item.observacao or "")
-        # Igual ao que está gravado é clique duplo ou reenvio: não há o que fazer.
-        if gravada != (resultado, mascarar_texto(_limpar(observacao).strip())):
-            if item.resultado is not None and campos.get("visto") != _visto(item):
-                return _conversa(request, item, resultado, observacao, status=409, conflito=True)
-            try:
-                gravar_rotulo(sessao, rodada, ordem, resultado, observacao)
-            except ErroRotulagem as erro:
-                campo = "resultado" if resultado not in RESPOSTAS else "observacao"
-                return _conversa(
-                    request, item, resultado, observacao, status=422, erros={campo: str(erro)}
-                )
     return _ir(f"/rotular/{rodada}")
 
 
@@ -231,18 +254,23 @@ def _inicio(
     erros: Mapping[str, str] | None = None,
     repetida: uuid.UUID | None = None,
 ) -> Response:
-    with Session(request.app.state.motor) as sessao:
-        lidas = listar_rodadas(sessao)
-        # Só data e id: o nome da execução e o do agente já diriam o que está em teste.
-        execucoes = [
-            (str(id_), f"{criada_em.astimezone():%d/%m/%Y às %H:%M} ({str(id_)[:8]})")
-            for id_, criada_em in sessao.execute(
-                select(Execucao.id, Execucao.criada_em)
-                .where(Execucao.estado == "concluida")
-                .order_by(Execucao.criada_em.desc(), Execucao.id)
-                .limit(EXECUCOES_MOSTRADAS)
-            )
-        ]
+    try:
+        with Session(request.app.state.motor) as sessao:
+            lidas = listar_rodadas(sessao)
+            # Só data e id: o nome da execução e o do agente já diriam o que está em teste.
+            execucoes = [
+                (str(id_), f"{criada_em.astimezone():%d/%m/%Y às %H:%M} ({str(id_)[:8]})")
+                for id_, criada_em in sessao.execute(
+                    select(Execucao.id, Execucao.criada_em)
+                    .where(Execucao.estado == "concluida")
+                    .order_by(Execucao.criada_em.desc(), Execucao.id)
+                    .limit(EXECUCOES_MOSTRADAS)
+                )
+            ]
+    except _QUEDAS:
+        if request.method != "POST":
+            raise
+        return _inicio_sem_banco(request, digitado)
     return _desenhar_inicio(
         request,
         digitado,
@@ -251,6 +279,22 @@ def _inicio(
         repetida=repetida,
         rodadas=lidas,
         execucoes=execucoes,
+        queda=False,
+    )
+
+
+def _inicio_sem_banco(request: Request, digitado: Mapping[str, str]) -> Response:
+    """O formulário com tudo o que foi digitado. Da lista de execuções, só resta a escolhida."""
+    escolhida = digitado["execucao"]
+    return _desenhar_inicio(
+        request,
+        digitado,
+        status=503,
+        erros={},
+        repetida=None,
+        rodadas=[],
+        execucoes=[(escolhida, f"a que você escolheu ({escolhida[:8]})")] if escolhida else [],
+        queda=True,
     )
 
 

@@ -48,6 +48,7 @@ legend { margin-bottom: .6rem; padding: 0; font-size: 1.1rem; line-height: 1.35;
 .opcao:has(:checked) { border-color: var(--ligacao); box-shadow: inset 0 0 0 1px var(--ligacao); }
 .opcao:has(:focus-visible) { outline: 3px solid var(--ligacao); outline-offset: 2px; }
 .opcao :focus-visible { outline: none; }
+.sozinha { max-width: 40rem; }
 .conflito { margin-bottom: 1.25rem; padding: .75rem 1rem; border: 2px solid var(--falhou); }
 .conflito p { margin: 0 0 .5rem; }
 .passos { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; margin-top: 1.5rem; }

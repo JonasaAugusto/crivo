@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% from "rotulagem/resposta.html" import respostas_e_observacao %}
+{% block titulo %}O banco não respondeu{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block conteudo %}
+<h1>O banco não respondeu</h1>
+<p role="alert">A resposta da conversa {{ ordem }} pode não ter sido gravada. O que você marcou e escreveu continua aqui: não feche esta página.</p>
+<p>Confira se o PostgreSQL está no ar, com <code>docker compose up -d --wait</code>, e grave de novo. Repetir o envio não grava duas vezes.</p>
+<form class="papel resposta sozinha" method="post" action="/rotular/{{ rodada }}/{{ ordem }}">
+<input type="hidden" name="visto" value="{{ visto }}">
+{{ respostas_e_observacao("Sua resposta para a conversa " ~ ordem, respostas, resultado, observacao, limites.observacao, {}) }}
+<button type="submit">Gravar de novo</button>
+</form>
+{% endblock %}

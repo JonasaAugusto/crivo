@@ -6,12 +6,13 @@ import threading
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import urlencode, urlsplit
 
 import pytest
-from sqlalchemy import Engine, event, select
+from sqlalchemy import Engine, event, make_url, select, text
 from sqlalchemy.orm import Session
 
 from crivo.banco.conexao import criar_motor
@@ -235,6 +236,23 @@ def gravados(motor) -> list[tuple]:
 def rodadas(motor) -> int:
     with Session(motor) as sessao:
         return len(sessao.scalars(select(RodadaRotulo.id)).all())
+
+
+@contextmanager
+def fora_do_ar(servidor: Engine, motor: Engine) -> Iterator[None]:
+    """O banco deste teste recusa conexão e derruba as abertas. Os outros continuam no ar."""
+    nome = make_url(motor.url).database
+    assert nome.startswith("crivo_teste_")
+    with servidor.execution_options(isolation_level="AUTOCOMMIT").connect() as conexao:
+        conexao.execute(text(f'ALTER DATABASE "{nome}" ALLOW_CONNECTIONS false'))
+        conexao.execute(
+            text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :nome"),
+            {"nome": nome},
+        )
+        try:
+            yield
+        finally:
+            conexao.execute(text(f'ALTER DATABASE "{nome}" ALLOW_CONNECTIONS true'))
 
 
 # Criar e continuar
@@ -597,6 +615,38 @@ def test_duas_abas_ao_mesmo_tempo_uma_grava_e_a_outra_e_avisada(endereco, banco)
     assert sorted(saidas.values()) == [303, 409, 409]
     (vencedor,) = [resultado for resultado, status in saidas.items() if status == 303]
     assert gravados(banco) == [(1, vencedor, None)]
+
+
+def test_banco_cai_ao_responder_e_nada_some_da_tela(endereco, banco, servidor):
+    rodada = criar(endereco, montar(banco))
+    campos = Tela(pedir(endereco, f"{rodada}/1").html).campos
+    campos |= {"resultado": "falhou", "observacao": f"Escrevi bastante.\n{HOSTIL}"}
+    with fora_do_ar(servidor, banco):
+        resposta = pedir(endereco, f"{rodada}/1", campos)
+        assert pedir(endereco, f"{rodada}/1").status == 503
+    tela = Tela(resposta.html)
+    assert resposta.status == 503 and "O banco não respondeu" in tela.texto
+    assert tela.campos == campos
+    assert len(tela.todos("script")) == 1 and not tela.todos("img")
+    assert [f["action"] for f in tela.todos("form")] == [f"{rodada}/1"]
+    assert gravados(banco) == []
+    assert pedir(endereco, f"{rodada}/1", tela.campos).status == 303
+    ((_, resultado, observacao),) = gravados(banco)
+    assert resultado == "falhou" and observacao.startswith("Escrevi bastante.\n<script>")
+
+
+def test_banco_cai_ao_criar_e_nada_some_da_tela(endereco, banco, servidor):
+    execucao = montar(banco)
+    campos = nova(execucao, pergunta="Pergunta longa que deu trabalho?")
+    with fora_do_ar(servidor, banco):
+        boa = pedir(endereco, "/rotular", campos)
+        com_erro = pedir(endereco, "/rotular", campos | {"criterio": "Com Espaço"})
+        assert pedir(endereco, "/rotular").status == 503
+    assert (boa.status, com_erro.status) == (503, 503)
+    assert Tela(boa.html).campos == campos
+    assert Tela(com_erro.html).campos == campos | {"criterio": "Com Espaço"}
+    assert rodadas(banco) == 0
+    assert pedir(endereco, "/rotular", Tela(boa.html).campos).status == 303
 
 
 def test_texto_hostil_aparece_como_texto(endereco, banco):

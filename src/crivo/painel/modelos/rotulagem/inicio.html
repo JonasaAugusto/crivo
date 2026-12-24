@@ -1,12 +1,17 @@
 {% extends "base.html" %}
 {% macro erro(campo) %}{% if erros[campo] is defined %}<p class="erro-campo" id="erro-{{ campo }}">{{ erros[campo] }}</p>{% endif %}{% endmacro %}
 {% macro ligado(campo) %} aria-describedby="ajuda-{{ campo }}{% if erros[campo] is defined %} erro-{{ campo }}{% endif %}"{% if erros[campo] is defined %} aria-invalid="true"{% if campo == (erros|list)[0] %} autofocus{% endif %}{% endif %}{% endmacro %}
-{% block titulo %}{% if erros or repetida %}Rodada não criada{% else %}Rotular{% endif %}{% endblock %}
+{% block titulo %}{% if erros or repetida or queda %}Rodada não criada{% else %}Rotular{% endif %}{% endblock %}
 {% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
 {% block conteudo %}
 <h1>Rotular conversas</h1>
 <p>Você lê conversas de teste e responde a uma pergunta sobre cada uma, sem saber de qual versão do atendente ela é. As respostas servem para conferir a avaliação automática.</p>
-{% if repetida %}
+{% if queda %}
+<div class="papel recado" role="alert">
+<p><strong>O banco não respondeu.</strong> A rodada pode não ter sido criada. O que você preencheu continua abaixo.</p>
+<p>Confira se o PostgreSQL está no ar, com <code>docker compose up -d --wait</code>, e envie de novo. Se ela já tiver sido criada, a tela leva você até ela.</p>
+</div>
+{% elif repetida %}
 <div class="papel recado" role="alert">
 <p><strong>Esta rodada já existe.</strong> {{ digitado.anotador }} já responde ao critério {{ digitado.criterio }} nesta execução. Nada foi criado.</p>
 <p><a class="botao" href="/rotular/{{ repetida }}">Continuar a rodada</a></p>
@@ -35,7 +40,7 @@
 {% endif %}
 <section aria-labelledby="nova">
 <h2 id="nova">Rodada nova</h2>
-{% if execucoes %}
+{% if execucoes or queda %}
 <div class="antes">
 <div class="papel combinado">
 <h3>Antes de começar</h3>
