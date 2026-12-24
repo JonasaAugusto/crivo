@@ -110,6 +110,13 @@ leitura = typer.Typer(
     rich_markup_mode=None,
 )
 app.add_typer(leitura, name="leitura")
+juiz = typer.Typer(
+    cls=Grupo,
+    help="Avaliação das conversas por um modelo local.",
+    no_args_is_help=True,
+    rich_markup_mode=None,
+)
+app.add_typer(juiz, name="juiz")
 
 
 def _escrever(texto: str = "", *, erro: bool = False) -> None:
@@ -849,3 +856,7 @@ def principal() -> None:
     for saida in (sys.stdout, sys.stderr):
         saida.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(executar_app(app))
+
+
+# No fim, porque os comandos do juiz usam o que está acima.
+import crivo.cli_juiz  # noqa: E402, F401
