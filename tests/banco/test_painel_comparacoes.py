@@ -373,6 +373,13 @@ def test_acerto_custo_e_latencia(endereco, banco):
     assert not re.search("aprovad|reprovad|Passou|Falhou", medidas.split("Como ler")[0])
 
 
+def test_cada_medida_leva_o_nome_da_coluna_para_a_tela_estreita(endereco, banco):
+    resposta = abrir(endereco, base=gravar(banco, quantos=5))
+    colunas = ["Cenários", "A", "B", "Diferença (B - A)", "Intervalo de 95%", "p ajustado"]
+    nomes = [a["data-coluna"] for nome, a in resposta.etiquetas if "data-coluna" in a]
+    assert nomes and nomes == colunas * (len(nomes) // 6)
+
+
 def test_dado_que_falta_nunca_vira_zero(endereco, banco):
     texto = abrir(endereco, base=gravar(banco)).texto
     for medida in ("custo do agente por conversa", "latência média do agente"):

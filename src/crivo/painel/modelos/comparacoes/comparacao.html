@@ -76,11 +76,14 @@
 <h2 id="medidas">Outras medidas</h2>
 {% if medidas %}
 <div class="rolagem" tabindex="0" role="region" aria-label="Outras medidas">
-<table class="medidas">
-<thead><tr><th scope="col">Medida</th><th scope="col">Cenários</th><th scope="col">A</th><th scope="col">B</th><th scope="col">Diferença (B - A)</th><th scope="col">Intervalo de 95%</th><th scope="col">p ajustado</th></tr></thead>
-<tbody>
+{# Na tela estreita, cada medida vira um bloco com o nome da coluna antes do valor. Os `role`
+   mantêm a tabela para o leitor de tela, que o `display` do CSS desfaria. #}
+{% set colunas = ("Cenários", "A", "B", "Diferença (B - A)", "Intervalo de 95%", "p ajustado") %}
+<table class="medidas" role="table">
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Medida</th>{% for coluna in colunas %}<th scope="col" role="columnheader">{{ coluna }}</th>{% endfor %}</tr></thead>
+<tbody role="rowgroup">
 {% for nome, celulas in medidas %}
-<tr><th scope="row">{{ nome }}</th>{% for celula in celulas %}<td>{{ celula }}</td>{% endfor %}</tr>
+<tr role="row"><th scope="row" role="rowheader">{{ nome }}</th>{% for celula in celulas %}<td role="cell" data-coluna="{{ colunas[loop.index0] }}">{{ celula }}</td>{% endfor %}</tr>
 {% endfor %}
 </tbody>
 </table>

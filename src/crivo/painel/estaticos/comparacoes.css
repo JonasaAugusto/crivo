@@ -74,6 +74,20 @@ pre { max-width: 100%; margin: .35rem 0; padding: .6rem .8rem; background: var(-
   .criterios { min-width: 0; }
   .criterios th, .criterios td { padding-inline: .5rem; overflow-wrap: anywhere; }
   .criterios .resultado { white-space: normal; }
+  .cenarios th, .cenarios td { padding-inline: .5rem; }
+  .medidas { min-width: 0; }
+  .medidas, .medidas tbody, .medidas tr, .medidas th, .medidas td { display: block; }
+  /* Fora da tela, e não sem existir: o leitor de tela ainda diz o nome da coluna. */
+  .medidas thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .medidas tbody tr { padding: .75rem .9rem; border-bottom: 1px solid var(--linha); }
+  .medidas tbody tr:last-child { border-bottom: 0; }
+  .medidas tbody th, .medidas td { padding: .1rem 0; border: 0; }
+  .medidas tbody th { font-weight: 600; }
+  .medidas td::before { content: attr(data-coluna) ": "; color: var(--apoio); }
   .do-cliente { margin-right: .75rem; }
   .do-agente { margin-left: .75rem; }
+}
+/* O desenho encolhe com a tela; o texto dele, não. */
+@media (max-width: 500px) {
+  .grafico text { font-size: 18px; }
 }
