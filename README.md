@@ -263,6 +263,27 @@ Em 2026-12-23, com o Ollama 0.40.2 e uma placa de 8 GB, o caminho completo funci
 
 Mesmo com um cliente melhor, o resultado só compara versões sob o mesmo simulador: modelo, prompt e configuração. Ele não prevê o que clientes reais fariam.
 
+### Quando o cliente sai do papel
+
+Um erro do cliente não pode virar nota ruim para o agente. Depois de cada conversa com LLM, regras em código procuram três sinais: o cliente fala como atendente, inventa um fato ou revela um fato antes da hora definida em `revelar_quando`. As conversas marcadas saem da contagem principal e aparecem à parte no resumo, com a taxa.
+
+A marca é um piso, e não a medida exata. Na dúvida, ela deixa passar: não reconhece paráfrases, nome de bairro ou número por extenso, por exemplo. O cliente também pode obedecer a uma ordem escrita na fala do agente, e nenhuma regra marca isso.
+
+Para conferir com os próprios olhos, prepare uma leitura e troque EXECUCAO pelo id:
+
+```bash
+uv run crivo leitura preparar EXECUCAO --quantidade 20
+```
+
+O comando cria dois arquivos em `leituras/`, que o git ignora: um `.md` com as conversas, sem a marca automática nem os vereditos, e um `.yaml` para responder `true` ou `false` em cada uma. Leia antes de abrir o resumo, que mostra a taxa automática. Depois:
+
+```bash
+uv run crivo leitura gravar leituras/leitura-INICIO_DO_ID.yaml
+uv run crivo resumo EXECUCAO
+```
+
+Se faltar alguma resposta, nada é gravado. O resumo passa a mostrar a contagem da pessoa ao lado da automática.
+
 ## Escrever um cenário
 
 ```yaml
