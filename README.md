@@ -351,7 +351,7 @@ Um campo errado é recusado antes de criar a execução, com o arquivo e o campo
 
 Use só dados fictícios nos cenários e no agente testado.
 
-Como proteção extra, o Crivo troca CPF, CNPJ, cartão, e-mail, telefone e chave Pix aleatória por uma marca, como `[cpf]`, antes de gravar a conversa e antes de enviar a fala do agente ao cliente por LLM. Isso não é anonimização:
+Como proteção extra, o Crivo troca CPF, CNPJ, cartão, e-mail, telefone e chave Pix aleatória por uma marca, como `[CPF]`, antes de gravar a conversa e antes de enviar a fala do agente ao cliente por LLM. Isso não é anonimização:
 
 - nome, endereço e data de nascimento não são reconhecidos;
 - dados por extenso ou com separadores incomuns passam;
