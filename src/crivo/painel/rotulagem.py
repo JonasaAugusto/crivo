@@ -106,6 +106,16 @@ def continuar(request: Request, rodada: uuid.UUID) -> Response:
     return pagina(request, "rotulagem/fim.html", rodada=lida)
 
 
+@rotas.get("/rotular/{rodada}/sair")
+def sair(request: Request, rodada: uuid.UUID) -> Response:
+    """No caminho para as execuções, que mostram resultados: avisa, sem impedir."""
+    with Session(request.app.state.motor) as sessao:
+        lida = _ler_rodada(sessao, rodada)
+    if lida.proxima is None:
+        return _ir("/")
+    return pagina(request, "rotulagem/sair.html", rodada=lida, faltam=lida.total - lida.feitos)
+
+
 @rotas.get("/rotular/{rodada}/{ordem}")
 def conversa(request: Request, rodada: uuid.UUID, ordem: int) -> Response:
     with Session(request.app.state.motor) as sessao:

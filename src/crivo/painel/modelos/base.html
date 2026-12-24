@@ -16,9 +16,10 @@
 <a class="pular" href="#conteudo">Ir para o conteúdo</a>
 <header class="topo">
 <div class="largura">
-<a class="marca" href="/"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="6.6" r="1.5"/><circle cx="12" cy="17.4" r="1.5"/><circle cx="7.3" cy="9.3" r="1.5"/><circle cx="16.7" cy="9.3" r="1.5"/><circle cx="7.3" cy="14.7" r="1.5"/><circle cx="16.7" cy="14.7" r="1.5"/></svg>Crivo</a>
+{# `sair`: para onde o topo leva. No meio de uma rodada às cegas, antes vem um aviso. #}
+<a class="marca" href="{% block sair %}/{% endblock %}"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="6.6" r="1.5"/><circle cx="12" cy="17.4" r="1.5"/><circle cx="7.3" cy="9.3" r="1.5"/><circle cx="16.7" cy="9.3" r="1.5"/><circle cx="7.3" cy="14.7" r="1.5"/><circle cx="16.7" cy="14.7" r="1.5"/></svg>Crivo</a>
 <nav aria-label="Principal">
-<a href="/"{% if caminho == "/" or caminho.startswith(("/execucoes", "/comparar")) %} aria-current="true"{% endif %}>Execuções</a>
+<a href="{{ self.sair() }}"{% if caminho == "/" or caminho.startswith(("/execucoes", "/comparar")) %} aria-current="true"{% endif %}>Execuções</a>
 <a href="/rotular"{% if caminho.startswith("/rotular") %} aria-current="true"{% endif %}>Rotular</a>
 </nav>
 </div>

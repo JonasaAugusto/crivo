@@ -529,6 +529,35 @@ def test_parar_na_setima_e_voltar_abre_a_oitava(endereco, banco):
     assert pedir(endereco, rodada).destino == f"{rodada}/8"
 
 
+def test_no_meio_da_rodada_o_topo_avisa_antes_de_abrir_as_execucoes(endereco, banco):
+    """As execuções mostram resultados. O aviso não impede, e some quando a rodada termina."""
+
+    def do_topo(caminho):
+        links = Tela(pedir(endereco, caminho).html).todos("a")
+        return [link["href"] for link in links if link["href"] != "#conteudo"][:2]
+
+    execucao = montar(banco, pares=1)
+    assert do_topo("/rotular") == ["/", "/"]
+    rodada = criar(endereco, execucao)
+    for caminho in (f"{rodada}/1", "/rotular"):
+        assert do_topo(caminho) == [f"{rodada}/sair"] * 2
+    responder(endereco, f"{rodada}/1")
+    aviso = pedir(endereco, f"{rodada}/sair")
+    assert aviso.status == 200
+    tela = Tela(aviso.html)
+    assert "A rodada ainda não terminou" in tela.texto and "Falta 1 resposta de" in tela.texto
+    destinos = [link["href"] for link in tela.todos("a")]
+    assert destinos[-2:] == [rodada, "/"]
+    assert "secret" not in aviso.tudo and str(execucao)[:8] not in aviso.tudo
+
+    responder(endereco, f"{rodada}/2")
+    for caminho in (rodada, "/rotular", f"{rodada}/1"):
+        assert pedir(endereco, caminho).status == 200
+    fim = pedir(endereco, f"{rodada}/sair")
+    assert (fim.status, fim.destino) == (303, "/")
+    assert do_topo("/rotular") == do_topo(rodada) == ["/", "/"]
+
+
 def test_voltar_e_trocar_a_resposta(endereco, banco):
     rodada = criar(endereco, montar(banco))
     responder(endereco, f"{rodada}/1", "passou", "primeira\nimpressão")

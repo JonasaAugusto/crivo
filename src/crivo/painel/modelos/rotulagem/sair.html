@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block titulo %}A rodada ainda não terminou{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block conteudo %}
+<h1>A rodada ainda não terminou</h1>
+<p>{{ "Falta 1 resposta" if faltam == 1 else "Faltam " ~ faltam ~ " respostas" }} de <strong>{{ rodada.anotador }}</strong> para o critério <strong>{{ rodada.criterio }}</strong>. As que você já gravou estão guardadas.</p>
+<p>As páginas de execução mostram como cada versão se saiu. Saber disso antes do fim muda o que você responde, e a rodada deixa de ser às cegas.</p>
+<p class="passos"><a class="botao" href="/rotular/{{ rodada.id }}">Continuar a rodada</a> <a href="/">Ver as execuções mesmo assim</a></p>
+{% endblock %}

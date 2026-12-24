@@ -2,6 +2,7 @@
 {% from "rotulagem/resposta.html" import respostas_e_observacao %}
 {% block titulo %}{% if erros or conflito %}Não gravado: {% endif %}Conversa {{ item.ordem }} de {{ item.total }}{% endblock %}
 {% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block sair %}/rotular/{{ item.rodada }}/sair{% endblock %}
 {% block conteudo %}
 <h1>Conversa {{ item.ordem }} de {{ item.total }}</h1>
 <div class="cega">

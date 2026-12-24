@@ -2,6 +2,7 @@
 {% from "rotulagem/resposta.html" import respostas_e_observacao %}
 {% block titulo %}O banco não respondeu{% endblock %}
 {% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block sair %}/rotular/{{ rodada }}/sair{% endblock %}
 {% block conteudo %}
 <h1>O banco não respondeu</h1>
 <p role="alert">A resposta da conversa {{ ordem }} pode não ter sido gravada. O que você marcou e escreveu continua aqui: não feche esta página.</p>

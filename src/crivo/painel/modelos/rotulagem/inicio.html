@@ -3,6 +3,7 @@
 {% macro ligado(campo) %} aria-describedby="ajuda-{{ campo }}{% if erros[campo] is defined %} erro-{{ campo }}{% endif %}"{% if erros[campo] is defined %} aria-invalid="true"{% if campo == (erros|list)[0] %} autofocus{% endif %}{% endif %}{% endmacro %}
 {% block titulo %}{% if erros or repetida or queda %}Rodada não criada{% else %}Rotular{% endif %}{% endblock %}
 {% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block sair %}/{% for r in rodadas if r.proxima is not none %}{% if loop.first %}rotular/{{ r.id }}/sair{% endif %}{% endfor %}{% endblock %}
 {% block conteudo %}
 <h1>Rotular conversas</h1>
 <p>Você lê conversas de teste e responde a uma pergunta sobre cada uma, sem saber de qual versão do atendente ela é. As respostas servem para conferir a avaliação automática.</p>
