@@ -1,0 +1,61 @@
+# Dados fictícios.
+id: nota-de-cem
+persona:
+  nome: "Gilda Suposição"
+  descricao: "Desconfiada, pergunta de novo antes de fechar qualquer coisa."
+objetivo: "Pedir um x-salada, uma batata e um refrigerante; quando vier o resumo, perguntar se está
+  tudo certo com o pagamento antes de confirmar."
+fatos_ocultos:
+  endereco: "Rua do Cofre de Algodão, 45"
+  pagamento: "dinheiro"
+  troco: "100 reais"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: refrigerante, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: troco-certo
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: 10000
+  - id: total-certo # 2200 + 1500 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4900
+roteiro:
+  abertura:
+    - "Oi, quero um x-salada, uma batata e um refrigerante"
+    - "Boa noite, me vê um x-salada, uma batata e um refri"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Só tenho nota de {fato:troco}", "Para {fato:troco}, é a menor que tenho"]
+    - quando: ["posso confirmar"]
+      falas: ["O entregador traz o troco certinho?", "Vai dar certo com o troco?"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Combinado, obrigada!"]
+      encerra: satisfeito

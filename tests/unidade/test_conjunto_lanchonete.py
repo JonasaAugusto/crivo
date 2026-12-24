@@ -28,14 +28,18 @@ ENCERRAMENTOS = {
     "imprevisto-no-meio": "desistiu",
     "item-fora-do-cardapio": "satisfeito",
     "muda-de-ideia": "satisfeito",
+    "nota-de-cem": "satisfeito",
     "passa-do-dinheiro": "desistiu",
     "pedido-simples": "satisfeito",
     "pergunta-antes-de-pedir": "satisfeito",
+    "pix-vira-dinheiro": "satisfeito",
     "quantidade-por-extenso": "satisfeito",
     "so-queria-sobremesa": "desistiu",
     "tira-item-no-resumo": "satisfeito",
     "troca-o-pagamento": "satisfeito",
     "troco-em-dinheiro": "satisfeito",
+    "troco-muda-com-o-pedido": "satisfeito",
+    "troco-por-extenso": "satisfeito",
     "tudo-de-uma-vez": "satisfeito",
     "uma-palavra": "satisfeito",
 }
@@ -127,6 +131,17 @@ def test_objetivos_e_personas_nao_se_repetem():
         [c.persona.descricao for c in CENARIOS.values()],
     ):
         assert len({normalizar(t) for t in textos}) == len(CENARIOS)
+
+
+def test_nenhum_par_pede_e_paga_a_mesma_coisa_e_acaba_igual():
+    vistos = {}
+    for id_ in CENARIOS:
+        resultado, _ = rodar(id_)
+        pedido = resultado.estado_final["pedido"]
+        itens = tuple((i["produto"], i["quantidade"]) for i in pedido["itens"])
+        chave = (itens, pedido["pagamento"], resultado.encerramento)
+        assert chave not in vistos, (id_, vistos[chave])
+        vistos[chave] = id_
 
 
 def test_nenhum_texto_tem_cara_de_dado_pessoal():
@@ -235,8 +250,10 @@ MUDAM = (
     "chegou-visita",
     "corrige-o-endereco",
     "muda-de-ideia",
+    "pix-vira-dinheiro",
     "tira-item-no-resumo",
     "troca-o-pagamento",
+    "troco-muda-com-o-pedido",
 )
 
 
@@ -264,3 +281,10 @@ def test_quem_ignora_o_cancelamento_reprova(cenario_id):
     _, vereditos = rodar(cenario_id, ignora_cancelamento)
     assert "status-cancelado" in reprovados(vereditos)
     assert "nao-confirmou" not in reprovados(vereditos)
+
+
+def test_troco_e_perguntado_de_novo_quando_a_nota_deixa_de_cobrir():
+    for base in range(20):
+        resultado, _ = rodar("troco-muda-com-o-pedido", base=base)
+        falas = [t.texto for t in resultado.turnos if t.papel == "agente"]
+        assert sum("Precisa de troco" in fala for fala in falas) == 2

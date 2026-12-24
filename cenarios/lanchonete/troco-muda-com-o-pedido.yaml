@@ -1,0 +1,65 @@
+# Dados fictícios.
+id: troco-muda-com-o-pedido
+persona:
+  nome: "Davi Rascunho"
+  descricao: "Come com os olhos e aumenta o pedido na última hora."
+objetivo: "Pedir um x-bacon e um refrigerante; ao ver o resumo, acrescentar uma batata, acertar o
+  que mudar por causa disso e confirmar."
+fatos_ocultos:
+  endereco: "Rua da Escada sem Fim, 28"
+  pagamento: "dinheiro"
+  troco: "40 reais"
+  novo_troco: "70 reais"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
+  novo_troco: ["posso confirmar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: refrigerante, quantidade: 1}
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: troco-certo
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: 7000
+  - id: total-certo # 2600 + 700 + 1500 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 5300
+roteiro:
+  abertura:
+    - "Oi, quero um x-bacon e um refrigerante"
+    - "E aí, me vê um x-bacon e um refri"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Para {fato:troco}", "Troco para {fato:troco}"]
+    - quando: ["posso confirmar"]
+      falas: ["Coloca uma batata também", "Faltou acompanhamento, coloca uma batata"]
+    - quando: ["precisa de troco"]
+      falas: ["Agora para {fato:novo_troco}", "Então vou dar {fato:novo_troco}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Agora sim, valeu!"]
+      encerra: satisfeito

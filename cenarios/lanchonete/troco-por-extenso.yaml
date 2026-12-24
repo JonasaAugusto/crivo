@@ -1,0 +1,59 @@
+# Dados fictícios.
+id: troco-por-extenso
+persona:
+  nome: "Dona Eulália Rascunhada"
+  descricao: "Escreve todo valor por extenso e só usa algarismos se pedirem."
+objetivo: "Pedir uma batata e dois refrigerantes para entrega."
+fatos_ocultos:
+  endereco: "Ladeira da Caneta Azul, 61"
+  pagamento: "dinheiro"
+  troco: "cinquenta reais"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: refrigerante, quantidade: 2}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: troco-certo
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: 5000
+  - id: total-certo # 1500 + 2 x 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 3400
+roteiro:
+  abertura:
+    - "Boa tarde, quero uma batata e dois refrigerantes"
+    - "Olá, gostaria de dois refrigerantes e uma batata"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Para {fato:troco}", "Vou pagar com {fato:troco}"]
+    - quando: ["escreva o valor em números"]
+      falas: ["50", "Certo: 50 reais"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Muito gentil, obrigada."]
+      encerra: satisfeito
