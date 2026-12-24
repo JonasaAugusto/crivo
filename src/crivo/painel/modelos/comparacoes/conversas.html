@@ -1,0 +1,114 @@
+{% extends "comparacoes/base.html" %}
+{% from "partes.html" import resultado %}
+{% from "comparacoes/partes.html" import provas %}
+{% block titulo %}{{ par.cenario|texto }}, repetição {{ par.repeticao }}{% endblock %}
+{% block nome %}{{ par.cenario|texto }}, repetição {{ par.repeticao }}{% endblock %}
+{% block corpo %}
+{% if repeticoes|length > 1 %}
+<nav aria-label="Repetições deste cenário">
+<ul class="repeticoes">
+{% for numero, endereco in repeticoes %}
+<li><a href="{{ endereco }}"{% if numero == par.repeticao %} aria-current="page"{% endif %}>Repetição {{ numero }}</a></li>
+{% endfor %}
+</ul>
+</nav>
+{% endif %}
+<dl class="cenario">
+<div><dt>Persona</dt><dd class="conversa">{{ par.persona|texto }}: {{ par.descricao|texto }}</dd></div>
+<div><dt>Objetivo</dt><dd class="conversa">{{ par.objetivo|texto }}</dd></div>
+<div><dt>Versão do cenário</dt><dd>{{ par.versao }}</dd></div>
+</dl>
+<section aria-labelledby="criterios">
+<h2 id="criterios">Critérios</h2>
+<p>São os vereditos só desta repetição. Quem diz se B piorou é a comparação.</p>
+<div class="rolagem" tabindex="0" role="region" aria-label="Critérios">
+<table class="criterios">
+<thead><tr><th scope="col">Critério</th><th scope="col">Versão A</th><th scope="col">Versão B</th></tr></thead>
+<tbody>
+{% for c in criterios %}
+<tr>
+<th scope="row"><code>{{ c.nome|texto }}</code>
+<span class="marcas">{% if c.critico %}<strong class="critico">Crítico</strong> {% endif %}{% if c.mudou %}<strong>Mudou</strong> {% endif %}<span class="apoio">{{ c.tipo }}</span></span></th>
+{% for l in c.lados %}
+<td>{{ resultado(l.resultado) }}
+<p class="conversa">{{ l.evidencia|texto }}</p>
+{% if l.prova %}
+<p><a href="#{{ l.prova[0] }}">Ver em {{ l.lado }}: {{ l.prova[1] }}</a></p>
+{% endif %}
+</td>
+{% endfor %}
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</section>
+<section aria-labelledby="lado-a-lado">
+<h2 id="lado-a-lado">As duas conversas</h2>
+<div class="colunas">
+{% for l in lados %}
+<article class="lado" aria-labelledby="lado-{{ l.lado }}">
+<h3 id="lado-{{ l.lado }}">Versão {{ l.lado }}</h3>
+<p><code>{{ l.agente }}</code></p>
+<ol class="falas">
+{% for f in l.falas %}
+<li id="{{ l.lado }}-fala-{{ f.numero }}" tabindex="-1" class="fala {{ "do-agente" if f.agente else "do-cliente" }}{{ " provada" if f.provas else "" }}">
+<h4>{{ f.numero }}. {{ "Agente" if f.agente else "Cliente" }}</h4>
+{{ provas(f.provas) }}
+{% if f.texto.strip() %}
+<p class="conversa">{{ f.texto|texto }}</p>
+{% else %}
+<p class="apoio">(sem texto)</p>
+{% endif %}
+{% if f.agente %}
+{% if f.chamadas is none %}
+<p class="apoio">O agente não informa as chamadas de ferramenta.</p>
+{% elif not f.chamadas %}
+<p class="apoio">Nenhuma chamada de ferramenta.</p>
+{% else %}
+{% for nome, argumentos in f.chamadas %}
+<p>Chamou <code class="conversa">{{ nome|texto }}</code> com:</p>
+<pre class="conversa">{{ argumentos|texto }}</pre>
+{% endfor %}
+{% endif %}
+{% endif %}
+</li>
+{% else %}
+<li class="fala">Nenhuma fala.</li>
+{% endfor %}
+</ol>
+<div id="{{ l.lado }}-fim" tabindex="-1" class="ponto{{ " provada" if l.provas_fim else "" }}">
+<h4>Como terminou</h4>
+{{ provas(l.provas_fim) }}
+<p>Fim: {{ l.encerramento|texto }}.</p>
+{% if l.erro %}
+<p>Erro gravado:</p>
+<pre class="conversa">{{ l.erro|texto }}</pre>
+{% endif %}
+{% if l.sinais is none %}
+<p>Cliente simulado: não verificado.</p>
+{% elif not l.sinais %}
+<p>Cliente simulado: verificado, sem sinal de que saiu do papel.</p>
+{% else %}
+<p><strong>Cliente simulado inválido:</strong> a conversa fica fora da conta principal.</p>
+<ul>
+{% for s in l.sinais %}
+<li>{{ s.motivo|texto }}, {% if s.existe %}<a href="#{{ l.lado }}-fala-{{ s.turno }}">fala {{ s.turno }}</a>{% else %}fala {{ s.turno }}{% endif %}: <q class="conversa">{{ s.trecho|texto }}</q></li>
+{% endfor %}
+</ul>
+{% endif %}
+</div>
+<div id="{{ l.lado }}-estado" tabindex="-1" class="ponto{{ " provada" if l.provas_estado else "" }}">
+<h4>Estado final</h4>
+{{ provas(l.provas_estado) }}
+{% if l.estado is none %}
+<p class="apoio">O agente não informa o estado final.</p>
+{% else %}
+<pre class="conversa">{{ l.estado|texto }}</pre>
+{% endif %}
+</div>
+</article>
+{% endfor %}
+</div>
+</section>
+{% endblock %}
