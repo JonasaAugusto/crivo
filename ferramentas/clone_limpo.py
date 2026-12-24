@@ -15,16 +15,21 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+from crivo.arvore_processos import ArvoreProcessos
 
 RAIZ = Path(__file__).resolve().parents[1]
 CONTEINER_EM_USO = "crivo-postgres-1"
 PREFIXO = "crivo-limpo-"
 TENTATIVAS_DE_PORTA = 3
 LIMITE_SEGUNDOS = 1200
+PRAZO_SERVIDOR = 30.0  # segundos até o servidor de demonstração dizer a porta
 # Imagem oficial do uv, com versão fixa.
 IMAGEM_LINUX = "ghcr.io/astral-sh/uv:0.12.23-python3.12-trixie-slim"
 # O clone é somente leitura: a suíte roda em uma cópia, sem o ambiente virtual do Windows e sem o
@@ -71,6 +76,8 @@ class Resultado:
 
 
 Executor = Callable[[Sequence[str], Path, Mapping[str, str]], Resultado]
+# Recebe a pasta do clone e o ambiente, e entrega a porta do servidor enquanto ele estiver no ar.
+Servidor = Callable[[Path, Mapping[str, str]], AbstractContextManager[int]]
 
 
 @dataclass(frozen=True)
@@ -80,6 +87,7 @@ class Contexto:
     projeto: str
     ambiente: Mapping[str, str]
     executor: Executor
+    servidor: Servidor
 
     @property
     def clone(self) -> Path:
@@ -126,6 +134,55 @@ def executar(comando: Sequence[str], pasta: Path, ambiente: Mapping[str, str]) -
             ) from None
         saida.seek(0)
         return Resultado(codigo, _decodificar(saida.read()))
+
+
+def python_do_clone(clone: Path) -> Path:
+    partes = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
+    return clone.joinpath(".venv", *partes)
+
+
+@contextmanager
+def servir_lanchonete(
+    clone: Path, ambiente: Mapping[str, str], *, python: Path | None = None
+) -> Iterator[int]:
+    """Lanchonete do clone por HTTP, em porta livre. Na saída, encerra só o que iniciou aqui."""
+    comando = [str(python or python_do_clone(clone)), "-P", "-m", "crivo.demo.servidor"]
+    try:
+        arvore = ArvoreProcessos([*comando, "--porta", "0"], ambiente=dict(ambiente))
+    except OSError as erro:
+        raise FalhaEtapa(f"O servidor de demonstração não iniciou: {erro.strerror}.") from None
+    porta = None
+    try:
+        # Encerrar o processo fecha a saída dele e solta a leitura abaixo.
+        relogio = threading.Timer(PRAZO_SERVIDOR, arvore.matar)
+        relogio.start()
+        try:
+            linha = _decodificar(arvore.processo.stdout.readline())
+        finally:
+            relogio.cancel()
+        achado = re.search(r"http://127\.0\.0\.1:(\d+)/responder\s*$", linha)
+        if achado is None:
+            raise FalhaEtapa("O servidor de demonstração não disse a porta.", linha)
+        porta = int(achado[1])
+        yield porta
+    finally:
+        arvore.matar()
+        arvore.processo.stdin.close()
+        arvore.processo.stdout.close()
+        # No Windows, o python.exe do ambiente virtual é um lançador: o servidor é filho dele e
+        # termina logo depois.
+        if porta is not None and not _porta_fechou(porta):
+            raise FalhaEtapa(f"O servidor de demonstração continuou na porta {porta}.")
+
+
+def _porta_fechou(porta: int) -> bool:
+    for _ in range(20):
+        with socket.socket() as tomada:
+            tomada.settimeout(1)
+            if tomada.connect_ex(("127.0.0.1", porta)) != 0:
+                return True
+        time.sleep(0.1)
+    return False
 
 
 def ocultar_url(texto: str) -> str:
@@ -261,6 +318,32 @@ def rodar_cenarios(contexto: Contexto) -> None:
         raise FalhaEtapa(f"A saída de `crivo rodar` não tem `Conversas: {total}`.", saida)
 
 
+def montar_agente_http(exemplo: str, porta: int) -> str:
+    texto, trocas = re.subn(
+        r"(?m)^(url: http://127\.0\.0\.1:)\d+(?=/responder$)", rf"\g<1>{porta}", exemplo
+    )
+    if trocas != 1:
+        raise FalhaEtapa("exemplos/lanchonete-http.yaml precisa ter uma url local.")
+    return texto
+
+
+def rodar_por_http(contexto: Contexto) -> None:
+    """Os mesmos cenários, com a lanchonete em outro processo. Não usa LLM nem chave."""
+    total = contar_cenarios(contexto)
+    exemplo = (contexto.clone / "exemplos" / "lanchonete-http.yaml").read_text(encoding="utf-8")
+    with contexto.servidor(contexto.clone, contexto.ambiente) as porta:
+        arquivo = "agente-http.yaml"
+        (contexto.clone / arquivo).write_text(montar_agente_http(exemplo, porta), encoding="utf-8")
+        saida = contexto.rodar("uv", "run", "crivo", "rodar", "--agente", arquivo)
+    esperado = (
+        rf"^Conversas: {total} de {total}\s*$",
+        rf"^Agente: http http://127\.0\.0\.1:{porta}/responder\s*$",
+        r"\b[1-9]\d* passaram, 0 falharam, 0 não avaliáveis\b",
+    )
+    if not total or not all(re.search(trecho, saida, re.MULTILINE) for trecho in esperado):
+        raise FalhaEtapa("Os cenários por HTTP não passaram todos.", saida)
+
+
 def comparar_e_retomar(contexto: Contexto) -> None:
     """A x B que para no teto e termina depois, com teto maior."""
     comando = ("uv", "run", "crivo")
@@ -293,6 +376,7 @@ ETAPAS: tuple[tuple[str, Callable[[Contexto], None]], ...] = (
     ("Instalar as dependências", instalar),
     ("Migrar o banco", migrar),
     ("Rodar os cenários", rodar_cenarios),
+    ("Rodar os cenários por HTTP", rodar_por_http),
     ("Pausar e retomar A x B", comparar_e_retomar),
 )
 
@@ -389,12 +473,14 @@ def verificar(
     manter: bool = False,
     raiz: Path = RAIZ,
     executor: Executor = executar,
+    servidor: Servidor = servir_lanchonete,
     etapas: Sequence[tuple[str, Callable[[Contexto], None]]] = ETAPAS,
 ) -> int:
     """Roda as etapas, limpa o que criou e devolve o código de saída."""
     inicio = time.monotonic()
     pasta = Path(tempfile.mkdtemp(prefix=PREFIXO)).resolve()
-    contexto = Contexto(raiz, pasta, novo_projeto(), ambiente_limpo(os.environ), executor)
+    ambiente = ambiente_limpo(os.environ)
+    contexto = Contexto(raiz, pasta, novo_projeto(), ambiente, executor, servidor)
     print(f"Projeto: {contexto.projeto}")
     antes: str | None = None
 

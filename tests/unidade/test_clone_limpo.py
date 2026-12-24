@@ -1,8 +1,10 @@
 import importlib.util
 import os
 import re
+import socket
 import stat
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,12 @@ sys.modules[_spec.name] = limpo
 _spec.loader.exec_module(limpo)
 
 EXEMPLO = (RAIZ / ".env.example").read_text(encoding="utf-8")
+EXEMPLO_HTTP = (RAIZ / "exemplos" / "lanchonete-http.yaml").read_text(encoding="utf-8")
+PORTA = 50999
+POR_HTTP = (
+    f"Conversas: 3 de 3\nAgente: http http://127.0.0.1:{PORTA}/responder\n"
+    "  Critérios: 9 passaram, 0 falharam, 0 não avaliáveis"
+)
 OK = limpo.Resultado(0, "")
 EXECUCAO = "00000000-0000-0000-0000-000000000001"
 # Diferente do conjunto de verdade: a contagem tem de sair da pasta do clone.
@@ -31,6 +39,16 @@ class ExecutorFalso:
         self.comandos = []
         self.envs = []
         self.pasta = None
+        self.agente = None
+        self.servidor = []  # o que aconteceu com ele, em ordem
+
+    @contextmanager
+    def servir(self, clone, ambiente):
+        self.servidor.append("subiu")
+        try:
+            yield PORTA
+        finally:
+            self.servidor.append("encerrou")
 
     def __call__(self, comando, pasta, ambiente):
         texto = " ".join(comando)
@@ -45,11 +63,17 @@ class ExecutorFalso:
             cenarios.mkdir(parents=True)
             for n in range(CENARIOS):
                 (cenarios / f"c{n}.yaml").touch()
+            exemplos = clone / "exemplos"
+            exemplos.mkdir()
+            (exemplos / "lanchonete-http.yaml").write_text(EXEMPLO_HTTP, encoding="utf-8")
             objeto = clone / "objeto"
             objeto.touch()
             objeto.chmod(stat.S_IREAD)
         if " up " in texto:
             self.envs.append((pasta / ".env").read_text(encoding="utf-8"))
+        if texto.endswith(" --agente agente-http.yaml"):
+            assert self.servidor == ["subiu"]
+            self.agente = (pasta / "agente-http.yaml").read_text(encoding="utf-8")
         for trecho, resposta in self.respostas.items():
             if trecho in texto:
                 resposta = resposta.pop(0) if isinstance(resposta, list) else resposta
@@ -60,6 +84,8 @@ class ExecutorFalso:
             return limpo.Resultado(0, "id-em-uso inicio\n")
         if texto.endswith("crivo rodar"):
             return limpo.Resultado(0, "Conversas: 3. Critérios que passaram: 23.")
+        if texto.endswith(" --agente agente-http.yaml"):
+            return limpo.Resultado(0, POR_HTTP)
         if texto.endswith(" --teto 9"):
             return limpo.Resultado(2, PAUSADA)
         if texto.endswith(f" retomar {EXECUCAO} --teto 150"):
@@ -71,7 +97,7 @@ class ExecutorFalso:
 
 
 def verificar(executor, **opcoes):
-    return limpo.verificar(executor=executor, **opcoes)
+    return limpo.verificar(executor=executor, servidor=executor.servir, **opcoes)
 
 
 @pytest.mark.parametrize(
@@ -89,7 +115,7 @@ def verificar(executor, **opcoes):
 )
 def test_recusa_projeto_que_nao_e_do_script(nome, tmp_path):
     executor = ExecutorFalso()
-    contexto = limpo.Contexto(RAIZ, tmp_path, nome, {}, executor)
+    contexto = limpo.Contexto(RAIZ, tmp_path, nome, {}, executor, executor.servir)
     with pytest.raises(ValueError, match="recusado"):
         limpo.derrubar_banco(contexto)
     with pytest.raises(ValueError, match="recusado"):
@@ -173,6 +199,65 @@ def test_quantidade_errada_de_conversas_falha():
 )
 def test_comparacao_que_nao_pausa_ou_nao_termina_falha(trecho, codigo, saida):
     assert verificar(ExecutorFalso(**{trecho: limpo.Resultado(codigo, saida)})) == 1
+
+
+def test_por_http_troca_so_a_porta_do_exemplo():
+    executor = ExecutorFalso()
+    assert verificar(executor) == 0
+    assert executor.servidor == ["subiu", "encerrou"]
+    assert executor.agente == EXEMPLO_HTTP.replace(
+        "\nurl: http://127.0.0.1:8010/", f"\nurl: http://127.0.0.1:{PORTA}/"
+    )
+
+
+@pytest.mark.parametrize(
+    "resultado",
+    [
+        limpo.Resultado(2, "Erro: o agente não iniciou"),
+        limpo.Resultado(0, POR_HTTP.replace("3 de 3", "2 de 3")),
+        limpo.Resultado(0, POR_HTTP.replace("0 falharam", "1 falharam")),
+        limpo.Resultado(0, POR_HTTP.replace("0 não", "10 não")),
+        limpo.Resultado(0, POR_HTTP.replace(str(PORTA), "8010")),
+        KeyboardInterrupt(),
+    ],
+)
+def test_falha_por_http_reprova_e_encerra_o_servidor(resultado):
+    executor = ExecutorFalso(**{"agente-http": resultado})
+    assert verificar(executor) != 0
+    assert executor.servidor == ["subiu", "encerrou"]
+    assert executor.quantos(" down -v") == 1
+
+
+@pytest.mark.parametrize("exemplo", ["tipo: http\n", EXEMPLO_HTTP * 2])
+def test_exemplo_http_inesperado_e_recusado(exemplo):
+    with pytest.raises(limpo.FalhaEtapa):
+        limpo.montar_agente_http(exemplo, PORTA)
+
+
+@pytest.mark.parametrize("falha", [None, limpo.FalhaEtapa("x"), KeyboardInterrupt()])
+def test_servidor_de_verdade_encerra_mesmo_com_falha(falha, tmp_path):
+    def atende():
+        with socket.socket() as tomada:
+            tomada.settimeout(5)
+            return tomada.connect_ex(("127.0.0.1", porta)) == 0
+
+    try:
+        python = Path(sys.executable)
+        with limpo.servir_lanchonete(tmp_path, os.environ, python=python) as porta:
+            assert atende()
+            if falha:
+                raise falha
+    except (limpo.FalhaEtapa, KeyboardInterrupt) as erro:
+        assert erro is falha
+    assert not atende()
+
+
+def test_servidor_que_nao_inicia_e_falha_da_etapa(tmp_path):
+    with (
+        pytest.raises(limpo.FalhaEtapa, match="não iniciou"),
+        limpo.servir_lanchonete(tmp_path, {}),
+    ):
+        pass
 
 
 LINUX = (*limpo.ETAPAS, limpo.ETAPA_LINUX)
