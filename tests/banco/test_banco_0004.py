@@ -1,4 +1,4 @@
-"""O código novo com um banco ainda na 0004: a leitura do cliente simulado não pode parar."""
+"""O código novo com um banco de versão anterior: a leitura do cliente simulado não pode parar."""
 
 import pytest
 from alembic import command
@@ -17,11 +17,16 @@ def revisao(motor):
         return MigrationContext.configure(conexao).get_current_revision()
 
 
+@pytest.fixture(params=["0004", "0005"])
+def versao_do_banco(request):
+    return request.param
+
+
 @pytest.fixture
-def lida(motor_vazio):
-    """Execução por LLM com uma conversa, em um banco na 0004."""
+def lida(motor_vazio, versao_do_banco):
+    """Execução por LLM com uma conversa, em um banco de versão anterior."""
     with motor_vazio.begin() as conexao:
-        command.upgrade(config_alembic(conexao), "0004")
+        command.upgrade(config_alembic(conexao), versao_do_banco)
     cenario = Cenario.model_validate(
         {
             "id": "a",
@@ -57,7 +62,9 @@ def lida(motor_vazio):
         return execucao.id, conversa.id
 
 
-def test_gravar_leitura_e_resumo_funcionam_na_0004(crivo, motor_vazio, lida, tmp_path):
+def test_gravar_leitura_e_resumo_funcionam_sem_migrar(
+    crivo, motor_vazio, lida, versao_do_banco, tmp_path
+):
     execucao, conversa = lida
     url = make_url(motor_vazio.url).render_as_string(hide_password=False)
     (tmp_path / "r.yaml").write_text(
@@ -70,9 +77,10 @@ def test_gravar_leitura_e_resumo_funcionam_na_0004(crivo, motor_vazio, lida, tmp
     resumo = crivo("resumo", execucao, url=url)
     assert resumo.returncode == 0, resumo.stderr
     assert "leitura do autor: 0 de 1" in resumo.stdout
-    assert revisao(motor_vazio) == "0004"  # nenhum comando migra por conta própria
+    assert revisao(motor_vazio) == versao_do_banco  # nenhum comando migra por conta própria
 
 
+@pytest.mark.parametrize("versao_do_banco", ["0004"], indirect=True)
 def test_os_outros_comandos_pedem_a_migracao(crivo, motor_vazio, lida):
     url = make_url(motor_vazio.url).render_as_string(hide_password=False)
     for comando in (["comparar", lida[0]], ["leitura", "preparar", lida[0]], ["painel"]):
