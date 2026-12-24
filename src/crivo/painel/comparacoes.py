@@ -212,7 +212,8 @@ def _pedir(
 
 def _esconder(pedido: _Pedido, mostrar: str) -> Response:
     """Nenhum resultado foi lido do banco: não há o que escapar para a página."""
-    return pedido.pagina("comparacoes/escondida.html", mostrar=mostrar)
+    duas = pedido.nova is not None
+    return pedido.pagina("comparacoes/escondida.html", mostrar=mostrar, duas=duas)
 
 
 def _recusar(pedido: _Pedido, erro: ErroComparacao) -> Response:

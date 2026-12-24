@@ -508,6 +508,8 @@ def test_sem_leitura_nenhum_numero_sai_do_servidor(endereco, banco, caminho, dua
                 resposta = abrir(endereco, caminho, **campos, **revelar)
             assert resposta.status == 200
             assert "Resultados escondidos" in resposta.texto
+            assert ("de pelo menos uma destas duas execuções" in resposta.texto) is duas
+            assert ("desta execução ainda" in resposta.texto) is not duas
             assert AVISO_LLM in resposta.texto
             assert com_resultado(resposta, *par) == []
             # Nem chegou a ler do banco.
