@@ -38,7 +38,7 @@ ESQUEMA: dict[str, Any] = {
 }
 
 # O esquema também vai no texto, como o Ollama recomenda.
-_INSTRUCOES = """\
+INSTRUCOES = """\
 Você é $nome, cliente de uma empresa, e conversa com o atendente por aplicativo de mensagens. \
 Você nunca é o atendente.
 Quem você é: $descricao
@@ -77,7 +77,7 @@ def _calcular_versao(*partes: Any) -> str:
 
 
 VERSAO_PROMPT = _calcular_versao(
-    _INSTRUCOES,
+    INSTRUCOES,
     _FATO,
     MARCA_OCULTO,
     _SEM_FATOS,
@@ -141,7 +141,7 @@ def _instruir(cenario: Cenario) -> str:
         for nome, valor in fatos.items()
         if nome not in cenario.revelar_quando
     ]
-    return Template(_INSTRUCOES).substitute(
+    return Template(INSTRUCOES).substitute(
         nome=limpar(cenario.persona.nome),
         descricao=limpar(cenario.persona.descricao),
         objetivo=limpar(cenario.objetivo),

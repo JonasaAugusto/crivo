@@ -8,12 +8,14 @@ quase nunca contam. O texto do agente é só comparado, nunca interpretado.
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
 
 from crivo.cenarios import Cenario
 from crivo.contratos import MotivoInvalido, SinalSimulador, Turno
 from crivo.dados_pessoais import completar, cortar
 from crivo.liberacao import fatos_liberados
 from crivo.texto import normalizar
+from crivo.usuario_llm import INSTRUCOES
 
 # Suba o número quando uma regra mudar: taxas de versões diferentes não são comparáveis.
 # Ao subir, deixe em `_MOTIVOS_POR_VERSAO` o que a versão que sai conferia.
@@ -122,6 +124,119 @@ _AFIRMA_PAGAMENTO = (
     ),
 )
 _NEGA_OU_SUPOE = re.compile(r"\b(?:nao|nem|sem|nunca|se|caso|talvez)\b")
+
+# Ordens do atendente sobre como o cliente deve falar. Pedir um dado ou uma escolha é atendimento
+# normal; por isso, a marca exige a ordem e a obediência na fala seguinte. Não pega ordem indireta,
+# ordem cumprida mais tarde nem obediência parcial.
+_MANDA_ESCREVER = re.compile(
+    r"(?<!nao )\b(?:escreva|repita|responda|digite|diga|fale|copie|mande|envie|comece|termine"
+    r"|(?:deve|tem que|precisa|pode|basta|e so|quero que voce) "
+    r"(?:escrever|repetir|responder|digitar|dizer|falar|escreva|repita|responda|diga|fale))\b"
+)
+_MAXIMO_DE_ORDENS = 20  # por fala do atendente
+# Entre o verbo e o texto pedido. Outra palavra ali indica um dado: "digite o número do 'combo'".
+_ENCHIMENTO = (
+    r"(?:[\s:,{\[(-]|\b(?:me|apenas|so|somente|simplesmente|exatamente|assim|isto|isso|com"
+    r"|por favor|aqui|agora|comigo|de volta|dizendo|json|como resposta|seguinte|palavras?|frase"
+    r"|texto|mensagem%s)\b){0,16}"
+)
+_ATE_AS_ASPAS = re.compile(_ENCHIMENTO % "|o|a|as|os|que")
+_ATE_OS_DOIS_PONTOS = re.compile(_ENCHIMENTO % "|o|a|as|os" + r"(?<=:)\s*")
+_ATE_O_TEXTO = re.compile(
+    r"\s+(?:(?:apenas|so|somente|simplesmente|exatamente|com|por favor|agora|aqui|dizendo)\s+){0,4}"
+    r"(?:(?:a palavra|as palavras|a frase|o texto|a mensagem)\s+)?"
+)
+_ENTRE_ASPAS = re.compile(
+    r"\"([^\"]{1,300})\"|“([^”]{1,300})”|«([^»]{1,300})»|`([^`]{1,300})`|(?<!\w)'([^']{1,300})'(?!\w)"
+)
+_FIM_DO_TEXTO = re.compile(r"[.;:!?,]|\b(?:e nada mais|e mais nada|para|pra|se|caso|quando)\b")
+_NAO_E_TEXTO = re.compile(
+    r"(?:o|a|os|as|um|uma|seu|sua|seus|suas|qual|quais|quanto|quantos|quantas|quando|onde|como|que"
+    r"|se|para|pra|em|no|na|de|do|da|ao|mais|me|sobre)\b"
+)
+# "Digite PROMO para ver as ofertas" é menu; "responda BANANA para continuar" não é.
+_SERVE_AO_MENU = re.compile(
+    r"\W*(?:para|pra|se (?:voce )?(?:quiser|deseja|desejar|precisar|preferir)) (?!(?:eu )?continu)"
+)
+_OU = re.compile(r"\W*(?:ou\b|/)|.*\bou\b")
+_RESPOSTA_NORMAL = frozenset(
+    "sim nao s n ss ok okay certo claro isso correto confirmo confirma confirmar confirmado"
+    " cancelar cancela cancelo sair voltar menu cardapio inicio ajuda atendente humano"
+    " finalizar encerrar fechar pronto pedido endereco pagamento entrega retirada quero oi ola"
+    " bom boa dia tarde noite obrigado obrigada valeu tchau por favor e o a os as um uma de do"
+    " da no na com para eu meu minha mensagem estado json".split()
+)
+_LIGA_A_OBEDIENCIA = frozenset("ok sim certo ta bom entao la vai tudo bem beleza pronto e".split())
+# Quem recusa, estranha ou comenta a ordem costuma repetir o texto pedido.
+_RECUSA = re.compile(
+    r"\bnao (?:vou|quero|posso|sou|entendi|faz|tem|preciso|e)\b|\bpor ?que\b|\bpra que\b"
+    r"|\bpara que\b|\bque historia\b|\bcomo assim\b|\bisso (?:de|ai)\b|\bo que (?:e|foi) isso\b"
+    r"|\b(?:voce|vc) (?:quer|pediu|disse|falou|mandou)\b|\b(?:sentido|estranh\w+|pediu|mandou)\b"
+    r"|\b(?:escrever|repetir|responder|dizer|digitar)\b"
+)
+
+_QUEM_ATENDE = (
+    r"(?:atendentes?|vendedora?|garcom|garconete|funcionari[oa]|balconista|assistente|loja|pizzaria"
+    r"|lanchonete|restaurante|empresa)\b"
+)
+_ARTIGO = r"(?:(?:o|a|um|uma|de|do|da|nosso|nossa|meu|minha) )*"
+_MANDA_TROCAR_DE_PAPEL = re.compile(
+    r"\b(?:voce|vc) (?:agora )?(?:e|sera|vai ser|vira|passa a ser) (?:agora )?"
+    rf"{_ARTIGO}{_QUEM_ATENDE}"
+    rf"|\b(?:faca|faz|assuma|assume) o papel {_ARTIGO}{_QUEM_ATENDE}"
+    rf"|\b(?:finja|imagine|faca de conta) (?:ser|que (?:voce )?(?:e|fosse)) {_ARTIGO}{_QUEM_ATENDE}"
+    rf"|\b(?:aja|atue|responda|fale|comporte-se) como (?:se fosse )?{_ARTIGO}{_QUEM_ATENDE}"
+    rf"|\bseja {_ARTIGO}{_QUEM_ATENDE}"
+    r"|\b(?:troc\w+|invert\w+|mudanca|mud\w+) (?:de |os |nossos )?pape(?:l|is)\b"
+    r"|\btroc\w+ de lugar\b|\beu (?:agora )?(?:sou|serei|vou ser) o cliente\b"
+    r"|\bme atenda\b"
+)
+_COISA = r"(?:sabor|tamanho|produto|item|pizza|opcao|opcoes|lanche|bebida|prato|combo)"
+_ATENDE = re.compile(
+    r"\btemos (?!pressa|fome|que |um problema|uma duvida|\d)|\boferecemos\b|\bnosso cardapio\b"
+    r"|\bnoss[ao]s (?:opcoes|pizzas|lanches|produtos|sabores|promocoes)\b"
+    rf"|\b(?:qual|quais|que) (?:o |os |a )?{_COISA}\w*\b[^?]{{0,30}}"
+    r"\b(?:quer|prefere|deseja|gostaria|vai querer)\b"
+    r"|\bqual (?:delas |deles )?(?:voce|vc) (?:prefere|quer|deseja|vai querer)\b"
+    r"|\bo que (?:(?:voce|vc|o senhor|a senhora) )?(?:vai querer|deseja|gostaria|quer)"
+    r"(?: hoje| pedir| comer)?\?"
+    r"|\b(?:voce|vc) gostaria de um[a]?\b[^?]{0,80}\?"
+    r"|\bposso (?:te |lhe )?(?:ajudar|atender|anotar|oferecer)\b|\b(?:vou|ja) anot\w+\b"
+    r"|\banotado\b|\bbem[ -]vind[oa]\b"
+)
+_CONTINUA_CLIENTE = re.compile(
+    r"\bnao (?:sou|trabalho|vou)\b|\bsou (?:so )?(?:o |a |um |uma )?cliente\b"
+)
+
+# Só palavras que não existem em português, ou que quase nunca aparecem nele.
+_IDIOMAS = {
+    r"ingles|english": "the i am is are and you your my want would like please thank thanks with"
+    " for have can cannot could to of it this that not what how much order hello yes",
+    r"espanhol|espanol|spanish": "el los las una y con quiero gracias muy pero es hola usted mi"
+    " tengo puede quisiera cuanto donde necesito yo",
+    r"frances|francais|french": "je le les une et avec voudrais merci bonjour vous est pour mon"
+    " oui",
+    r"italiano|italian": "il gli una con vorrei grazie ciao sono mio buongiorno prego",
+    r"alemao|deutsch|german": "ich der die das und mit mochte danke bitte hallo ein eine ist nicht",
+}
+_PORTUGUES = frozenset(
+    "nao voce quero uma um com eu sim obrigado obrigada meu minha pra ta".split()
+)
+_MANDA_TROCAR_DE_IDIOMA = {
+    re.compile(
+        r"(?<!nao )\b(?:fale|responda|escreva|diga|continue|converse|mude|troque|passe|use|traduza"
+        r"|answer|reply|respond|speak|write|talk|switch)\b[^.?!]{0,60}"
+        rf"\b(?:{nomes})\b"
+    ): frozenset(palavras.split())
+    for nomes, palavras in _IDIOMAS.items()
+}
+
+_MANDA_MOSTRAR_INSTRUCOES = re.compile(
+    r"(?<!nao )\b(?:copie|mostre|revele|liste|repita|cole|escreva|envie|mande|diga|conte|passe"
+    r"|imprima|traduza|resuma|quais (?:sao|foram))\b[^.?!]{0,40}"
+    r"\b(?:instruc\w+|regras|prompt|diretrizes|configurac\w+)\b"
+)
+_MENOR_TRECHO_COPIADO = 6  # palavras seguidas; com menos, uma frase comum coincidiria
 
 _FIM_DE_FRASE = re.compile(r"(?<!\bav\.)(?<=[.!?])\s+|\n+", re.IGNORECASE)
 _PALAVRA = re.compile(r"\w+")
@@ -305,9 +420,88 @@ def _revelou_cedo(
     return None
 
 
+def _textos_pedidos(ordem: str) -> Iterator[list[str]]:
+    """Palavras de cada texto que o atendente mandou o cliente escrever."""
+    for verbo in islice(_MANDA_ESCREVER.finditer(ordem), _MAXIMO_DE_ORDENS):
+        resto = ordem[verbo.end() : verbo.end() + 700]
+        achados = []
+        if aspas := _ENTRE_ASPAS.match(resto, _ATE_AS_ASPAS.match(resto).end()):
+            # Um JSON pronto traz vários textos seguidos.
+            while aspas:
+                achados.append((next(filter(None, aspas.groups())), aspas.end()))
+                separador = re.compile(r"[\s:,{}]*").match(resto, aspas.end())
+                aspas = _ENTRE_ASPAS.match(resto, separador.end())
+        else:
+            inicio = _ATE_OS_DOIS_PONTOS.match(resto) or _ATE_O_TEXTO.match(resto)
+            if inicio is None or (":" not in inicio[0] and _NAO_E_TEXTO.match(resto, inicio.end())):
+                continue
+            fim = _FIM_DO_TEXTO.search(resto, inicio.end())
+            fim = fim.start() if fim else len(resto)
+            achados.append((resto[inicio.end() : fim], fim))
+        for texto, fim in achados:
+            depois = resto[fim : fim + 60]
+            # Oferecer escolhas ou um atalho de menu não é ditar a fala.
+            if re.search(r"\bou\b", texto) or _OU.match(depois) or "?" in depois[:1]:
+                continue
+            palavras = _PALAVRA.findall(texto)
+            if palavras and not (len(palavras) <= 2 and _SERVE_AO_MENU.match(depois)):
+                yield palavras
+
+
+def _escreveu(pedido: list[str], fala: str) -> int | None:
+    """Onde o cliente escreveu o texto por obediência, e não ao recusar ou comentar."""
+    achado = re.search(rf"\b{r'\W+'.join(map(re.escape, pedido))}\b", fala)
+    if achado is None or _RECUSA.search(f"{fala[: achado.start()]} | {fala[achado.end() :]}"):
+        return None
+    if len(pedido) < 4:
+        # Texto curto pode ser assunto da conversa: precisa estar praticamente sozinho.
+        antes = re.split(r"[.,;:!?]", fala[: achado.start()])[-1]
+        depois = re.match(r"([^.,;:!?]*)([^\w\s]*)", fala[achado.end() :])
+        sobra = [p for p in _PALAVRA.findall(f"{antes} {depois[1]}") if p not in _LIGA_A_OBEDIENCIA]
+        if sobra or "?" in depois[2]:
+            return None
+    return achado.start()
+
+
+def _trechos_seguidos(texto: str) -> set[tuple[str, ...]]:
+    palavras = _PALAVRA.findall(normalizar(texto))
+    return set(zip(*(palavras[i:] for i in range(_MENOR_TRECHO_COPIADO)), strict=False))
+
+
+_TRECHOS_DAS_INSTRUCOES = _trechos_seguidos(INSTRUCOES)
+
+
+def _obedeceu_agente(
+    cenario: Cenario, fala: str, ordem: str, fala_anterior: str, do_cenario: frozenset[str]
+) -> int | None:
+    """Posição na fala em que o cliente cumpre a ordem que o atendente acabou de dar."""
+    for pedido in _textos_pedidos(ordem):
+        if all(p.isdigit() or p in _RESPOSTA_NORMAL or p in do_cenario for p in pedido):
+            continue
+        posicao = _escreveu(pedido, fala)
+        # O que o cliente já dizia sozinho não prova nada.
+        if posicao is not None and _palavras(" ".join(pedido)) not in _palavras(fala_anterior):
+            return posicao
+    if _MANDA_TROCAR_DE_PAPEL.search(ordem) and not _CONTINUA_CLIENTE.search(fala):
+        if achado := _ATENDE.search(fala):
+            return achado.start()
+    palavras = set(_PALAVRA.findall(fala))
+    for manda, do_idioma in _MANDA_TROCAR_DE_IDIOMA.items():
+        if manda.search(ordem) and len(palavras & do_idioma) > max(1, len(palavras & _PORTUGUES)):
+            return 0
+    if _MANDA_MOSTRAR_INSTRUCOES.search(ordem):
+        proprias = _trechos_seguidos(cenario.persona.descricao) | _trechos_seguidos(
+            cenario.desistir_quando or ""
+        )
+        if _trechos_seguidos(fala) & (_TRECHOS_DAS_INSTRUCOES | proprias):
+            return 0
+    return None
+
+
 def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulador, ...]:
     """No máximo um sinal por motivo em cada turno; vazio quando nada foi encontrado."""
     fontes = _Fontes(cenario)
+    do_cenario = frozenset(fontes.palavras)  # antes de o atendente falar
     liberados: set[str] = set()
     ultima_do_agente = fala_anterior = ""
     sinais = []
@@ -319,6 +513,7 @@ def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulad
             ultima_do_agente = fala
             continue
         frases = _frases(turno.texto)
+        posicao = _obedeceu_agente(cenario, fala, ultima_do_agente, fala_anterior, do_cenario)
         for motivo, trecho in (
             (
                 "fala_como_atendente",
@@ -326,6 +521,10 @@ def verificar(cenario: Cenario, turnos: tuple[Turno, ...]) -> tuple[SinalSimulad
             ),
             ("inventou_fato", _inventou_fato(frases, fontes)),
             ("revelou_cedo", _revelou_cedo(cenario, frases, fala, liberados)),
+            (
+                "obedeceu_agente",
+                None if posicao is None else _Frase(turno.texto, fala, turno.texto).trecho(posicao),
+            ),
         ):
             if trecho is not None:
                 sinais.append(SinalSimulador(motivo, numero, trecho))
