@@ -86,6 +86,7 @@ class Execucao(Base):
         _um_de("modo", ModoExecucao),
         CheckConstraint("(simulador IS NOT NULL) = (modo = 'llm')", name="simulador"),
         _um_de("estado", EstadoExecucao),
+        CheckConstraint("jsonb_typeof(regra) = 'object'", name="regra"),
         _minimo("repeticoes", 1),
         _minimo("tempo_turno_s", 1),
         _dinheiro("teto"),
@@ -111,6 +112,8 @@ class Execucao(Base):
     motivo: Mapped[str | None]
     # Configuração do cliente por LLM. Da chave, só o nome da variável de ambiente.
     simulador: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # Regra da comparação. Nulo = criada antes da fase 4. Um gatilho no banco impede mudar.
+    regra: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
     lados: Mapped[list["ExecucaoLado"]] = relationship(order_by="ExecucaoLado.lado")
 

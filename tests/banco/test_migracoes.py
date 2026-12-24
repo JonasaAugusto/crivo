@@ -239,14 +239,14 @@ TABELAS_DA_FASE_2 = (
     "cenario_versao", "execucao", "execucao_lado", "tarefa", "conversa", "turno", "veredito",
     "chamada",
 )  # fmt: skip
-COLUNAS_DA_FASE_3 = {
-    "execucao": {"simulador": None},
+COLUNAS_DEPOIS_DA_FASE_2 = {
+    "execucao": {"simulador": None, "regra": None},
     "execucao_lado": {"config": None},
     "conversa": {"simulador_invalido": None},
 }
 
 
-def _dados_da_fase_2(motor: Engine) -> dict[str, list[dict]]:
+def _dados(motor: Engine, tabelas: tuple[str, ...]) -> dict[str, list[dict]]:
     """Todas as linhas, com todas as colunas que a tabela tiver. A ordem é a do id ou do lado."""
     return {
         tabela: [
@@ -256,8 +256,12 @@ def _dados_da_fase_2(motor: Engine) -> dict[str, list[dict]]:
                 f"SELECT to_jsonb(t) FROM {tabela} t ORDER BY to_jsonb(t)::text",  # noqa: S608
             )
         ]
-        for tabela in TABELAS_DA_FASE_2
+        for tabela in tabelas
     }
+
+
+def _dados_da_fase_2(motor: Engine) -> dict[str, list[dict]]:
+    return _dados(motor, TABELAS_DA_FASE_2)
 
 
 @pytest.fixture
@@ -272,7 +276,7 @@ def test_migrar_preserva_os_dados_da_fase_2_e_descer_tambem(motor_fase_2):
     antes = _dados_da_fase_2(motor_fase_2)
     assert [len(linhas) for linhas in antes.values()] == [1, 1, 2, 2, 2, 4, 2, 2]
     esperado = {
-        tabela: [linha | COLUNAS_DA_FASE_3.get(tabela, {}) for linha in linhas]
+        tabela: [linha | COLUNAS_DEPOIS_DA_FASE_2.get(tabela, {}) for linha in linhas]
         for tabela, linhas in antes.items()
     }
 
@@ -309,7 +313,8 @@ def test_modo_e_simulador_precisam_combinar(motor_fase_2, mudanca):
 
 
 def test_descer_da_0003_e_recusado_quando_perderia_dados(motor_fase_2):
-    migrar(motor_fase_2)
+    with motor_fase_2.begin() as conexao:
+        command.upgrade(config_alembic(conexao), "0003")
     for mudanca in (
         "UPDATE execucao SET modo = 'llm', simulador = '{}'",
         "UPDATE execucao_lado SET config = '{}' WHERE lado = 'B'",
@@ -325,10 +330,140 @@ def test_descer_da_0003_e_recusado_quando_perderia_dados(motor_fase_2):
                 command.downgrade(config_alembic(conexao), "0002")
             # A recusa vem antes de qualquer mudança: a estrutura ainda é a da 0003.
             conexao.execute(text("SELECT simulador FROM execucao"))
-            assert MigrationContext.configure(conexao).get_current_revision() == CABECA
+            assert MigrationContext.configure(conexao).get_current_revision() == "0003"
             conexao.rollback()
     # Desfeitas as mudanças, a descida é aceita.
     _ir_para(motor_fase_2, "0002")
+
+
+# Além da execução por roteiro da fase 2: uma por LLM, com agente remoto, e a leitura do autor.
+FASE_3 = """
+    INSERT INTO execucao (id, rotulo, modo, semente, estado, repeticoes, tempo_turno_s, teto,
+                          gasto, reservado, moeda, motivo, simulador)
+    VALUES (gen_random_uuid(), 'llm', 'llm', 2, 'interrompida', 1, 60, NULL, 0, 0, 'USD', 'parou',
+            '{"url": "http://127.0.0.1:1/v1", "versao": "cliente@1"}');
+    INSERT INTO execucao_lado (execucao_id, lado, agente, config)
+    SELECT id, 'A', 'http', '{"tipo": "http"}' FROM execucao WHERE semente = 2;
+    INSERT INTO tarefa (execucao_id, cenario_versao_id, lado, repeticao, ordem, semente, estado,
+                        tentativa)
+    SELECT e.id, v.id, 'A', r, r - 1, r, CASE r WHEN 3 THEN 'pendente' ELSE 'concluida' END,
+           (r < 3)::int
+    FROM execucao e, cenario_versao v, generate_series(1, 3) r WHERE e.semente = 2;
+    INSERT INTO conversa (id, execucao_id, cenario_versao_id, ordem, semente, encerramento,
+                          estado_final, erro, tarefa_id, tentativa, simulador_invalido)
+    SELECT gen_random_uuid(), t.execucao_id, cenario_versao_id, ordem, t.semente,
+           CASE repeticao WHEN 1 THEN 'desistiu' ELSE 'erro_simulador' END, NULL,
+           CASE repeticao WHEN 2 THEN 'fora do ar' END, t.id, 1,
+           CASE repeticao WHEN 1 THEN '[{"motivo": "repetiu"}]'::jsonb END
+    FROM tarefa t JOIN execucao e ON e.id = t.execucao_id
+    WHERE e.semente = 2 AND t.estado = 'concluida';
+    INSERT INTO turno (conversa_id, ordem, papel, texto, chamadas)
+    SELECT id, 0, 'agente', 'Olá', NULL FROM conversa WHERE encerramento = 'desistiu';
+    INSERT INTO leitura_simulador (conversa_id, invalido, observacao)
+    SELECT id, true, 'esqueceu o objetivo' FROM conversa WHERE encerramento = 'desistiu';
+"""
+TABELAS_DA_FASE_3 = (*TABELAS_DA_FASE_2, "leitura_simulador")
+
+
+def _colunas_e_gatilhos(motor: Engine) -> list[list[tuple]]:
+    return [
+        _linhas(motor, consulta)
+        for consulta in (
+            "SELECT table_name, column_name, ordinal_position, data_type, is_nullable, "
+            "column_default FROM information_schema.columns "
+            "WHERE table_schema = 'public' ORDER BY 1, 2",
+            "SELECT tgrelid::regclass::text, pg_get_triggerdef(oid) FROM pg_trigger "
+            "WHERE NOT tgisinternal ORDER BY 1, 2",
+            "SELECT proname, prosrc FROM pg_proc "
+            "WHERE pronamespace = 'public'::regnamespace ORDER BY 1",
+        )
+    ]
+
+
+@pytest.fixture
+def motor_fase_3(motor_fase_2):
+    with motor_fase_2.begin() as conexao:
+        command.upgrade(config_alembic(conexao), "0003")
+        conexao.exec_driver_sql(FASE_3)
+    return motor_fase_2
+
+
+def test_subir_descer_e_subir_preserva_os_dados_da_fase_3(motor_fase_3):
+    def tudo():
+        return _dados(motor_fase_3, TABELAS_DA_FASE_3)
+
+    antes = tudo()
+    assert [len(linhas) for linhas in antes.values()] == [1, 2, 3, 5, 4, 5, 2, 2, 1]
+    estrutura = _estrutura(motor_fase_3), _colunas_e_gatilhos(motor_fase_3)
+    esperado = antes | {"execucao": [linha | {"regra": None} for linha in antes["execucao"]]}
+
+    migrar(motor_fase_3)
+    assert tudo() == esperado
+    exigir_banco_pronto(motor_fase_3)
+    subida = _estrutura(motor_fase_3), _colunas_e_gatilhos(motor_fase_3)
+    assert subida != estrutura
+
+    _ir_para(motor_fase_3, "0003")
+    assert tudo() == antes
+    assert (_estrutura(motor_fase_3), _colunas_e_gatilhos(motor_fase_3)) == estrutura
+
+    _ir_para(motor_fase_3, "head")
+    assert tudo() == esperado
+    assert _estrutura(motor_fase_3) == subida[0]
+    assert _colunas_e_gatilhos(motor_fase_3)[1:] == subida[1][1:]
+
+
+COM_REGRA = """
+    INSERT INTO execucao (id, modo, semente, estado, repeticoes, tempo_turno_s, gasto, reservado,
+                          moeda, regra)
+    VALUES (gen_random_uuid(), 'simulado', 9, 'rodando', 1, 60, 0, 0, 'USD', '{"margem_pp": 10}')
+"""
+
+
+def test_descer_da_0004_e_recusado_quando_ha_regra(motor_fase_3):
+    migrar(motor_fase_3)
+    with motor_fase_3.begin() as conexao:
+        conexao.execute(text(COM_REGRA))
+    antes = _dados(motor_fase_3, TABELAS_DA_FASE_3)
+    estrutura = _estrutura(motor_fase_3), _colunas_e_gatilhos(motor_fase_3)
+    with pytest.raises(CommandError, match="regra da comparação.*Nada foi alterado"):
+        _ir_para(motor_fase_3, "0003")
+    assert _dados(motor_fase_3, TABELAS_DA_FASE_3) == antes
+    assert (_estrutura(motor_fase_3), _colunas_e_gatilhos(motor_fase_3)) == estrutura
+    exigir_banco_pronto(motor_fase_3)
+
+
+def test_banco_recusa_mudar_a_regra_e_aceita_o_resto(motor_fase_3):
+    migrar(motor_fase_3)
+    with motor_fase_3.begin() as conexao:
+        conexao.execute(text(COM_REGRA))
+    antes = _linhas(motor_fase_3, "SELECT semente, regra::text FROM execucao ORDER BY 1")
+    for mudanca in (
+        "regra = '{\"margem_pp\": 20}' WHERE semente = 9",
+        "regra = '{\"margem_pp\": 10.0}' WHERE semente = 9",
+        "regra = NULL WHERE semente = 9",
+        "estado = 'concluida', regra = '{}' WHERE semente = 9",
+        "regra = '{\"margem_pp\": 10}' WHERE semente = 1",  # preencher uma execução antiga
+        "regra = '{\"margem_pp\": 10}'",
+    ):
+        with pytest.raises(IntegrityError, match="imutável"), motor_fase_3.begin() as conexao:
+            conexao.exec_driver_sql(f"UPDATE execucao SET {mudanca}")  # noqa: S608
+    with motor_fase_3.begin() as conexao:
+        conexao.execute(text("UPDATE execucao SET estado = 'interrompida', gasto = 1"))
+        # Regravar o mesmo valor não é mudança.
+        conexao.execute(text("UPDATE execucao SET regra = regra, motivo = 'm'"))
+    assert _linhas(motor_fase_3, "SELECT semente, regra::text FROM execucao ORDER BY 1") == antes
+    assert _linhas(motor_fase_3, "SELECT DISTINCT estado, gasto, motivo FROM execucao") == [
+        ("interrompida", 1, "m")
+    ]
+
+
+@pytest.mark.parametrize("valor", ["null", "[]", "10", '"regra"'])
+def test_regra_precisa_ser_um_objeto_json(motor_fase_2, valor):
+    migrar(motor_fase_2)
+    comando = COM_REGRA.replace('{"margem_pp": 10}', valor)
+    with pytest.raises(IntegrityError, match="ck_execucao_regra"), motor_fase_2.begin() as conexao:
+        conexao.exec_driver_sql(comando)
 
 
 @pytest.mark.parametrize("valor", ["-0.00000001", "'NaN'"])
