@@ -12,6 +12,7 @@ O Crivo testa bots de atendimento com clientes simulados. Você descreve um clie
 - Até 16 conversas ao mesmo tempo, com tempo limite por resposta do agente.
 - Duas versões do agente na mesma execução, com os mesmos cenários.
 - Comparação entre elas, com intervalo de 95%, relatório em Markdown e JSON e [exemplo de GitHub Actions](exemplos/github-actions/comparar.yml).
+- [Painel no navegador](docs/painel.md), só na sua máquina: andamento ao vivo, comparação, conversas de A e B lado a lado e rotulagem às cegas.
 - Retomada depois de Ctrl+C ou de queda, sem repetir as conversas concluídas.
 - Custo, tokens e latência no resumo, e um teto de gasto que pausa a execução.
 - Execuções, conversas e versões dos cenários gravadas no PostgreSQL. Editar um cenário cria uma versão nova, e a execução antiga continua ligada à original.
@@ -71,6 +72,7 @@ As conversas aparecem na ordem em que terminam. O que o agente não informa apar
 | `crivo rodar [CAMINHO] [OPÇÕES]` | conversa, avalia e grava |
 | `crivo retomar EXECUCAO [OPÇÕES]` | faz as conversas que faltam em uma execução parada |
 | `crivo comparar BASE [NOVA]` | diz se a versão B piorou |
+| `crivo painel [--porta N]` | mostra execuções, comparações e conversas no navegador |
 | `crivo resumo EXECUCAO` | mostra andamento, custo, tokens e latência, também durante a execução |
 | `crivo leitura preparar EXECUCAO` | cria os arquivos para uma pessoa julgar o cliente por LLM |
 | `crivo leitura gravar ARQUIVO` | grava as respostas dessa leitura |
@@ -181,6 +183,22 @@ Para as suas versões, troque `--agente` e `--agente-b`. As duas recebem os mesm
 - **Se cada versão rodou na própria execução,** use `uv run crivo comparar BASE NOVA`. Ele recusa execuções com cenários, simulador, avaliadores ou regra diferentes, e diz o que difere.
 
 O método, as suposições dessas simulações e o que o número não diz estão em [Como o Crivo diz se a versão B piorou](docs/comparacao.md).
+
+### Abrir o painel
+
+Depois de comparar, veja no navegador o que piorou:
+
+```bash
+uv run crivo painel
+```
+
+O comando mostra o endereço e fica aberto até Ctrl+C. Da lista, abra a execução, clique em **Ver comparação** e escolha um cenário que piorou: as conversas de A e B aparecem lado a lado, com a fala que serviu de prova em destaque.
+
+![Comparação no painel: a versão B piorou, com o gráfico do intervalo](docs/imagens/painel.png)
+
+*Lanchonete fictícia, cliente por roteiro e defeito plantado.*
+
+O painel não tem senha: só atende nesta máquina, mas outros usuários e programas dela conseguem abri-lo. O uso, a rotulagem às cegas e os limites estão em [Painel](docs/painel.md).
 
 ### No GitHub Actions
 
@@ -513,7 +531,7 @@ uv run python ferramentas/clone_limpo.py --linux   # também roda a suíte em um
 ## Planejado, ainda não existe
 
 - Cliente por LLM confiável o bastante para comparar versões
-- Painel e juiz LLM calibrado com rótulos humanos
+- Juiz LLM calibrado com rótulos humanos; o painel já guarda os rótulos, e nada os usa ainda
 
 ## Fontes
 
