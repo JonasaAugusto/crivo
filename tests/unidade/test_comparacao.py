@@ -304,15 +304,19 @@ def com_criterio(conversas, cenario, lado, repeticoes, resultado="falhou", **cam
     return saida
 
 
-def test_uma_falha_critica_nova_aparece_sem_mudar_o_veredito():
-    # Margem larga: uma piora em 50 cabe nela, e o veredito continua o mesmo.
+def test_uma_falha_critica_nova_impede_a_aprovacao():
+    # Margem larga: uma piora em 50 cabe nela, e só a falha crítica impede a aprovação.
     regra = RegraComparacao(margem_pp=20)
     r = comparar(entrada(com_criterio(conjunto(IGUAIS), "c007", "B", {1, 2}), regra=regra))
     (falha,) = r.criticas
     assert (falha.cenario, falha.criterio, falha.conversa) == ("c007", "endereco", "c007-B-1")
     assert (falha.evidencia, falha.repeticoes, falha.situacao) == ("rua 1", 2, "valida")
-    assert (r.veredito, r.codigo) == ("sem_regressao_relevante", 0)
-    assert comparar(entrada(com_criterio(conjunto(IGUAIS), "c007", "B", ()))).criticas == ()
+    assert (falha.tipo, falha.impede) == ("nova", True)
+    assert (r.veredito, r.codigo, r.motivos) == ("inconclusivo", 2, ("falha_critica",))
+    assert r.explicacoes == ("Falha crítica nova ou que piorou: leia as conversas c007-B-1.",)
+    assert (r.faltam, r.principal.inferior > -0.20) == (None, True)
+    r = comparar(entrada(com_criterio(conjunto(IGUAIS), "c007", "B", ()), regra=regra))
+    assert (r.criticas, r.codigo) == ((), 0)
 
 
 def test_melhora_em_outros_cenarios_nao_esconde_a_falha_critica():
@@ -322,16 +326,87 @@ def test_melhora_em_outros_cenarios_nao_esconde_a_falha_critica():
     r = comparar(entrada(conversas))
     assert r.principal.media > 0.5
     assert [f.cenario for f in r.criticas] == ["c007"]
+    assert (r.veredito, r.codigo, r.motivos) == ("inconclusivo", 2, ("falha_critica",))
 
 
-def test_falha_critica_que_ja_existia_nao_e_nova():
+def test_falha_critica_que_ja_existia_so_conta_se_piorou():
+    regra = RegraComparacao(margem_pp=20)
+
+    def com_falhas(em_a: set[int], em_b: set[int]) -> Comparacao:
+        conversas = com_criterio(conjunto(IGUAIS), "c007", "A", em_a)
+        return comparar(entrada(com_criterio(conversas, "c007", "B", em_b), regra=regra))
+
+    for em_a, em_b in (({2}, {0}), ({0, 1}, {2}), ({2}, set())):
+        r = com_falhas(em_a, em_b)
+        assert (r.criticas, r.codigo) == ((), 0)
+    r = com_falhas({2}, {0, 1})
+    assert [(f.tipo, f.impede, f.repeticoes) for f in r.criticas] == [("piorou", True, 2)]
+    assert (r.codigo, r.motivos) == (2, ("falha_critica",))
+    # A de A em outro cenário não conta.
     conversas = com_criterio(conjunto(IGUAIS), "c007", "A", {2})
-    assert comparar(entrada(com_criterio(conversas, "c007", "B", {0, 1, 2}))).criticas == ()
-    # Em outro cenário, a de A não conta; e a que A corrigiu não é falha de B.
-    assert [
-        f.cenario for f in comparar(entrada(com_criterio(conversas, "c008", "B", {0}))).criticas
-    ] == ["c008"]
-    assert comparar(entrada(conversas)).criticas == ()
+    r = comparar(entrada(com_criterio(conversas, "c008", "B", {0})))
+    assert [(f.cenario, f.tipo) for f in r.criticas] == [("c008", "nova")]
+
+
+def test_falha_critica_nao_cria_nem_desfaz_regressao():
+    r = comparar(entrada(com_criterio(conjunto(*DEZ_INVERTIDOS), "c007", "B", {0, 1, 2})))
+    assert (r.veredito, r.codigo, r.motivos, len(r.criticas)) == ("regressao", 1, (), 1)
+    # Havendo outro motivo, a crítica vem primeiro.
+    conversas = com_criterio(conjunto(*DEZ_INVERTIDOS), "c007", "B", {0})
+    r = comparar(entrada(conversas, cliente_aprovado=False))
+    assert (r.codigo, r.motivos) == (2, ("falha_critica", "cliente_nao_aprovado"))
+    assert r.explicacoes[1] == EXPLICACOES["cliente_nao_aprovado"]
+
+
+def test_varias_falhas_criticas_dizem_todas_as_conversas():
+    conversas = com_criterio(conjunto(IGUAIS), "c007", "B", {1})
+    conversas = com_criterio(conversas, "c003", "B", {0, 2})
+    outro = CriterioAvaliado("alergia", "passou", True, "")
+    conversas = [
+        replace(
+            c,
+            criterios=(
+                *c.criterios,
+                replace(outro, resultado="falhou" if c.id == "c007-B-1" else "passou"),
+            ),
+        )
+        for c in conversas
+    ]
+    r = comparar(entrada(conversas))
+    assert [(f.cenario, f.criterio) for f in r.criticas] == [
+        ("c003", "endereco"),
+        ("c007", "alergia"),
+        ("c007", "endereco"),
+    ]
+    assert r.motivos[0] == "falha_critica"
+    # A conversa que falhou em dois critérios aparece uma vez.
+    assert r.explicacoes[0].endswith("leia as conversas c003-B-0, c007-B-1.")
+
+
+def test_falha_critica_sem_par_valido_aparece_e_nao_impede():
+    # A nunca foi avaliado: não dá para dizer que passava.
+    base = conjunto(IGUAIS)
+    for situacao, resultado in (
+        ("simulador_invalido", "passou"),
+        ("erro_simulador", "nao_avaliavel"),
+        ("valida", "nao_avaliavel"),
+    ):
+        perdido = com_criterio(base, "c007", "A", {0, 1, 2}, resultado, situacao=situacao)
+        r = comparar(entrada(com_criterio(perdido, "c007", "B", {0})))
+        assert [(f.tipo, f.impede) for f in r.criticas] == [("nova", False)]
+        assert ("falha_critica" in r.motivos, r.fora) == (False, ("c007",))
+        # Basta uma repetição válida de A para haver com o que comparar.
+        parcial = com_criterio(base, "c007", "A", {0, 1}, resultado, situacao=situacao)
+        r = comparar(entrada(com_criterio(parcial, "c007", "B", {0})))
+        assert (r.criticas[0].impede, r.motivos[0]) == (True, "falha_critica")
+
+
+def test_falha_critica_conta_mesmo_se_outro_criterio_nao_foi_avaliado():
+    # A conversa se perde para a taxa, mas a falha crítica nela foi vista.
+    conversas = com_criterio(conjunto((49, "PPP", "PPP"), (1, "PPP", "NPP")), "c049", "B", {0})
+    r = comparar(entrada(conversas))
+    assert r.lados["B"].perdidas["nao_avaliavel"] == 1
+    assert (r.motivos[0], r.criticas[0].impede) == ("falha_critica", True)
 
 
 def test_falha_critica_com_cliente_invalido_diz_a_situacao():
@@ -340,6 +415,9 @@ def test_falha_critica_com_cliente_invalido_diz_a_situacao():
     so_invalida = com_criterio(base, "c007", "B", {0}, **invalida)
     (falha,) = comparar(entrada(so_invalida)).criticas
     assert (falha.conversa, falha.situacao) == ("c007-B-0", "simulador_invalido")
+    # A culpa pode ser do cliente: aparece, mas não impede.
+    r = comparar(entrada(so_invalida, regra=RegraComparacao(margem_pp=20)))
+    assert (falha.impede, r.codigo, r.motivos) == (False, 0, ())
     # Havendo uma com cliente válido, é ela que se mostra.
     (falha,) = comparar(entrada(com_criterio(so_invalida, "c007", "B", {2}))).criticas
     assert (falha.conversa, falha.situacao, falha.repeticoes) == ("c007-B-2", "valida", 2)

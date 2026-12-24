@@ -29,6 +29,7 @@ Lado = Literal["A", "B"]
 Situacao = Literal["valida", "simulador_invalido", "erro_simulador"]
 NomeVeredito = Literal["regressao", "sem_regressao_relevante", "inconclusivo"]
 Motivo = Literal[
+    "falha_critica",
     "incompleta",
     "sem_regra",
     "poucos_cenarios",
@@ -42,7 +43,9 @@ CODIGOS: dict[NomeVeredito, int] = {
     "regressao": 1,
     "inconclusivo": 2,
 }
+# `Comparacao.explicacoes` completa o de falha crítica com as conversas a ler.
 EXPLICACOES: dict[Motivo, str] = {
+    "falha_critica": "Falha crítica nova ou que piorou",
     "incompleta": "A execução não terminou. Os números só aparecem quando todas as conversas "
     "previstas acabarem.",
     "sem_regra": "Sem regra: a execução é antiga e não gravou uma margem antes da primeira "
@@ -120,7 +123,7 @@ class Secundaria:
 
 @dataclass(frozen=True)
 class FalhaCritica:
-    """Critério crítico que falhou em B e não em A, no mesmo cenário."""
+    """Critério crítico que falhou em B e não em A, ou que falhou mais em B, no mesmo cenário."""
 
     cenario: str
     criterio: str
@@ -128,6 +131,9 @@ class FalhaCritica:
     evidencia: str
     repeticoes: int  # em quantas conversas de B falhou
     situacao: Situacao
+    tipo: Literal["nova", "piorou"]
+    # Vista com cliente válido em B, e com o critério avaliado também em A. Impede a aprovação.
+    impede: bool
 
 
 @dataclass(frozen=True)
@@ -148,6 +154,18 @@ class Comparacao:
     @property
     def codigo(self) -> int:
         return CODIGOS[self.veredito]
+
+    @property
+    def explicacoes(self) -> tuple[str, ...]:
+        """O texto de cada motivo, na mesma ordem."""
+        # Uma conversa pode ter falhado em mais de um critério.
+        ler = ", ".join(dict.fromkeys(f.conversa for f in self.criticas if f.impede))
+        return tuple(
+            f"{EXPLICACOES[motivo]}: leia as conversas {ler}."
+            if motivo == "falha_critica"
+            else EXPLICACOES[motivo]
+            for motivo in self.motivos
+        )
 
 
 # As conversas de um cenário em cada lado.
@@ -245,32 +263,57 @@ def _lado(
     )
 
 
-def _falhas(conversas: Iterable[ConversaAvaliada], criterio: str) -> list[FalhaCritica]:
-    achadas = [
-        FalhaCritica(c.cenario, criterio, c.id, avaliado.evidencia, 0, c.situacao)
-        for c in conversas
-        for avaliado in c.criterios
-        if avaliado.id == criterio and avaliado.resultado == "falhou"
-    ]
-    # A ordenação é estável: entre as de cliente válido, fica a da primeira repetição.
-    return sorted(achadas, key=lambda falha: falha.situacao != "valida")
+def _critica(lados: _PorLado, criterio: str) -> FalhaCritica | None:
+    """A falha de B a mostrar, ou None se não houve ou se não é pior que a de A."""
+    avaliados = {
+        lado: [(c, k) for c in lados[lado] for k in c.criterios if k.id == criterio]
+        for lado in _LADOS
+    }
+    falhas = {
+        lado: [(c, k) for c, k in avaliados[lado] if k.resultado == "falhou"] for lado in _LADOS
+    }
+    if not falhas["B"]:
+        return None
+    # Com cliente inválido a culpa pode não ser do agente: essas não entram na taxa de falha.
+    validas = {
+        lado: [
+            k.resultado == "falhou"
+            for c, k in avaliados[lado]
+            if c.situacao == "valida" and k.resultado != "nao_avaliavel"
+        ]
+        for lado in _LADOS
+    }
+    if any(validas["B"]):
+        em_b = Fraction(sum(validas["B"]), len(validas["B"]))
+        em_a = Fraction(sum(validas["A"]), len(validas["A"])) if validas["A"] else Fraction()
+        if em_b <= em_a:
+            return None
+        tipo, impede = ("piorou" if em_a else "nova"), bool(validas["A"])
+    elif falhas["A"]:
+        return None
+    else:
+        tipo, impede = "nova", False
+    # `min` fica com a primeira repetição entre as de cliente válido.
+    conversa, avaliado = min(falhas["B"], key=lambda par: par[0].situacao != "valida")
+    return FalhaCritica(
+        cenario=conversa.cenario,
+        criterio=criterio,
+        conversa=conversa.id,
+        evidencia=avaliado.evidencia,
+        repeticoes=len(falhas["B"]),
+        situacao=conversa.situacao,
+        tipo=tipo,
+        impede=impede,
+    )
 
 
 def _criticas(grupos: Mapping[str, _PorLado]) -> tuple[FalhaCritica, ...]:
-    novas = []
-    for lados in grupos.values():
-        criterios = (lados["B"] or lados["A"])[0].criterios
-        for criterio in sorted(c.id for c in criterios if c.critico):
-            em_a, em_b = _falhas(lados["A"], criterio), _falhas(lados["B"], criterio)
-            # Falha de A com cliente inválido não esconde uma de B com cliente válido.
-            if not em_b:
-                continue
-            valida_so_em_b = em_b[0].situacao == "valida" and (
-                not em_a or em_a[0].situacao != "valida"
-            )
-            if not em_a or valida_so_em_b:
-                novas.append(replace(em_b[0], repeticoes=len(em_b)))
-    return tuple(novas)
+    achadas = (
+        _critica(lados, criterio)
+        for lados in grupos.values()
+        for criterio in sorted(c.id for c in (lados["B"] or lados["A"])[0].criterios if c.critico)
+    )
+    return tuple(falha for falha in achadas if falha is not None)
 
 
 # O valor de uma conversa na métrica, ou None se ela não o tem.
@@ -423,6 +466,10 @@ def comparar(entrada: Entrada) -> Comparacao:
                 faltam.append(cenarios_para_concluir(principal, margem) - len(taxas))
             if contando_perdidas is None or _concluir(contando_perdidas, margem) != conclusao:
                 motivos.append("depende_das_perdidas")
+    criticas = _criticas(grupos)
+    # Uma falha só pode ser acaso, e por isso não cria regressão. Mas nunca deixa aprovar.
+    if any(falha.impede for falha in criticas) and (motivos or conclusao != "regressao"):
+        motivos.insert(0, "falha_critica")
     # A conta supõe diferença real zero e pode pedir menos cenários do que já existem.
     faltam = [quantos for quantos in faltam if quantos > 0]
     return Comparacao(
@@ -435,6 +482,6 @@ def comparar(entrada: Entrada) -> Comparacao:
         principal=principal,
         contando_perdidas=contando_perdidas,
         faltam=max(faltam, default=None),
-        criticas=_criticas(grupos),
+        criticas=criticas,
         secundarias=_secundarias(grupos),
     )
