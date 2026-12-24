@@ -26,6 +26,7 @@ from crivo.banco.modelos import Lado
 from crivo.banco.resumo import Resumo, resumir
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
+from crivo.clientes_medidos import aprovado
 from crivo.comparacao import comparar as calcular
 from crivo.config import Config, ErroConfiguracao
 from crivo.config_remota import (
@@ -49,9 +50,16 @@ from crivo.execucao import (
     continuar,
     criar,
 )
+from crivo.participantes import simulador_para_json
 from crivo.precos import MAXIMO_TOKENS, ErroPrecos, carregar_precos
 from crivo.rede import Politica
-from crivo.regra import ErroRegra
+from crivo.regra import (
+    MARGEM_MAXIMA,
+    MARGEM_MINIMA,
+    MARGEM_PADRAO,
+    ErroRegra,
+    RegraComparacao,
+)
 from crivo.relatorio import Cabecalho, em_json, em_markdown, em_texto, sem_ordem
 from crivo.sinais import parada_ordenada
 from crivo.texto_resumo import _dinheiro, formatar_resumo
@@ -130,6 +138,8 @@ def _erros_claros(continuar_com: str | None = None, *, codigo: int = CODIGO_ERRO
         ErroRelatorio,
     ) as erro:
         mensagem = str(erro)
+        if isinstance(erro, ExecucaoParada):
+            codigo = CODIGO_ERRO
     except (SQLAlchemyError, CommandError) as erro:
         # Sem o texto original, que pode trazer dados ou detalhes da conexão.
         mensagem = f"Falha no banco ({type(erro).__name__}). Confira CRIVO_BANCO_URL e a versão."
@@ -145,6 +155,10 @@ def _erros_claros(continuar_com: str | None = None, *, codigo: int = CODIGO_ERRO
 
 class ErroRelatorio(Exception):
     pass
+
+
+class ExecucaoParada(ErroExecucao):
+    """Parou no meio, e pode continuar. Para a comparação, ainda não dá para afirmar nada."""
 
 
 class ComandoQueCompara(Comando):
@@ -341,12 +355,18 @@ def _conduzir(
     teto: Decimal | None = None,
     max_entrada: int | None = None,
     max_saida: int | None = None,
+    depois: str | None = None,
+    codigo: int = CODIGO_ERRO,
 ) -> None:
-    """Faz as conversas que faltam, mostra cada uma e termina com o resumo."""
+    """Faz as conversas que faltam, mostra cada uma e termina com o resumo.
+
+    `depois` é o comando a usar quando uma execução que parou terminar. `codigo` é o de erro.
+    """
     comando = f"crivo retomar {execucao.execucao_id}"
     if concorrencia != CONCORRENCIA_PADRAO:  # não fica gravada na execução
         comando += f" --concorrencia {concorrencia}"
-    with _erros_claros(continuar_com=comando), parada_ordenada() as parar:
+    seguinte = f"\nQuando terminar:\n  {depois}" if depois else ""
+    with _erros_claros(comando + seguinte, codigo=codigo), parada_ordenada() as parar:
         _anunciar_gasto(execucao, teto)
         final = continuar(
             motor,
@@ -366,7 +386,7 @@ def _conduzir(
     if final.estado == "interrompida" and final.motivo == MOTIVO_USUARIO:
         _escrever(
             f"Interrompido. Conversas concluídas: {final.concluidas} de {final.total}.\n"
-            f"Para continuar:\n  {comando}",
+            f"Para continuar:\n  {comando}{seguinte}",
             erro=True,
         )
         raise typer.Exit(130)
@@ -381,10 +401,10 @@ def _conduzir(
             )
         else:
             proximo = f"Depois de corrigir a causa, continue com:\n  {comando}"
-        raise ErroExecucao(
+        raise ExecucaoParada(
             f"A execução {final.execucao_id} ficou como {final.estado.replace('_', ' ')}. "
             f"{final.motivo} Conversas já gravadas: {final.concluidas} de {final.total}.\n"
-            f"{proximo}"
+            f"{proximo}{seguinte}"
         )
 
 
@@ -457,7 +477,28 @@ def banco_migrar() -> None:
     _escrever("Banco atualizado.")
 
 
-@app.command(cls=Comando)
+def _pontos_inteiros(quantos: int) -> str:
+    return "1 ponto percentual" if quantos == 1 else f"{quantos} pontos percentuais"
+
+
+def _avisar_sem_conclusao(cenarios: int, config: ConfigExecucao) -> None:
+    """Diz antes de gastar qualquer coisa que a comparação não vai poder concluir."""
+    minimo = config.regra.minimo_cenarios
+    if cenarios < minimo:
+        _escrever(
+            f"Aviso: a comparação não vai concluir. Ela pede ao menos {minimo} cenários; faltam "
+            f"{minimo - cenarios}.",
+            erro=True,
+        )
+    if config.simulador is not None and not aprovado(simulador_para_json(config.simulador)):
+        _escrever(
+            "Aviso: comparação não confiável, que não vai concluir. O cliente simulado por LLM "
+            "não foi aprovado na medida. Use o cliente por roteiro, sem --simulador.",
+            erro=True,
+        )
+
+
+@app.command(cls=ComandoQueCompara)
 def rodar(
     caminho: Caminho = PASTA_PADRAO,
     agente: Annotated[
@@ -526,11 +567,30 @@ def rodar(
     max_entrada: MaxEntrada = None,
     max_saida: MaxSaida = None,
     teto: Teto = None,
+    margem: Annotated[
+        int,
+        typer.Option(
+            metavar="N",
+            parser=_ler_inteiro(MARGEM_MINIMA, MARGEM_MAXIMA),
+            help="Queda tolerada na comparação, em pontos percentuais, de "
+            f"{MARGEM_MINIMA} a {MARGEM_MAXIMA}. Não muda depois.",
+        ),
+    ] = MARGEM_PADRAO,
+    com_comparacao: Annotated[
+        bool,
+        typer.Option("--comparar", help="No fim, compara as duas versões, como crivo comparar."),
+    ] = False,
+    relatorio: PastaRelatorio = None,
 ) -> None:
     """Conversa com o agente em cada cenário, avalia e grava no banco."""
+    if com_comparacao and agente_b is None:
+        raise typer.BadParameter("exige também --agente-b", param_hint="'--comparar'")
+    if relatorio is not None and not com_comparacao:
+        raise typer.BadParameter("exige também --comparar", param_hint="'--relatorio'")
+    codigo = CODIGO_ERRO_COMPARACAO if com_comparacao else CODIGO_ERRO
     if modelo_b is not None and agente_b is None:
         raise typer.BadParameter("exige também --agente-b", param_hint="'--modelo-b'")
-    with _erros_claros():
+    with _erros_claros(codigo=codigo):
         # Antes de qualquer mensagem que repita o nome do modelo.
         _conferir_segredo(modelo, "a opção --modelo")
         _conferir_segredo(modelo_b, "a opção --modelo-b")
@@ -539,7 +599,7 @@ def rodar(
             f"o modelo {sem_preco} não tem preço; informe o arquivo de preços com --precos",
             param_hint="'--modelo'" if modelo else "'--modelo-b'",
         )
-    with _erros_claros():
+    with _erros_claros(codigo=codigo):
         # Tudo o que pode ser recusado vem antes da primeira gravação.
         cenarios = carregar_conjunto(caminho)
         lados: dict[Lado, LadoConfig] = {"A": _ler_lado(agente, modelo, max_entrada, max_saida)}
@@ -561,16 +621,29 @@ def rodar(
             teto=teto,
             precos=None if precos is None else carregar_precos(precos),
             simulador=None if simulador is None else _ler_simulador(simulador),
+            regra=RegraComparacao(margem_pp=margem),
         )
         execucao_id = criar(motor, cenarios, config, politica=politica)
         # Antes da primeira conversa: sem o id, não há como retomar depois de uma queda.
         _escrever(f"Execução: {execucao_id}")
+        _escrever(f"Margem da comparação, fixada agora: {_pontos_inteiros(margem)}.")
+        depois = None
+        if com_comparacao:
+            _avisar_sem_conclusao(len(cenarios), config)
+            depois = f"crivo comparar {execucao_id}"
+            if relatorio is not None:
+                depois += f' --relatorio "{relatorio}"'
         _conduzir(
             motor,
             _ler_resumo(motor, execucao_id),
             politica=politica,
             concorrencia=concorrencia,
+            depois=depois,
+            codigo=codigo,
         )
+        if com_comparacao:
+            _escrever()
+            _comparar(motor, execucao_id, None, relatorio)
 
 
 @app.command(cls=Comando)

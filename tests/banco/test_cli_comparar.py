@@ -6,17 +6,24 @@ import uuid
 from pathlib import Path
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from crivo import cli, clientes_medidos
-from crivo.banco.modelos import Base, Conversa, Tarefa, Veredito
+from crivo.banco.modelos import Base, Conversa, Execucao, Tarefa, Veredito
 from crivo.banco.repositorio import DadosLado, criar_execucao, registrar_versao
 from crivo.cenarios import Cenario
 from crivo.cli import AVISO, AVISO_LLM, app
 from crivo.cli_ptbr import executar_app
 from crivo.clientes_medidos import ClienteMedido
+from crivo.config_remota import carregar_simulador
+from crivo.execucao import MOTIVO_USUARIO, ResumoExecucao
+from crivo.participantes import simulador_para_json
 from crivo.regra import RegraComparacao, para_json
 
+LANCHONETE = Path(__file__).parents[2] / "cenarios" / "lanchonete"
+SIMPLES = LANCHONETE / "pedido-simples.yaml"
+BOA = "crivo.demo.lanchonete:responder"
 REGRA = para_json(RegraComparacao())
 SIMULADOR = {
     "modelo": "ficticio-1",
@@ -311,3 +318,176 @@ def test_texto_da_conversa_nao_comanda_o_ci_nem_o_relatorio(aqui, gravar, tmp_pa
         assert "falso" in texto
         assert not re.search(r"^\s*::|##\w*\[", texto, re.M)
     assert "Evidência: ``x ::error::falso # #[error]falso" in relatorio
+
+
+def id_em(saida: str) -> str:
+    return re.search(r"^Execução: (\S+)$", saida, re.M)[1]
+
+
+def quantas_execucoes(motor) -> int:
+    with Session(motor) as sessao:
+        return sessao.scalar(select(func.count()).select_from(Execucao))
+
+
+def regra_de(motor, execucao: str) -> dict:
+    with Session(motor) as sessao:
+        return sessao.get(Execucao, uuid.UUID(execucao)).regra
+
+
+def test_margem_e_gravada_e_mostrada_antes_da_primeira_conversa(aqui, motor):
+    for opcoes, margem, por_extenso in (
+        ((), 10, "10 pontos percentuais"),
+        (("--margem", 1), 1, "1 ponto percentual"),
+        (("--margem", 50), 50, "50 pontos percentuais"),
+    ):
+        codigo, saida, _ = aqui("rodar", SIMPLES, *opcoes)
+        assert codigo == 0
+        linhas = saida.splitlines()
+        assert linhas[1] == f"Margem da comparação, fixada agora: {por_extenso}."
+        assert linhas[2].startswith("pedido-simples (versão ")
+        assert regra_de(motor, id_em(saida)) == para_json(RegraComparacao(margem_pp=margem))
+
+
+@pytest.mark.parametrize(
+    ("opcoes", "codigo", "trecho"),
+    [
+        (("--margem", "0"), 2, "de 1 a 50"),
+        (("--margem", "51"), 2, "de 1 a 50"),
+        (("--margem", "7.5"), 2, "de 1 a 50"),
+        (("--relatorio", "r"), 2, "'--relatorio': exige também --comparar"),
+        (("--comparar",), 3, "'--comparar': exige também --agente-b"),
+        (("--comparar", "--agente-b", BOA, "--margem", "0"), 3, "de 1 a 50"),
+        (("--comparar", "--agente-b", "nao_existe:f"), 3, "Módulo do agente não encontrado"),
+        (("--comparar", "--agente-b", BOA, "--modelo", "x"), 3, "não tem preço"),
+    ],
+)
+def test_opcao_recusada_antes_de_gravar(aqui, motor, opcoes, codigo, trecho):
+    antes = quantas_execucoes(motor)
+    saiu, saida, erro = aqui("rodar", SIMPLES, *opcoes)
+    assert (saiu, saida) == (codigo, "")
+    assert trecho in erro
+    assert quantas_execucoes(motor) == antes
+
+
+def test_so_rodar_aceita_a_margem(aqui):
+    for comando, codigo in (("retomar", 2), ("comparar", 3)):
+        saiu, _, erro = aqui(comando, uuid.uuid4(), "--margem", 5)
+        assert saiu == codigo
+        assert "opção inexistente: '--margem'" in erro
+
+
+def test_poucos_cenarios_e_avisado_antes_e_a_execucao_segue(aqui, tmp_path):
+    codigo, saida, erro = aqui(
+        "rodar", SIMPLES, "--agente-b", BOA, "--comparar", "--relatorio", "r"
+    )
+    assert codigo == 2
+    assert erro == (
+        "Aviso: a comparação não vai concluir. Ela pede ao menos 50 cenários; faltam 49.\n"
+    )
+    assert "Conversas: 2 de 2" in saida
+    assert "Há só 1 cenário comparável, e a regra pede ao menos 50." in saida
+    assert (tmp_path / "r" / f"comparacao-{id_em(saida)[:8]}.md").exists()
+
+
+def test_sem_comparar_criterio_reprovado_continua_saindo_com_0(aqui, tmp_path):
+    (tmp_path / "mudo.py").write_text(
+        "from crivo.contratos import RespostaAgente\n"
+        "def f(mensagem, contexto):\n    return RespostaAgente('nada')\n",
+        encoding="utf-8",
+    )
+    codigo, saida, erro = aqui("rodar", SIMPLES, "--agente-b", "mudo:f")
+    assert (codigo, erro) == (0, "")
+    assert "FALHOU" in saida
+    assert "Resultado:" not in saida
+
+
+def test_pausa_por_teto_nao_compara_e_ensina_o_caminho(aqui, tmp_path):
+    (tmp_path / "pago.py").write_text(
+        "from crivo.contratos import RespostaAgente, Uso\n"
+        "def f(mensagem, contexto):\n"
+        "    return RespostaAgente('nada', uso=Uso('pago', 1_000_000, 0))\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "precos.yaml").write_text(
+        "moeda: BRL\nmodelos:\n  pago: {entrada_por_milhao: 1, saida_por_milhao: 0}\n",
+        encoding="utf-8",
+    )
+    lados = ("--agente", "pago:f", "--agente-b", "pago:f", "--comparar", "--relatorio", "r")
+    maximos = ("--modelo", "pago", "--max-entrada", 1_000_000, "--max-saida", 1)
+    codigo, saida, erro = aqui(
+        "rodar", SIMPLES, *lados, *maximos, "--precos", "precos.yaml", "--teto", 1
+    )
+    execucao = id_em(saida)
+    assert codigo == 2
+    assert "pausada por teto" in erro
+    assert erro.endswith(
+        f"  crivo retomar {execucao} --teto VALOR\n"
+        f'Quando terminar:\n  crivo comparar {execucao} --relatorio "r"\n'
+    )
+    assert "Resultado:" not in saida
+    assert not (tmp_path / "r").exists()
+    codigo, saida, _ = aqui("comparar", execucao)
+    assert codigo == 2
+    assert f"Para continuar: crivo retomar {execucao}" in saida
+
+
+def test_ctrl_c_sai_com_130_e_nao_compara(aqui, monkeypatch):
+    def parar(motor, execucao_id, **_):
+        return ResumoExecucao(execucao_id, "interrompida", MOTIVO_USUARIO, 2, 0, 0, 0)
+
+    monkeypatch.setattr(cli, "continuar", parar)
+    codigo, saida, erro = aqui("rodar", SIMPLES, "--agente-b", BOA, "--comparar")
+    assert codigo == 130
+    assert erro.endswith(
+        f"  crivo retomar {id_em(saida)}\nQuando terminar:\n  crivo comparar {id_em(saida)}\n"
+    )
+    assert "Resultado:" not in saida
+
+
+def test_falha_do_motor_com_comparar_nao_parece_regressao(aqui, monkeypatch):
+    def quebrar(*_, **__):
+        raise RuntimeError("dado do cliente")
+
+    monkeypatch.setattr(cli, "continuar", quebrar)
+    codigo, _, erro = aqui("rodar", SIMPLES, "--agente-b", BOA, "--comparar")
+    assert codigo == 3
+    assert "falha inesperada (RuntimeError" in erro
+    assert "dado do cliente" not in erro
+    # Sem a comparação, uma falha do Crivo continua aparecendo inteira.
+    with pytest.raises(RuntimeError):
+        aqui("rodar", SIMPLES)
+
+
+def test_cliente_nao_medido_e_avisado_antes_da_primeira_conversa(
+    aqui, servidor_http, monkeypatch, tmp_path
+):
+    fala = {"content": json.dumps({"mensagem": "Quero dois x-salada.", "estado": "desistiu"})}
+
+    def atender(conexao):
+        try:
+            conexao.ler_pedido()
+        except ValueError:  # o Crivo só conferiu se há quem escute
+            return
+        conexao.responder({"model": "ficticio-1", "choices": [{"message": fala}]})
+
+    (tmp_path / "s.yaml").write_text(
+        f"tipo: openai\nurl: {servidor_http(atender).url}/v1\nmodelo: ficticio-1\n"
+        "max_entrada: 12000\nmax_saida: 500\ncontexto: 12500\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "precos.yaml").write_text(
+        "moeda: BRL\nmodelos:\n  ficticio-1: {entrada_por_milhao: 0, saida_por_milhao: 0}\n",
+        encoding="utf-8",
+    )
+    opcoes = ("--agente-b", BOA, "--simulador", "s.yaml", "--precos", "precos.yaml", "--comparar")
+    codigo, saida, erro = aqui("rodar", SIMPLES, *opcoes)
+    assert codigo == 2, erro
+    assert "Aviso: comparação não confiável, que não vai concluir." in erro
+    assert "ATENÇÃO. Comparação não confiável: " in saida
+
+    gravado = simulador_para_json(carregar_simulador(tmp_path / "s.yaml"))
+    medido = ClienteMedido(**{c: gravado[c] for c in SIMULADOR}, medido_em="", execucoes=())
+    monkeypatch.setattr(clientes_medidos, "CLIENTES_MEDIDOS", (medido,))
+    codigo, saida, erro = aqui("rodar", SIMPLES, *opcoes)
+    assert codigo == 2, erro
+    assert "não confiável" not in saida + erro
