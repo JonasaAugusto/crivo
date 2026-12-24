@@ -157,6 +157,26 @@ def _criar_rodada(
     )
 
 
+def achar_pares(sessao: Session) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """As rodadas criadas juntas por `criar_par`. A de uma pergunta só nunca entra.
+
+    As do par nascem na mesma transação e, por isso, com a mesma hora. É o que as separa de duas
+    rodadas avulsas da mesma pessoa que tenham sorteado as mesmas conversas.
+    """
+    grupos: dict[tuple, list[uuid.UUID]] = {}
+    for id_, *grupo in sessao.execute(
+        select(
+            RodadaRotulo.id, RodadaRotulo.execucao_id, RodadaRotulo.anotador, RodadaRotulo.criada_em
+        ).order_by(RodadaRotulo.id)
+    ):
+        grupos.setdefault(tuple(grupo), []).append(id_)
+    return [
+        (ids[0], ids[1])
+        for ids in grupos.values()
+        if len(ids) == 2 and ler_andamento(sessao, *ids) is not None
+    ]
+
+
 def ler_andamento(sessao: Session, primeira: uuid.UUID, segunda: uuid.UUID) -> AndamentoPar | None:
     """Nulo se as duas rodadas não formarem par."""
     if primeira >= segunda:

@@ -7,6 +7,8 @@ conversa, nem como ela foi avaliada, e nenhuma tela liga a rodada à execução.
 import hashlib
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -34,6 +36,7 @@ from crivo.banco.rotulagem import (
     ler_item,
     listar_rodadas,
 )
+from crivo.banco.rotulagem_par import achar_pares, ler_andamento
 from crivo.dados_pessoais import mascarar_texto
 from crivo.painel.app import NaoEncontrado, pagina
 from crivo.painel.seguranca import ler_formulario
@@ -101,6 +104,9 @@ def continuar(request: Request, rodada: uuid.UUID) -> Response:
     """Leva à primeira sem resposta. Sem nenhuma, agradece."""
     with Session(request.app.state.motor) as sessao:
         lida = _ler_rodada(sessao, rodada)
+        par = next((par for par in achar_pares(sessao) if rodada in par), None)
+    if par:  # as duas perguntas se respondem juntas, em uma leitura só
+        return _ir(_endereco(*par))
     if lida.proxima is not None:
         return _ir(f"/rotular/{rodada}/{lida.proxima}")
     return pagina(request, "rotulagem/fim.html", rodada=lida)
@@ -169,6 +175,52 @@ def responder(request: Request, rodada: uuid.UUID, ordem: int, campos: Campos) -
             visto=campos.get("visto", ""),
         )
     return _ir(f"/rotular/{rodada}")
+
+
+@dataclass(frozen=True)
+class _Linha:
+    """Uma linha da lista: a rodada de uma pergunta, ou as duas de um par."""
+
+    endereco: str
+    criterios: tuple[str, ...]
+    perguntas: tuple[str, ...]
+    anotador: str
+    criada_em: datetime
+    feitos: int
+    total: int
+    proxima: int | None
+
+
+def _listar(sessao: Session) -> list[_Linha]:
+    """Da mais nova para a mais antiga, com o par em uma linha só."""
+    rodadas = listar_rodadas(sessao)
+    por_id = {rodada.id: rodada for rodada in rodadas}
+    pares = {primeira: (primeira, segunda) for primeira, segunda in achar_pares(sessao)}
+    segundas = {segunda for _, segunda in pares.values()}
+    linhas = []
+    for rodada in rodadas:
+        if rodada.id in segundas:
+            continue
+        ids = pares.get(rodada.id, (rodada.id,))
+        # No par, só conta a conversa com as duas respostas.
+        andamento = ler_andamento(sessao, *ids) if len(ids) == 2 else rodada
+        linhas.append(
+            _Linha(
+                endereco=_endereco(*ids),
+                criterios=tuple(por_id[id_].criterio for id_ in ids),
+                perguntas=tuple(por_id[id_].pergunta for id_ in ids),
+                anotador=rodada.anotador,
+                criada_em=rodada.criada_em,
+                feitos=andamento.feitos,
+                total=andamento.total,
+                proxima=andamento.proxima,
+            )
+        )
+    return linhas
+
+
+def _endereco(*rodadas: uuid.UUID) -> str:
+    return f"/rotular{'-par' if len(rodadas) == 2 else ''}/{'/'.join(map(str, rodadas))}"
 
 
 def _ir(endereco: str) -> Response:
@@ -266,7 +318,7 @@ def _inicio(
 ) -> Response:
     try:
         with Session(request.app.state.motor) as sessao:
-            lidas = listar_rodadas(sessao)
+            lidas = _listar(sessao)
             # Só data e id: o nome da execução e o do agente já diriam o que está em teste.
             execucoes = [
                 (str(id_), f"{criada_em.astimezone():%d/%m/%Y às %H:%M} ({str(id_)[:8]})")

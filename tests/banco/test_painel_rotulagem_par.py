@@ -603,6 +603,75 @@ def test_rodada_de_uma_pergunta_continua_como_era(endereco, banco):
     assert gravados(banco) == [(1, "claro", "passou", None)]
 
 
+# A lista de rodadas
+
+
+def linhas_da_lista(endereco) -> list[tuple[str, str]]:
+    """O texto do botão e o endereço dele, por linha."""
+    html = pedir(endereco, "/rotular").html
+    itens = re.findall(r"<li>\s*<div>.*?</li>", html, re.S)
+    return [re.search(r'class="botao" href="([^"]+)".*?>([^<]+)</a>', i).group(2, 1) for i in itens]
+
+
+def test_o_par_aparece_como_uma_linha_e_abre_as_duas_perguntas(endereco, banco):
+    par = novo_par(banco)
+    assert linhas_da_lista(endereco) == [("Começar", par)]
+    lista = abrir(endereco, "/rotular")
+    assert "respondeu-ao-pedido e foi-cordial" in lista.texto and "0 de 2" in lista.texto
+    for criterio in CRITERIOS:
+        assert criterio.pergunta in lista.texto
+    assert f"{par}/sair" in [a.get("href") for a in lista.todos("a")]
+
+    # Meia resposta, dada na tela de uma pergunta, não conta como conversa feita.
+    segunda = par.rsplit("/", 1)[1]
+    avulsa = {"visto": "sem-resposta", "resultado": "falhou", "observacao": ""}
+    envio = pedir(endereco, f"/rotular/{segunda}/1", avulsa)
+    assert "0 de 2" in abrir(endereco, "/rotular").texto
+    # Qualquer uma das duas leva à tela das duas perguntas.
+    primeira = par.split("/")[2]
+    assert envio.destino == f"/rotular/{segunda}"
+    for rodada in (primeira, segunda):
+        assert pedir(endereco, f"/rotular/{rodada}").destino == par
+
+    campos = abrir(endereco, f"{par}/1").campos | {"resposta1": "passou"}
+    assert pedir(endereco, f"{par}/1", campos).status == 303
+    assert linhas_da_lista(endereco) == [("Continuar", par)]
+    assert "1 de 2" in abrir(endereco, "/rotular").texto
+    responder(endereco, f"{par}/2")
+    assert linhas_da_lista(endereco) == [("Rever", f"{par}/1")]
+    assert len(abrir(endereco, f"{par}/1").todos("fieldset")) == 2
+
+
+def test_rodada_repetida_que_e_de_um_par_continua_no_par(endereco, banco):
+    par = novo_par(banco)
+    with Session(banco) as sessao:
+        execucao = sessao.scalar(select(RodadaRotulo.execucao_id).distinct())
+    campos = {"criterio": "foi-cordial", "pergunta": "Foi?", "anotador": QUEM, "quantidade": "2"}
+    recusa = pedir(endereco, "/rotular", campos | {"execucao": str(execucao)})
+    assert recusa.status == 422 and "já existe" in recusa.html
+    (botao,) = re.findall(r'href="([^"]+)">Continuar a rodada', recusa.html)
+    assert pedir(endereco, botao).destino == par
+
+
+def test_rodadas_avulsas_nunca_viram_par(endereco, banco):
+    """Uma conversa só: as duas rodadas têm a mesma ordem, mas foram criadas uma de cada vez."""
+    execucao, _ = montar(banco, 1)
+    avulsas = []
+    for criterio in ("claro", "gentil"):
+        with Session(banco) as sessao, sessao.begin():
+            avulsas.append(
+                criar_rodada(sessao, execucao, criterio=criterio, pergunta="Foi?", anotador=QUEM)
+            )
+    par = novo_par(banco)
+    assert linhas_da_lista(endereco) == [
+        ("Começar", par),
+        ("Começar", f"/rotular/{avulsas[1]}"),
+        ("Começar", f"/rotular/{avulsas[0]}"),
+    ]
+    for rodada in avulsas:
+        assert pedir(endereco, f"/rotular/{rodada}").destino == f"/rotular/{rodada}/1"
+
+
 # Ritmo
 
 
