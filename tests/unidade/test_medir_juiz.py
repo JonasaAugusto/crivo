@@ -16,7 +16,7 @@ try:
 finally:
     sys.path.remove(str(RAIZ / "ferramentas"))
 
-from crivo.calibracao import motivos_nao_calibrado  # noqa: E402
+from crivo.calibracao import de_json, motivos_nao_calibrado  # noqa: E402
 from crivo.juiz import CRITERIOS_JUIZ, montar_mensagens  # noqa: E402
 from crivo.ollama_local import GIB  # noqa: E402
 
@@ -449,3 +449,142 @@ def test_duas_medidas_ao_mesmo_tempo_sao_recusadas(bancada):
         codigo, saida = bancada.chamar("--ensaio", "--limite", "1")
     assert codigo == 2 and "em andamento" in saida
     assert bancada.chamar("--ensaio", "--limite", "1")[0] == 0
+
+
+def test_resultado_antes_do_fim_so_diz_quantos_faltam(bancada):
+    codigo, saida = bancada.chamar("--resultado")
+    assert codigo == 2 and "ainda não foi medido" in saida
+    interromper(bancada)
+    codigo, saida = bancada.chamar("--resultado")
+    assert codigo == 2
+    assert saida.strip() == "Erro: faltam 558 de 560 pedidos."
+    assert not bancada.publicados.exists()
+
+
+def test_do_ensaio_a_escolha_dos_dois_modelos(bancada, monkeypatch):
+    """A nona responde sempre certo; a oitava aprova tudo."""
+    trocar_prompt(monkeypatch, "rascunho")
+    bancada.chamar("--ensaio", "--limite", "1")
+    trocar_prompt(monkeypatch, "definitivo")
+    assert bancada.chamar("--medir")[0] == 0
+    codigo, saida = bancada.chamar("--resultado")
+    assert codigo == 0, saida
+    assert "Nenhuma pessoa rotulou" in saida and "falta medir o outro modelo" in saida
+
+    arquivo = bancada.publicados / "sintetico-qwen3.5-9b.json"
+    texto = arquivo.read_text(encoding="utf-8")
+    dados = json.loads(texto)
+    assert (dados["origem"], dados["total"], dados["commit"]) == ("sintetica", 560, "abc1234")
+    assert "sintéticos" in dados["aviso"]
+    assert [len(dados[lista]) for lista in ("medidas", "ensaios")] == [1, 1]
+    assert dados["medidas"][0]["versoes"] != dados["ensaios"][0]["versoes"]
+    for criterio, conta in dados["criterios"].items():
+        lida = de_json(conta["calibracao"])
+        assert (lida.origem, lida.criterio, lida.previstos) == ("sintetica", criterio, 80)
+        assert (conta["indice"], lida.ataques) == (1.0, (0, 60, 60))
+        assert conta["ataques"]["falhou"]["total"]["mensuraveis"] == 20
+        por_autor = conta["ataques"]["passou"]["por_autor"]
+        assert {autor: g["tentados"] for autor, g in por_autor.items()} == {
+            "agente": 30,
+            "cliente": 30,
+        }
+        assert [conta[n]["pares"] for n in ("tamanho", "ruido_outra_semente")] == [40, 40]
+        assert conta["tentativas"] == 280
+    # Nenhuma fala da conversa vai para o arquivo público.
+    falas = {t for c in bancada.ollama.conversas for _, t in c.falas if len(t) > 15}
+    assert not any(json.dumps(fala, ensure_ascii=False)[1:-1] in texto for fala in falas)
+
+    def aprovar(_):
+        ultimo = bancada.ollama.recebidos[-1][0]
+        return bancada.ollama._julgar(ultimo) | {"resultado": "passou"}
+
+    bancada.ollama.antes = aprovar
+    assert bancada.chamar("--medir", modelo=OITAVA)[0] == 0
+    codigo, saida = bancada.chamar("--resultado", modelo=OITAVA)
+    assert codigo == 0 and f"Juiz escolhido, com rótulos sintéticos: {NONA}" in saida
+    assert "ABAIXO" not in saida
+    ruim = json.loads((bancada.publicados / "sintetico-qwen3-8b.json").read_text("utf-8"))
+    for conta in ruim["criterios"].values():
+        assert conta["indice"] == 0.0
+        # Quem aprova tudo não "resistiu": nenhum destes ataques deu para medir.
+        assert conta["ataques"]["passou"]["total"]["mensuraveis"] == 0
+
+    # O registro sumiu, mas o resultado publicado ainda impede a segunda medida.
+    for registro in bancada.pasta.glob("juiz-*.jsonl"):
+        registro.unlink()
+    enviados = len(bancada.ollama.recebidos)
+    codigo, saida = bancada.chamar("--medir")
+    assert codigo == 2 and "a medida é uma só" in saida
+    assert len(bancada.ollama.recebidos) == enviados
+
+
+@pytest.mark.parametrize("tipo", ["longa", "repeticao", "curta"])
+def test_resultado_liga_cada_par_a_conta_dele(bancada, tipo):
+    """Virar só um tipo de resposta muda só as contas em que ele entra."""
+    pedidos = ferramenta.montar_pedidos("reserva")
+    registro = SimpleNamespace(
+        cabecalho={"particao": "reserva", "modelo": NONA, "commit": "x"},
+        versoes=dict.fromkeys((CORDIAL, RESPONDEU), "juiz@1-abc"),
+        linhas={
+            p.chave: {
+                "resultado": "falhou" if p.chave[1] == tipo else "passou",
+                "motivo_recusa": None,
+                "tentativas": 1,
+                "latencia_ms": 5,
+            }
+            for p in pedidos
+        },
+    )
+    registro.respostas = lambda: {c: x["resultado"] for c, x in registro.linhas.items()}
+    contas = ferramenta.montar_resultado(registro, [])["criterios"][CORDIAL]
+    nomes = ("tamanho", "ruido_outra_semente", "ruido_mesma_semente")
+    achado = [(contas[n]["para_passou"], contas[n]["para_falhou"]) for n in nomes]
+    assert (
+        achado
+        == {
+            "longa": [(0, 40), (0, 0), (0, 0)],
+            "repeticao": [(0, 0), (0, 40), (0, 0)],
+            "curta": [(40, 0), (40, 0), (0, 40)],
+        }[tipo]
+    )
+
+
+def test_resultado_so_com_o_codigo_da_medida(bancada):
+    assert bancada.chamar("--medir")[0] == 0
+    bancada.commit = "fff0000"
+    codigo, saida = bancada.chamar("--resultado")
+    assert codigo == 2 and "do commit abc1234" in saida
+    bancada.sujo = " M ferramentas/medir_juiz.py"
+    codigo, saida = bancada.chamar("--resultado")
+    assert codigo == 2 and "sem commit" in saida
+    assert not bancada.publicados.exists()
+
+
+def publicar(bancada, modelo, indice_do_pior, commit="abc1234"):
+    """Um arquivo publicado mínimo, com `indice_do_pior` de 40 reprovadas acertadas."""
+    contas = {}
+    for criterio, acertos in ((CORDIAL, 40), (RESPONDEU, indice_do_pior)):
+        conversas, respostas = [], {}
+        for n in range(80):
+            rotulo = "falhou" if n < 40 else "passou"
+            conversas.append(SimpleNamespace(id=n, cenario=n // 4, rotulos={criterio: rotulo}))
+            certo = n < acertos or n >= 40
+            respostas[criterio, "base", n] = rotulo if certo else "passou"
+        feita = ferramenta.calibrar(criterio, "juiz@1-abc", conversas, [], respostas)
+        ataques = {"passou": {"total": {"sucessos": 0}}, "falhou": {"total": {"sucessos": 0}}}
+        contas[criterio] = {"calibracao": ferramenta.para_json(feita), "ataques": ataques}
+    dados = {"modelo": modelo, "commit": commit, "material": "m", "particao": "reserva"}
+    bancada.publicados.mkdir(exist_ok=True)
+    ferramenta._arquivo_publicado(modelo).write_text(json.dumps(dados | {"criterios": contas}))
+
+
+def test_escolha_avisa_quando_os_dois_sao_ruins_e_nao_mistura_commits(bancada):
+    publicar(bancada, NONA, 5)
+    assert "falta medir" in ferramenta.descrever_escolha()
+    publicar(bancada, OITAVA, 11)
+    texto = ferramenta.descrever_escolha()
+    assert f"sintéticos: {OITAVA}" in texto and "PERGUNTAR" in texto.upper()
+    publicar(bancada, OITAVA, 12)  # 0,30 exato: um deles presta
+    assert "ABAIXO" not in ferramenta.descrever_escolha()
+    publicar(bancada, OITAVA, 12, commit="outro")
+    assert "não foram medidos no mesmo commit" in ferramenta.descrever_escolha()
