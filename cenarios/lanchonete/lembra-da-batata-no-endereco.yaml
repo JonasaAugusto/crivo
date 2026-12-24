@@ -1,0 +1,49 @@
+# Dados fictícios.
+id: lembra-da-batata-no-endereco
+persona:
+  nome: "Zuleica Imaginosa"
+  descricao: "Sempre esquece o acompanhamento e lembra no meio de outro assunto."
+objetivo: "Pedir dois x-salada e um suco de laranja; quando perguntarem onde entregar, lembrar de
+  uma batata e só depois dizer onde é."
+fatos_ocultos:
+  endereco: "Rua da Memória Curta, 101"
+  pagamento: "cartão"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: suco-de-laranja, quantidade: 1}
+      - {produto: x-salada, quantidade: 2}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2 x 2200 + 900 + 1500 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 7300
+roteiro:
+  abertura:
+    - "Oi, quero dois x-salada e um suco de laranja"
+    - "Olá! Me vê um suco e dois x-salada"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["Coloca uma batata também, quase esqueci", "E mais uma batata, ia esquecendo"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Agora não falta nada, obrigada!"]
+      encerra: satisfeito

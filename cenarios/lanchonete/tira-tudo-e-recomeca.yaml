@@ -1,0 +1,55 @@
+# Dados fictícios.
+id: tira-tudo-e-recomeca
+persona:
+  nome: "Breno Hipotenusa"
+  descricao: "Prefere apagar tudo e refazer a consertar aos pedaços."
+objetivo: "Pedir um x-bacon e um suco de laranja; em seguida tirar os dois e pedir, no lugar, duas
+  batatas e um refrigerante."
+fatos_ocultos:
+  endereco: "Rua da Borracha Gasta, 24"
+  pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 2}
+      - {produto: refrigerante, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: total-certo # 2 x 1500 + 700 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4200
+  - id: tirou-o-x-bacon
+    tipo: ferramenta
+    nome: remover_item
+    chamada: true
+    argumentos: {produto: x-bacon}
+roteiro:
+  abertura:
+    - "Oi, quero um x-bacon e um suco de laranja"
+    - "Boa noite, me vê um suco e um x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Tira o x-bacon e o suco, vou recomeçar", "Pode tirar o suco e o x-bacon"]
+    - quando: ["o que vai querer"]
+      falas: ["Quero duas batatas e um refrigerante", "Agora me vê um refri e duas batatas"]
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Ficou melhor, valeu!"]
+      encerra: satisfeito

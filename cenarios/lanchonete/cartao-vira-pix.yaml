@@ -1,0 +1,56 @@
+# Dados fictícios.
+id: cartao-vira-pix
+persona:
+  nome: "Plínio Abstrato"
+  descricao: "Avisa que algo está errado, mas só dá detalhes se perguntarem."
+objetivo: "Pedir um x-bacon e uma batata; quando vier o resumo, dizer só que a parte do pagamento
+  mudou, esperar a pergunta, responder e confirmar."
+fatos_ocultos:
+  endereco: "Avenida da Senha Esquecida, 610"
+  pagamento: "cartão"
+  novo_pagamento: "pix"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  novo_pagamento: ["posso confirmar"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: batata, quantidade: 1}
+      - {produto: x-bacon, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: pix
+  - id: total-certo # 2600 + 1500 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 4600
+roteiro:
+  abertura:
+    - "Oi, quero um x-bacon e uma batata"
+    - "Boa noite, me vê uma batata e um x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:pagamento}", "No {fato:pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["O pagamento mudou", "Errei na parte do pagamento"]
+    - quando: ["forma de pagamento"]
+      falas: ["{fato:novo_pagamento}", "Vai ser no {fato:novo_pagamento}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Resolvido, obrigado."]
+      encerra: satisfeito
