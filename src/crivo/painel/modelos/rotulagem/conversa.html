@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "rotulagem/resposta.html" import respostas_e_observacao %}
+{% block titulo %}{% if erros or conflito %}Não gravado: {% endif %}Conversa {{ item.ordem }} de {{ item.total }}{% endblock %}
+{% block estilo %}<link rel="stylesheet" href="/estaticos/rotulagem.css">{% endblock %}
+{% block conteudo %}
+<h1>Conversa {{ item.ordem }} de {{ item.total }}</h1>
+<div class="cega">
+<div class="lida">
+<p class="pergunta-antes"><strong>{{ item.pergunta|texto }}</strong></p>
+<dl class="cliente">
+<div><dt>Cliente</dt><dd>{{ item.cliente|texto }}. {{ item.descricao|texto }}</dd></div>
+<div><dt>O que ele quer</dt><dd>{{ item.objetivo|texto }}</dd></div>
+</dl>
+<h2>Conversa</h2>
+<ol class="falas">
+{% for papel, fala in item.falas %}
+<li class="{{ "do-cliente" if papel == "cliente" else "do-atendente" }}">
+<span class="quem-fala">{{ "Cliente" if papel == "cliente" else "Atendente" }}</span>
+<div class="conversa">{{ fala|texto or "(fala vazia)" }}</div>
+</li>
+{% endfor %}
+</ol>
+<p class="apoio">As conversas foram geradas para teste. Nenhum cliente é real.</p>
+</div>
+<form class="papel resposta" method="post" action="/rotular/{{ item.rodada }}/{{ item.ordem }}">
+{% if conflito %}
+<div class="conflito" role="alert">
+<p><strong>Nada foi trocado.</strong> Esta conversa já foi respondida em outra aba ou antes de você voltar:</p>
+<p>{{ respostas[item.resultado] }}{% if item.observacao %}<br><span class="conversa">{{ item.observacao|texto }}</span>{% endif %}</p>
+<p>Para trocar pela resposta abaixo, grave de novo. Para manter a que está gravada, <a href="/rotular/{{ item.rodada }}" autofocus>siga sem trocar</a>.</p>
+</div>
+{% endif %}
+<input type="hidden" name="visto" value="{{ visto }}">
+{{ respostas_e_observacao(item.pergunta|texto, respostas, resultado, observacao, limites.observacao, erros) }}
+<button type="submit">{{ "Gravar e continuar" if item.resultado is none else "Trocar resposta" }}</button>
+</form>
+</div>
+{# Depois do formulário: pelo teclado, a primeira parada do conteúdo é a resposta. #}
+<nav class="passos" aria-label="Conversas da rodada">
+{% if item.ordem > 1 %}<a href="/rotular/{{ item.rodada }}/{{ item.ordem - 1 }}" rel="prev">Conversa anterior</a>{% endif %}
+{% if item.resultado is not none and item.ordem < item.total %}<a href="/rotular/{{ item.rodada }}/{{ item.ordem + 1 }}" rel="next">Conversa seguinte</a>{% endif %}
+{% if item.resultado is not none %}<a href="/rotular/{{ item.rodada }}">Ir para onde parei</a>{% endif %}
+<a href="/rotular">Parar e ver as rodadas</a>
+</nav>
+{% endblock %}

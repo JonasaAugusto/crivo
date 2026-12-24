@@ -25,10 +25,39 @@
 .combinado ul { margin: 0; padding-left: 1.1rem; }
 .combinado li + li { margin-top: .6rem; }
 
+/* A pergunta e as respostas acompanham a leitura em tela larga. */
+.cega { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 2rem; align-items: start; }
+.cega .resposta { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; }
+.pergunta-antes { display: none; }
+.cliente { margin: 0; }
+.cliente > div + div { margin-top: .75rem; }
+.cliente dt { color: var(--apoio); font-size: .9rem; }
+.cliente dd { margin: 0; max-width: 70ch; overflow-wrap: anywhere; }
+.lida h2 { margin-top: 1.75rem; }
+
+.falas { margin: 0 0 1.25rem; padding: 0; list-style: none; }
+.falas li { max-width: none; margin-bottom: .75rem; padding: .7rem 1rem; border: 1px solid var(--linha); }
+.do-cliente { margin-right: 2.5rem; }
+.do-atendente { margin-left: 2.5rem; background: var(--papel); }
+.quem-fala { color: var(--apoio); font-size: .9rem; font-weight: 600; }
+
+fieldset { min-width: 0; margin: 0 0 1.25rem; padding: 0; border: 0; }
+legend { margin-bottom: .6rem; padding: 0; font-size: 1.1rem; line-height: 1.35; overflow-wrap: anywhere; }
+.opcao { display: block; margin-top: .5rem; padding: .6rem .75rem; border: 1px solid var(--apoio); border-radius: 2px; cursor: pointer; }
+.opcao:hover { background: var(--fundo); }
+.opcao:has(:checked) { border-color: var(--ligacao); box-shadow: inset 0 0 0 1px var(--ligacao); }
+.opcao:has(:focus-visible) { outline: 3px solid var(--ligacao); outline-offset: 2px; }
+.opcao :focus-visible { outline: none; }
+.conflito { margin-bottom: 1.25rem; padding: .75rem 1rem; border: 2px solid var(--falhou); }
+.conflito p { margin: 0 0 .5rem; }
 .passos { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; margin-top: 1.5rem; }
 
 @media (max-width: 860px) {
-  .antes { grid-template-columns: minmax(0, 1fr); }
+  .antes, .cega { grid-template-columns: minmax(0, 1fr); }
+  .cega .resposta { position: static; max-height: none; }
+  .pergunta-antes { display: block; margin-top: 0; }
+  .do-cliente { margin-right: 1rem; }
+  .do-atendente { margin-left: 1rem; }
   .rodadas li { grid-template-columns: minmax(0, 1fr); }
   .rodadas .botao { justify-self: start; }
 }

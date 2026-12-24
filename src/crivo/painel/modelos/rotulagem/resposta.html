@@ -1,0 +1,18 @@
+{# As três respostas e a observação, iguais na conversa e quando o banco cai. #}
+{% macro respostas_e_observacao(pergunta, respostas, resultado, observacao, maximo, erros) %}
+<fieldset>
+<legend>{{ pergunta }}</legend>
+{% if erros.resultado is defined %}<p class="erro-campo" id="erro-resultado" role="alert">{{ erros.resultado }}</p>{% endif %}
+{% for valor, texto in respostas.items() %}
+<label class="opcao"><input type="radio" name="resultado" value="{{ valor }}" required{% if valor == resultado %} checked{% endif %}{% if erros.resultado is defined %} aria-describedby="erro-resultado"{% if loop.first %} autofocus{% endif %}{% endif %}>{{ texto }}</label>
+{% endfor %}
+</fieldset>
+<div class="campo">
+<label for="observacao">Observação <span class="apoio">(opcional)</span></label>
+<p class="apoio" id="ajuda-observacao">Se o atendente disser qual versão ele é, responda mesmo assim e conte aqui. Não escreva dados pessoais.</p>
+{% if erros.observacao is defined %}<p class="erro-campo" id="erro-observacao" role="alert">{{ erros.observacao }}</p>{% endif %}
+{# A quebra depois da abertura é engolida pelo navegador; sem ela, ele engoliria a da pessoa. #}
+<textarea id="observacao" name="observacao" rows="3" maxlength="{{ maximo }}" aria-describedby="ajuda-observacao{% if erros.observacao is defined %} erro-observacao{% endif %}"{% if erros.observacao is defined %} aria-invalid="true" autofocus{% endif %}>
+{{ observacao }}</textarea>
+</div>
+{% endmacro %}
