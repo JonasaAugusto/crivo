@@ -337,8 +337,6 @@ def _montar_conversa(
 ) -> ConversaLida:
     do_cenario = conversa.conteudo["criterios"]
     sinais = conversa.simulador_invalido
-    # Se a conversa quebrou, a evidência é o erro, e não uma fala.
-    quebrou = conversa.encerramento in ("erro_agente", "erro_simulador")
     return ConversaLida(
         id=conversa.id,
         encerramento=conversa.encerramento,
@@ -352,7 +350,7 @@ def _montar_conversa(
                 resultado=avaliado.resultado,
                 evidencia=avaliado.evidencia,
                 critico=avaliado.critico,
-                turno=None if quebrou else _turno_apontado(criterio, avaliado.evidencia, turnos),
+                turno=_turno_apontado(criterio, avaliado.evidencia, turnos),
             )
             for criterio, avaliado in zip(
                 do_cenario, _criterios(do_cenario, vereditos), strict=True
@@ -370,7 +368,8 @@ def _turno_apontado(
     """A fala do agente que a evidência aponta, no formato que `avaliadores` escreve.
 
     O começo da evidência vem do cenário, e só depois do número aparece texto do agente. Por isso
-    a busca parte do começo: uma fala que imita o formato não muda o destaque.
+    a busca parte do começo: uma fala, ou um erro do agente, que imita o formato não muda o
+    destaque.
     """
     if criterio["tipo"] == "texto":
         procurado = criterio.get("contem")
