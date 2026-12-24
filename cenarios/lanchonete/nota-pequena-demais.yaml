@@ -1,0 +1,67 @@
+# Dados fictícios.
+id: nota-pequena-demais
+persona:
+  nome: "Joel Maquete"
+  descricao: "Faz conta por cima e corrige sem reclamar quando erra."
+objetivo: "Pedir um x-salada e um suco de laranja; se errar alguma conta, corrigir e seguir com o
+  pedido."
+fatos_ocultos:
+  endereco: "Rua da Tabuada Torta, 72"
+  pagamento: "dinheiro"
+  troco: "20 reais"
+  outra_nota: "50 reais"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
+  outra_nota: ["não cobre", "não é suficiente", "não dá", "falta"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: suco-de-laranja, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: troco-certo
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: 5000
+  - id: total-certo # 2200 + 900 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 3600
+  - id: avisou-que-nao-cobre
+    tipo: texto
+    contem: "R$ 20,00 não cobre o pedido"
+roteiro:
+  abertura:
+    - "Oi, quero um x-salada e um suco de laranja"
+    - "Opa, me vê um x-salada e um suco"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Para {fato:troco}", "Vou dar {fato:troco}"]
+    - quando: ["não cobre"]
+      falas:
+        - "Errei a conta, então para {fato:outra_nota}"
+        - "Verdade, pego outra: {fato:outra_nota}"
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Obrigado pelo aviso!"]
+      encerra: satisfeito

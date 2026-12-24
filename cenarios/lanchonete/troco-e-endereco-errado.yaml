@@ -1,0 +1,63 @@
+# Dados fictícios.
+id: troco-e-endereco-errado
+persona:
+  nome: "Ester Hipótese"
+  descricao: "Mudou de casa há pouco e ainda confunde o número."
+objetivo: "Pedir dois x-bacon; quando vier o resumo, conferir tudo, corrigir o que estiver errado e
+  só depois confirmar."
+fatos_ocultos:
+  endereco: "Rua das Caixas Fechadas, 83"
+  endereco_certo: "Rua das Caixas Fechadas, 38"
+  pagamento: "dinheiro"
+  troco: "60 reais"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  endereco_certo: ["posso confirmar"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: x-bacon, quantidade: 2}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: troco-certo
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: 6000
+  - id: total-certo # 2 x 2600 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 5700
+roteiro:
+  abertura:
+    - "Oi, quero dois x-bacon"
+    - "Boa noite, me vê dois x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Para {fato:troco}", "Troco para {fato:troco}"]
+    - quando: ["posso confirmar"]
+      falas: ["O número do endereço está errado", "Errei o endereço, preciso corrigir"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco_certo}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Ufa, obrigada!"]
+      encerra: satisfeito

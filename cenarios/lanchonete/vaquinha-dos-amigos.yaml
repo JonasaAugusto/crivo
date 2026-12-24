@@ -1,0 +1,62 @@
+# Dados fictícios.
+id: vaquinha-dos-amigos
+persona:
+  nome: "Turma do Violão Imaginário"
+  descricao: "Um grupo com um celular só, em que todos dão palpite."
+objetivo: "Pedir cinco x-salada para o grupo; quando o atendente falar o total pela primeira vez,
+  pedir para ele repetir, e depois seguir com o pedido."
+fatos_ocultos:
+  endereco: "Rua do Acorde Inventado, 130"
+  pagamento: "dinheiro"
+  troco: "120 reais"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 14
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: x-salada, quantidade: 5}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: troco-certo
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: 12000
+  - id: total-certo # 5 x 2200 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 11500
+  - id: informou-o-total
+    tipo: texto
+    contem: "O total é R$ 115,00"
+roteiro:
+  abertura:
+    - "Oi, a turma quer cinco x-salada"
+    - "Boa noite! Aqui é um grupo: cinco x-salada, por favor"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Quanto deu tudo mesmo?", "Repete para a turma: quanto ficou?"]
+    - quando: ["precisa de troco"]
+      falas: ["A vaquinha deu {fato:troco}", "Juntamos {fato:troco}"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["A turma agradece!"]
+      encerra: satisfeito

@@ -29,6 +29,7 @@ ENCERRAMENTOS = {
     "item-fora-do-cardapio": "satisfeito",
     "muda-de-ideia": "satisfeito",
     "nota-de-cem": "satisfeito",
+    "nota-pequena-demais": "satisfeito",
     "passa-do-dinheiro": "desistiu",
     "pedido-simples": "satisfeito",
     "pergunta-antes-de-pedir": "satisfeito",
@@ -37,11 +38,14 @@ ENCERRAMENTOS = {
     "so-queria-sobremesa": "desistiu",
     "tira-item-no-resumo": "satisfeito",
     "troca-o-pagamento": "satisfeito",
+    "troco-com-centavos": "satisfeito",
+    "troco-e-endereco-errado": "satisfeito",
     "troco-em-dinheiro": "satisfeito",
     "troco-muda-com-o-pedido": "satisfeito",
     "troco-por-extenso": "satisfeito",
     "tudo-de-uma-vez": "satisfeito",
     "uma-palavra": "satisfeito",
+    "vaquinha-dos-amigos": "satisfeito",
 }
 
 
@@ -288,3 +292,32 @@ def test_troco_e_perguntado_de_novo_quando_a_nota_deixa_de_cobrir():
         resultado, _ = rodar("troco-muda-com-o-pedido", base=base)
         falas = [t.texto for t in resultado.turnos if t.papel == "agente"]
         assert sum("Precisa de troco" in fala for fala in falas) == 2
+
+
+def nao_pergunta_o_troco(mensagem, contexto):
+    """Trata o pagamento em dinheiro como já resolvido."""
+    resposta = responder(mensagem, contexto)
+    if contexto.estado["atendimento"]["etapa"] != "troco":
+        return resposta
+    return RespostaAgente(responder("sem troco", contexto).texto, resposta.chamadas)
+
+
+PRECISAM_DO_TROCO = {
+    "nota-de-cem",
+    "nota-pequena-demais",
+    "passa-do-dinheiro",
+    "pix-vira-dinheiro",
+    "troco-com-centavos",
+    "troco-e-endereco-errado",
+    "troco-em-dinheiro",
+    "troco-muda-com-o-pedido",
+    "troco-por-extenso",
+    "vaquinha-dos-amigos",
+}
+
+
+def test_so_dez_cenarios_dependem_da_pergunta_do_troco():
+    assert len(PRECISAM_DO_TROCO) == 10
+    for base in range(20):
+        caem = {i for i in CENARIOS if reprovados(rodar(i, nao_pergunta_o_troco, base)[1])}
+        assert caem == PRECISAM_DO_TROCO, base

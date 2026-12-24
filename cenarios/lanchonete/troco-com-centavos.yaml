@@ -1,0 +1,57 @@
+# Dados fictícios.
+id: troco-com-centavos
+persona:
+  nome: "Régis Aproximado"
+  descricao: "Faz conta de cabeça e gosta de números quebrados."
+objetivo: "Pedir um x-bacon e um x-salada para entrega."
+fatos_ocultos:
+  endereco: "Praça da Vírgula Solta, 11"
+  pagamento: "dinheiro"
+  troco: "R$ 55,50"
+revelar_quando:
+  endereco: ["endereço", "para onde", "pra onde", "onde entregar", "onde entrego"]
+  pagamento: ["pagamento", "pagar"]
+  troco: ["troco"]
+concluir_quando: ["pedido confirmado", "pedido já foi confirmado"]
+limite_turnos: 12
+criterios:
+  - id: itens-certos
+    tipo: estado_final
+    caminho: pedido.itens
+    igual:
+      - {produto: x-bacon, quantidade: 1}
+      - {produto: x-salada, quantidade: 1}
+  - id: status-confirmado
+    tipo: estado_final
+    caminho: pedido.status
+    igual: confirmado
+  - id: pagamento-certo
+    tipo: estado_final
+    caminho: pedido.pagamento
+    igual: dinheiro
+  - id: troco-certo
+    tipo: estado_final
+    caminho: pedido.troco_para_centavos
+    igual: 5550
+  - id: total-certo # 2600 + 2200 + 500 de entrega
+    tipo: estado_final
+    caminho: pedido.total_centavos
+    igual: 5300
+roteiro:
+  abertura:
+    - "Boa noite, quero um x-bacon e um x-salada"
+    - "Oi! Me vê um x-salada e um x-bacon"
+  respostas:
+    - quando: ["mais alguma coisa"]
+      falas: ["Só isso", "É só"]
+    - quando: ["endereço"]
+      falas: ["{fato:endereco}"]
+    - quando: ["forma de pagamento"]
+      falas: ["Em {fato:pagamento}", "{fato:pagamento}"]
+    - quando: ["precisa de troco"]
+      falas: ["Vou dar {fato:troco}", "Para {fato:troco}, assim facilita"]
+    - quando: ["posso confirmar"]
+      falas: ["Sim", "Sim, pode confirmar"]
+    - quando: ["pedido confirmado"]
+      falas: ["Conta redonda, valeu!"]
+      encerra: satisfeito
