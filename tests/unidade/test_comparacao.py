@@ -1,6 +1,7 @@
 import ast
 import random
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import get_args
 
@@ -357,3 +358,139 @@ def test_quando_as_falhas_criticas_sao_listadas():
     assert len(comparar(entrada(conversas)).criticas) == 1
     assert len(comparar(entrada(conversas, regra=None)).criticas) == 1
     assert comparar(entrada(conversas, total=13)).criticas == ()
+
+
+def secundaria(r: Comparacao, nome: str):
+    (achada,) = [s for s in r.secundarias if s.nome == nome]
+    return achada
+
+
+def com_criterios(quantos: int, **piores: int) -> list[ConversaAvaliada]:
+    """Cada critério falha em B, e não em A, nos primeiros cenários que se pede."""
+    return [
+        replace(
+            c,
+            criterios=tuple(
+                CriterioAvaliado(
+                    nome,
+                    "falhou" if c.lado == "B" and int(c.cenario[1:]) < n else "passou",
+                    False,
+                    "",
+                )
+                for nome, n in piores.items()
+            ),
+        )
+        for c in conjunto((quantos, "P", "P"))
+    ]
+
+
+def test_secundarias_com_holm():
+    # Seis, oito e nove pioras e nenhuma melhora: p = 2/2^6, 2/2^8 e 2/2^9.
+    r = comparar(entrada(com_criterios(50, seis=6, oito=8, nove=9)))
+    assert [s.nome for s in r.secundarias] == ["nove", "oito", "seis", "custo", "latencia"]
+    assert [s.p for s in r.secundarias] == [2 / 2**9, 2 / 2**8, 2 / 2**6, None, None]
+    # A família tem cinco métricas, porque custo e latência fazem parte do desenho.
+    assert [s.p_holm for s in r.secundarias] == pytest.approx(
+        [5 * 2 / 2**9, 4 * 2 / 2**8, 3 * 2 / 2**6, None, None]
+    )
+    seis = secundaria(r, "seis")
+    assert (seis.unidade, seis.cenarios, seis.sem_dado) == ("pp", 50, 0)
+    assert (seis.a, seis.b, seis.diferenca) == (1, 0.88, -0.12)
+    assert seis.intervalo[0] < -0.12 < seis.intervalo[1] < 0
+
+
+def test_ajuste_igual_ao_exemplo_da_estatistica(monkeypatch):
+    # O exemplo do 04-01, conferido com p.adjust do R; as duas métricas a mais não têm dado.
+    valores = iter([0.01, 0.04, 0.03, 0.005])
+    monkeypatch.setattr(comparacao, "troca_de_sinais", lambda _: next(valores))
+    r = comparar(entrada(com_criterios(50, a=1, b=1, c=1, d=1)))
+    # Com seis na família: 0,01 x 5; 0,03 x 4; 0,04 x 3 não fica abaixo; 0,005 x 6.
+    assert [s.p_holm for s in r.secundarias[:4]] == pytest.approx([0.05, 0.12, 0.12, 0.03])
+
+
+def test_criterio_em_menos_de_seis_cenarios_fica_sem_p_e_fora_da_familia():
+    def raro(cenarios: int) -> Comparacao:
+        novo = CriterioAvaliado("raro", "falhou", False, "")
+        return comparar(
+            entrada(
+                [
+                    replace(
+                        c,
+                        criterios=(
+                            *c.criterios,
+                            replace(novo, resultado="passou" if c.lado == "A" else "falhou"),
+                        ),
+                    )
+                    if int(c.cenario[1:]) < cenarios
+                    else c
+                    for c in com_criterios(50, comum=9)
+                ]
+            )
+        )
+
+    r = raro(5)
+    assert (secundaria(r, "raro").p, secundaria(r, "raro").p_holm) == (None, None)
+    assert (secundaria(r, "raro").cenarios, secundaria(r, "raro").diferenca) == (5, -1)
+    assert secundaria(r, "comum").p_holm == pytest.approx(3 * 2 / 2**9)
+    r = raro(6)
+    assert (secundaria(r, "raro").p, secundaria(r, "comum").p_holm) == (2 / 2**6, 4 * 2 / 2**9)
+
+
+def test_nenhuma_secundaria_muda_o_veredito():
+    caros = [
+        replace(
+            c, custo=Decimal(1 if c.lado == "A" else 100), latencia_ms=1.0 if c.lado == "A" else 9e3
+        )
+        for c in conjunto(IGUAIS)
+    ]
+    r = comparar(entrada(caros))
+    assert secundaria(r, "custo").p_holm < 0.001
+    assert (r.veredito, r.codigo, r.motivos) == ("sem_regressao_relevante", 0, ())
+
+
+def test_custo_desconhecido_nao_vira_zero():
+    def com_custos(custo) -> Comparacao:
+        return comparar(entrada([replace(c, custo=custo(c)) for c in conjunto((10, "PP", "PP"))]))
+
+    def falta_um(c):
+        if c.id == "c003-B-1":
+            return None
+        return Decimal("0.10") if c.lado == "A" else Decimal("0.30")
+
+    s = secundaria(com_custos(falta_um), "custo")
+    assert (s.unidade, s.cenarios, s.sem_dado) == ("moeda", 9, 1)
+    assert (s.a, s.b, s.diferenca) == (0.1, 0.3, 0.2)
+    s = secundaria(com_custos(lambda _: None), "custo")
+    assert (s.cenarios, s.sem_dado) == (0, 10)
+    assert (s.a, s.b, s.diferenca, s.intervalo, s.p, s.p_holm) == (None,) * 6
+    s = secundaria(com_custos(lambda _: Decimal(0)), "custo")
+    assert (s.cenarios, s.sem_dado, s.a, s.b, s.diferenca, s.p) == (10, 0, 0, 0, 0, 1)
+
+
+def test_media_e_por_cenario_e_nao_por_conversa():
+    # Médias 100 e 200 em um cenário com quatro repetições e em outro com uma.
+    conversas = [
+        replace(c, latencia_ms=100.0 if c.cenario == "c000" else 200.0)
+        for c in conjunto((1, "PPPP", "PPPP"), (1, "P", "P"))
+    ]
+    s = secundaria(comparar(entrada(conversas)), "latencia")
+    assert (s.unidade, s.a, s.b) == ("ms", 150, 150)
+
+
+def test_secundaria_ignora_cliente_invalido_e_criterio_nao_avaliavel():
+    conversas = [
+        replace(c, latencia_ms=1e6 if c.situacao != "valida" else 100.0)
+        for c in conjunto((7, "PP", "PP"), (1, "PF", "PN"), (1, "PP", "PI"), (1, "PP", "NN"))
+    ]
+    r = comparar(entrada(conversas))
+    pedido = secundaria(r, "pedido")
+    # O cenário com uma não avaliável fica na média, e o que só tem não avaliáveis sai.
+    assert (pedido.cenarios, pedido.sem_dado) == (9, 2)
+    assert (pedido.a, pedido.b) == pytest.approx((8.5 / 9, 1))
+    assert (secundaria(r, "latencia").b, secundaria(r, "latencia").sem_dado) == (100, 0)
+
+
+def test_quando_as_secundarias_aparecem():
+    conversas = conjunto((3, "PP", "PP"))
+    assert len(comparar(entrada(conversas, regra=None)).secundarias) == 3
+    assert comparar(entrada(conversas, total=13)).secundarias == ()

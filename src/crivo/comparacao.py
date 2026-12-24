@@ -8,14 +8,21 @@ Não dar para afirmar é um resultado, e não uma falha: na dúvida, o veredito 
 """
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
 from typing import Literal, get_args
 
 from crivo.contratos import Resultado
-from crivo.estatistica import Intervalo, cenarios_para_concluir, intervalo_pareado
+from crivo.estatistica import (
+    Intervalo,
+    cenarios_para_concluir,
+    holm,
+    intervalo_pareado,
+    intervalo_t,
+    troca_de_sinais,
+)
 from crivo.regra import RegraComparacao
 
 Lado = Literal["A", "B"]
@@ -48,6 +55,8 @@ EXPLICACOES: dict[Motivo, str] = {
     "cliente_nao_aprovado": "Comparação não confiável: o cliente simulado por LLM não foi "
     "aprovado na medida e pode reprovar o agente sem culpa dele. Mais cenários não resolvem.",
 }
+# Com cinco cenários, todos para o mesmo lado, a troca de sinais ainda dá 2/32 = 0,0625.
+MINIMO_PARA_P = 6
 _LADOS: tuple[Lado, ...] = get_args(Lado)
 
 
@@ -92,6 +101,24 @@ class LadoComparado:
 
 
 @dataclass(frozen=True)
+class Secundaria:
+    """Média por cenário de um critério, do custo ou da latência. Nunca muda o veredito."""
+
+    nome: str
+    unidade: Literal["pp", "moeda", "ms"]  # em "pp", os valores são proporções, de -1 a 1
+    cenarios: int  # os que entraram na média
+    # Cenários com algum dado faltando. No custo e na latência eles saem da média; em um critério
+    # saem só se um dos lados ficar sem nenhuma conversa avaliável.
+    sem_dado: int
+    a: float | None
+    b: float | None
+    diferenca: float | None
+    intervalo: tuple[float, float] | None  # não é ajustado para várias métricas
+    p: float | None
+    p_holm: float | None
+
+
+@dataclass(frozen=True)
 class FalhaCritica:
     """Critério crítico que falhou em B e não em A, no mesmo cenário."""
 
@@ -116,6 +143,7 @@ class Comparacao:
     faltam: int | None  # nunca zero nem negativo
     # Cada uma aparece por si: a melhora de outro critério, ou da média, não a esconde.
     criticas: tuple[FalhaCritica, ...]
+    secundarias: tuple[Secundaria, ...]
 
     @property
     def codigo(self) -> int:
@@ -235,9 +263,98 @@ def _criticas(grupos: Mapping[str, _PorLado]) -> tuple[FalhaCritica, ...]:
         for criterio in sorted(c.id for c in criterios if c.critico):
             em_a, em_b = _falhas(lados["A"], criterio), _falhas(lados["B"], criterio)
             # Falha de A com cliente inválido não esconde uma de B com cliente válido.
-            if em_b and (not em_a or em_b[0].situacao == "valida" != em_a[0].situacao):
+            if not em_b:
+                continue
+            valida_so_em_b = em_b[0].situacao == "valida" and (
+                not em_a or em_a[0].situacao != "valida"
+            )
+            if not em_a or valida_so_em_b:
                 novas.append(replace(em_b[0], repeticoes=len(em_b)))
     return tuple(novas)
+
+
+# O valor de uma conversa na métrica, ou None se ela não o tem.
+_Medida = Callable[[ConversaAvaliada], Fraction | None]
+
+
+def _medida_do_criterio(nome: str) -> _Medida:
+    def medir(conversa: ConversaAvaliada) -> Fraction | None:
+        resultado = next(c.resultado for c in conversa.criterios if c.id == nome)
+        return None if resultado == "nao_avaliavel" else Fraction(resultado == "passou")
+
+    return medir
+
+
+def _custo(conversa: ConversaAvaliada) -> Fraction | None:
+    return None if conversa.custo is None else Fraction(conversa.custo)
+
+
+def _latencia(conversa: ConversaAvaliada) -> Fraction | None:
+    return None if conversa.latencia_ms is None else Fraction(conversa.latencia_ms)
+
+
+def _secundaria(
+    nome: str,
+    unidade: Literal["pp", "moeda", "ms"],
+    cenarios: Iterable[_PorLado],
+    medir: _Medida,
+) -> Secundaria:
+    pares: list[tuple[Fraction, Fraction]] = []
+    sem_dado = 0
+    for lados in cenarios:
+        # Com cliente inválido, o valor diz mais do cliente que do agente.
+        medidas = [[medir(c) for c in lados[lado] if c.situacao == "valida"] for lado in _LADOS]
+        presentes = [[v for v in deste if v is not None] for deste in medidas]
+        falta = any(None in deste for deste in medidas) or not all(presentes)
+        sem_dado += falta
+        # Custo que falta não se estima pelas outras repetições: podem ser justo as mais baratas.
+        if all(presentes) and (unidade == "pp" or not falta):
+            a, b = (sum(deste, Fraction()) / len(deste) for deste in presentes)
+            pares.append((a, b))
+    diferencas = [float(b - a) for a, b in pares]
+    intervalo = None
+    if len(diferencas) >= 2 and unidade == "pp":
+        pareado = intervalo_pareado(diferencas)
+        intervalo = (pareado.inferior, pareado.superior)
+    elif len(diferencas) >= 2:
+        intervalo = intervalo_t(diferencas)
+    return Secundaria(
+        nome=nome,
+        unidade=unidade,
+        cenarios=len(pares),
+        sem_dado=sem_dado,
+        a=_media(a for a, _ in pares),
+        b=_media(b for _, b in pares),
+        diferenca=_media(b - a for a, b in pares),
+        intervalo=intervalo,
+        p=troca_de_sinais(diferencas) if diferencas else None,
+        p_holm=None,
+    )
+
+
+def _secundarias(grupos: Mapping[str, _PorLado]) -> tuple[Secundaria, ...]:
+    do_criterio: dict[str, list[_PorLado]] = defaultdict(list)
+    for lados in grupos.values():
+        for criterio in (lados["A"] or lados["B"])[0].criterios:
+            do_criterio[criterio.id].append(lados)
+    todos = list(grupos.values())
+    metricas = [
+        (_secundaria(nome, "pp", do_criterio[nome], _medida_do_criterio(nome)), do_criterio[nome])
+        for nome in sorted(do_criterio)
+    ]
+    metricas.append((_secundaria("custo", "moeda", todos, _custo), todos))
+    metricas.append((_secundaria("latencia", "ms", todos, _latencia), todos))
+    # Quem entra na família é decidido pelo desenho do conjunto, e não pelo que se observou. Por
+    # isso a métrica sem nenhum dado continua contando, como p = 1.
+    familia = [i for i, (_, desenho) in enumerate(metricas) if len(desenho) >= MINIMO_PARA_P]
+    valores_p = [metricas[i][0].p for i in familia]
+    ajustados = dict(zip(familia, holm([1.0 if p is None else p for p in valores_p]), strict=True))
+    return tuple(
+        replace(m, p_holm=None if m.p is None else ajustados[i])
+        if i in ajustados
+        else replace(m, p=None)
+        for i, (m, _) in enumerate(metricas)
+    )
 
 
 def _concluir(intervalo: Intervalo, margem: float) -> NomeVeredito:
@@ -272,6 +389,7 @@ def comparar(entrada: Entrada) -> Comparacao:
             contando_perdidas=None,
             faltam=None,
             criticas=(),
+            secundarias=(),
         )
 
     grupos = _por_cenario(entrada.conversas)
@@ -318,4 +436,5 @@ def comparar(entrada: Entrada) -> Comparacao:
         contando_perdidas=contando_perdidas,
         faltam=max(faltam, default=None),
         criticas=_criticas(grupos),
+        secundarias=_secundarias(grupos),
     )
