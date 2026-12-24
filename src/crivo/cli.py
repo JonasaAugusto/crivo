@@ -1,14 +1,16 @@
 """Linha de comando. Só lê argumentos, chama o restante do Crivo e imprime."""
 
+import os
 import re
 import sys
+import traceback
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, NoReturn
 
 import typer
 from alembic.util import CommandError
@@ -17,12 +19,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from crivo.adaptadores import ErroConfiguracaoAgente
+from crivo.banco.comparacao import ErroComparacao, carregar
 from crivo.banco.conexao import ErroBanco, criar_motor, exigir_banco_pronto, migrar
 from crivo.banco.leitura import ErroLeitura, gravar, ler_respostas, preparar
 from crivo.banco.modelos import Lado
 from crivo.banco.resumo import Resumo, resumir
 from crivo.cenarios import ErroCenario, carregar_conjunto
 from crivo.cli_ptbr import Comando, Grupo, _limpar, executar_app
+from crivo.comparacao import comparar as calcular
 from crivo.config import Config, ErroConfiguracao
 from crivo.config_remota import (
     ConfigAgente,
@@ -47,6 +51,8 @@ from crivo.execucao import (
 )
 from crivo.precos import MAXIMO_TOKENS, ErroPrecos, carregar_precos
 from crivo.rede import Politica
+from crivo.regra import ErroRegra
+from crivo.relatorio import Cabecalho, em_json, em_markdown, em_texto, sem_ordem
 from crivo.sinais import parada_ordenada
 from crivo.texto_resumo import _dinheiro, formatar_resumo
 
@@ -60,6 +66,8 @@ CONCORRENCIA_PADRAO = 4
 PASTA_PADRAO = Path("cenarios/lanchonete")
 PASTA_LEITURAS = Path("leituras")  # ignorada pelo git
 LEITURA_MAXIMA = 1000
+# Na comparação, 1 é regressão e 2 é "não dá para afirmar": o que falhou não pode ser confundido.
+CODIGO_ERRO, CODIGO_ERRO_COMPARACAO = 2, 3
 AGENTE_PADRAO = "crivo.demo.lanchonete:responder"
 # Começos usados por provedores conhecidos. Em sk-, o número evita recusar um nome comum.
 _CHAVE_CERTA = re.compile(
@@ -97,12 +105,12 @@ app.add_typer(leitura, name="leitura")
 
 
 def _escrever(texto: str = "", *, erro: bool = False) -> None:
-    typer.echo("\n".join(_limpar(linha) for linha in texto.split("\n")), err=erro)
+    typer.echo("\n".join(sem_ordem(_limpar(linha)) for linha in texto.split("\n")), err=erro)
 
 
 @contextmanager
-def _erros_claros(continuar_com: str | None = None) -> Iterator[None]:
-    """Problema esperado sai com código 2 e instrução, sem traceback.
+def _erros_claros(continuar_com: str | None = None, *, codigo: int = CODIGO_ERRO) -> Iterator[None]:
+    """Problema esperado sai com `codigo` e instrução, sem traceback.
 
     `continuar_com` é o comando que retoma a execução, se ela já existir.
     """
@@ -114,9 +122,12 @@ def _erros_claros(continuar_com: str | None = None) -> Iterator[None]:
         ErroConfiguracao,
         ErroConfiguracaoAgente,
         ErroBanco,
+        ErroComparacao,
         ErroExecucao,
         ErroLeitura,
         ErroPrecos,
+        ErroRegra,
+        ErroRelatorio,
     ) as erro:
         mensagem = str(erro)
     except (SQLAlchemyError, CommandError) as erro:
@@ -129,7 +140,49 @@ def _erros_claros(continuar_com: str | None = None) -> Iterator[None]:
     else:
         return
     _escrever(f"Erro: {mensagem}", erro=True)
-    raise typer.Exit(2)
+    raise typer.Exit(codigo)
+
+
+class ErroRelatorio(Exception):
+    pass
+
+
+class ComandoQueCompara(Comando):
+    """Nada que falhe sai com 1 ou 2, que em uma comparação já são respostas.
+
+    Uma exceção não prevista sairia com 1, e o CI a leria como regressão.
+    """
+
+    def _compara(self, argumentos: list[str]) -> bool:
+        return self.name == "comparar" or "--comparar" in argumentos
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        ctx.meta["compara"] = self._compara(args)
+        try:
+            return super().parse_args(ctx, args)
+        except typer.TyperException as erro:
+            if ctx.meta["compara"]:
+                erro.exit_code = CODIGO_ERRO_COMPARACAO
+            raise
+
+    def invoke(self, ctx: Any) -> Any:
+        if not ctx.meta["compara"]:
+            return super().invoke(ctx)
+        try:
+            return super().invoke(ctx)
+        except typer.Exit:
+            raise
+        except typer.TyperException as erro:
+            erro.exit_code = CODIGO_ERRO_COMPARACAO
+            raise
+        except Exception as erro:
+            # Sem o texto original, que pode trazer dados.
+            trecho = traceback.extract_tb(erro.__traceback__)[-1]
+            onde = f"{Path(trecho.filename).name}, linha {trecho.lineno}"
+            # A saída pode ser justo o que falhou, e o código ainda precisa sair certo.
+            with suppress(OSError):
+                _escrever(f"Erro: falha inesperada ({type(erro).__name__} em {onde}).", erro=True)
+            raise typer.Exit(CODIGO_ERRO_COMPARACAO) from None
 
 
 def _ler_semente(valor: str) -> int:
@@ -251,11 +304,11 @@ def _ler_lado(
     return LadoConfig(descrever(config), modelo, max_entrada, max_saida, config)
 
 
-def _escolher_aviso(execucao: Resumo) -> str:
-    if execucao.modo == "llm":
+def _escolher_aviso(agentes: Mapping[Lado, str], *, simulado: bool) -> str:
+    if not simulado:
         return AVISO_LLM
     # O endereço vem depois do tipo; em MODULO:FUNCAO não há espaço.
-    if any(agente.startswith("openai ") for agente in execucao.agentes.values()):
+    if any(agente.startswith("openai ") for agente in agentes.values()):
         return AVISO_ROTEIRO
     return AVISO
 
@@ -309,7 +362,7 @@ def _conduzir(
     _escrever()
     _escrever(formatar_resumo(_ler_resumo(motor, execucao.execucao_id)))
     _escrever()
-    _escrever(_escolher_aviso(execucao))
+    _escrever(_escolher_aviso(execucao.agentes, simulado=execucao.modo != "llm"))
     if final.estado == "interrompida" and final.motivo == MOTIVO_USUARIO:
         _escrever(
             f"Interrompido. Conversas concluídas: {final.concluidas} de {final.total}.\n"
@@ -366,6 +419,13 @@ Teto = Annotated[
         metavar="VALOR",
         parser=_ler_teto,
         help="Gasto máximo da execução, na moeda do arquivo de preços, como 1,50.",
+    ),
+]
+PastaRelatorio = Annotated[
+    Path | None,
+    typer.Option(
+        metavar="PASTA",
+        help="Grava a comparação em Markdown e em JSON nessa pasta, como relatorios.",
     ),
 ]
 Concorrencia = Annotated[
@@ -568,6 +628,91 @@ def _criar_arquivos(conteudos: dict[Path, str]) -> None:
         else:
             mensagem = f"Não foi possível gravar {caminho} ({type(erro).__name__})."
         raise ErroLeitura(mensagem) from None
+
+
+def _gravar_relatorio(base: Path, conteudos: dict[str, str]) -> list[Path]:
+    """Grava `base` com cada extensão. Quem lê vê o arquivo antigo ou o novo, nunca a metade."""
+    gravados = []
+    for extensao, conteudo in conteudos.items():
+        caminho = base.with_name(base.name + extensao)
+        provisorio = caminho.with_name(f"{caminho.name}.{os.getpid()}.parte")
+        try:
+            caminho.parent.mkdir(parents=True, exist_ok=True)
+            provisorio.write_text(conteudo, encoding="utf-8", newline="\n")
+            provisorio.replace(caminho)
+        except OSError as erro:
+            with suppress(OSError):
+                provisorio.unlink(missing_ok=True)
+            raise ErroRelatorio(
+                f"Não foi possível gravar {caminho} ({type(erro).__name__})."
+            ) from None
+        gravados.append(caminho)
+    return gravados
+
+
+def _comparar(
+    motor: Engine, base: uuid.UUID, nova: uuid.UUID | None, pasta: Path | None
+) -> NoReturn:
+    """Mostra a comparação, grava o relatório e sai com o código do veredito."""
+    with Session(motor) as sessao:
+        origem, entrada = carregar(sessao, base, nova)
+    comparacao = calcular(entrada)
+    execucoes = {"A": origem.base, "B": origem.nova}
+    cabecalho = Cabecalho(
+        base=str(origem.base),
+        nova=str(origem.nova),
+        agentes=origem.agentes,
+        repeticoes=origem.repeticoes,
+        intercaladas=origem.intercaladas,
+        aviso=_escolher_aviso(origem.agentes, simulado=entrada.simulado),
+        faltam_conversas=entrada.total - len(entrada.conversas),
+        retomar=tuple(
+            dict.fromkeys(
+                str(execucoes[lado])
+                for lado, estado in origem.estado.items()
+                if estado != "concluida"
+            )
+        ),
+    )
+    _escrever(em_texto(cabecalho, comparacao, entrada.moeda))
+    _escrever(f"\n{cabecalho.aviso}")
+    if pasta is not None:
+        nome = "-".join(["comparacao", *(str(i)[:8] for i in (base, nova) if i is not None)])
+        conteudos = {
+            ".md": em_markdown(cabecalho, comparacao, entrada.moeda),
+            ".json": em_json(cabecalho, comparacao, entrada.moeda),
+        }
+        for caminho in _gravar_relatorio(pasta / nome, conteudos):
+            _escrever(f"Relatório: {caminho}")
+    raise typer.Exit(comparacao.codigo)
+
+
+@app.command(cls=ComandoQueCompara)
+def comparar(
+    base: Annotated[
+        uuid.UUID,
+        typer.Argument(
+            metavar="BASE",
+            parser=_ler_id,
+            help="Execução com os lados A e B, ou a que serve de base.",
+            show_default=False,
+        ),
+    ],
+    nova: Annotated[
+        uuid.UUID | None,
+        typer.Argument(
+            metavar="NOVA",
+            parser=_ler_id,
+            help="Execução da versão nova, se cada versão rodou na sua.",
+            show_default=False,
+        ),
+    ] = None,
+    relatorio: PastaRelatorio = None,
+) -> None:
+    """Diz se a versão B piorou. Sai com 0 se não, 1 se sim, 2 se não dá para afirmar e 3 se
+    houve erro."""
+    with _erros_claros(codigo=CODIGO_ERRO_COMPARACAO):
+        _comparar(_conectar(), base, nova, relatorio)
 
 
 @leitura.command("preparar", cls=Comando)
